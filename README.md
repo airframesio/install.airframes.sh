@@ -34,13 +34,21 @@ The installer asks how the apps should run and never brings Docker in on its own
 | rtl_airband | built from source, starter config | yes |
 | rtl_433 | the system package | yes |
 | SatDump | built from its release source (command-line program, no service) | yes |
+| radiosonde_auto_rx | built from source into `/opt/radiosonde_auto_rx`, own Python environment | yes (its own image) |
 | ACARS Hub, ACARS Router, Ship Feeder | no (published as containers only) | yes |
 
 Native installs run as systemd services and need Debian, Ubuntu or Raspberry Pi OS.
 Unattended: `--app-method native` (the default with `-y`), `docker`, or `auto`
 (native where there is one, Docker for the container-only apps).
 
+radiosonde_auto_rx is set up from `/etc/radiosonde_auto_rx/station.cfg`, which the installer
+writes. MQTT is the feed to prefer: it carries every decoded frame in full, where the UDP
+summary carries only part. The installer asks for a broker, and with one it installs the
+build that has MQTT (1.9.1 beta, a fixed commit of the project's testing branch; the `testing`
+image in Docker). Without a broker it installs release 1.9.0, which has no MQTT.
+
 ```bash
+installer -y radiosonde-auto-rx --set radiosonde-auto-rx.MQTT_HOST=broker.lan
 installer -y tar1090 rtl-433                       # native
 installer -y --app-method docker acarshub tar1090  # containers
 installer apps                                     # what is installed, and how

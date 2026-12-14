@@ -445,7 +445,7 @@ Y
     check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
     check "report sent" '[ "$(wc -l < $R)" = 1 ]'
     check "success" 'grep -q "\"outcome\":\"success\"" $R && grep -q "\"failed_step\":\"\"" $R'
-    check "versions" 'grep -q "\"installer_version\":\"4.0.0\"" $R && grep -q "\"xng_version\":\"0.23.1\"" $R'
+    check "versions" 'grep -q "\"installer_version\":\"4.1.0\"" $R && grep -q "\"xng_version\":\"0.23.1\"" $R'
     check "system" 'grep -q "\"os\":\"linux\",\"distro\":\"debian\",\"arch\":\"amd64\"" $R'
     check "sdrs and modes" 'grep -q "\"sdrs\":\[\"rtlsdr\",\"rtlsdr\"\],\"modes\":\[\"acars\",\"vdl2\"\]" $R'
     id=$(sed -n 's/^station-id *= *"\(.*\)"/\1/p' $TOML)
@@ -522,6 +522,25 @@ Y
     check "xng uses neither" '[ -e $TOML ] && ! grep -q "^\[\[session\]\]" $TOML'
     check "plan says who has them" 'echo "$out" | grep -q "RTL-SDR 00000002: used by AIS-Catcher"'
     ;;
+  apps-sonde)
+    # radiosonde_auto_rx in Docker: a settings file, the host's network, and
+    # the MQTT build only when a broker is named
+    C=/etc/radiosonde_auto_rx/station.cfg; L=/tmp/fake/docker.log; E=/opt/airframes/config/apps
+    out=$(run -y --app-method docker radiosonde-auto-rx --lat 38.68 --lon -120.99); echo "$out"
+    check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
+    check "the release image, on the host network" 'grep "name airframes-radiosonde-auto-rx" $L | grep -- "--network host" | grep -q "ghcr.io/projecthorus/radiosonde_auto_rx:v1.9.0$"'
+    check "settings and logs mounted" 'grep "name airframes-radiosonde-auto-rx" $L | grep -- "-v $C:/opt/auto_rx/station.cfg:ro" | grep -q -- "-v $E/radiosonde-auto-rx/log:/opt/auto_rx/log"'
+    check "settings written, private" 'grep -qx "device_idx = 00000001" $C && grep -qx "station_lat = 38.68" $C && [ "$(stat -c %a $C)" = 600 ]'
+    check "says MQTT is the fuller feed" 'echo "$out" | grep -q "MQTT carries the whole frame"'
+    out=$(run -y --app-method docker radiosonde-auto-rx --set radiosonde-auto-rx.MQTT_HOST=broker.lan --set radiosonde-auto-rx.MQTT_USER=feed --set radiosonde-auto-rx.MQTT_PASSWORD=pw --set radiosonde-auto-rx.SONDE_CALLSIGN=KE4ABC); echo "$out"
+    check "MQTT: the build that has it" 'echo "$out" | grep -q "^EXIT=0" && grep "name airframes-radiosonde-auto-rx" $L | tail -1 | grep -q "radiosonde_auto_rx:testing$"'
+    check "MQTT settings written" 'grep -qx "mqtt_enabled = True" $C && grep -qx "mqtt_hostname = broker.lan" $C && grep -qx "mqtt_username = feed" $C && grep -qx "mqtt_password = pw" $C && grep -qx "uploader_callsign = KE4ABC" $C'
+    sed -i 1d $C; echo "# mine" >> $C
+    out=$(run -y --app-method docker radiosonde-auto-rx); echo "$out"
+    check "hand-written settings kept" 'echo "$out" | grep -q "Kept the settings already in" && grep -qx "# mine" $C && grep -qx "mqtt_hostname = broker.lan" $C && grep "name airframes-radiosonde-auto-rx" $L | tail -1 | grep -q "radiosonde_auto_rx:testing$"'
+    out=$(run -y uninstall radiosonde-auto-rx); echo "$out"
+    check "removed, own settings left" 'echo "$out" | grep -q "radiosonde_auto_rx removed" && [ ! -e $E/radiosonde-auto-rx ] && [ -e $C ]'
+    ;;
   apps-clash)
     # Two apps can't be given the same SDR, and a named SDR isn't handed out twice
     out=$(run -y --app-method docker ais-catcher rtl-433 --set ais-catcher.AIS_SERIAL=00000001 --set rtl-433.RTL_433_SERIAL=00000001); echo "$out"
@@ -565,7 +584,7 @@ Y
     out=$(run apps); echo "$out"
     check "apps says how they run" 'echo "$out" | grep -q "rtl-433 .*running.*(native)" && echo "$out" | grep -q "acarshub .*Docker only"'
     out=$(run detect); echo "$out"
-    check "detect reports the method" 'echo "$out" | grep -qx "app=rtl-433|running|native|yes" && echo "$out" | grep -qx "app=satdump|none||yes" && echo "$out" | grep -qx "app=acarshub|none||no" && echo "$out" | grep -qx "native=true"'
+    check "detect reports the method" 'echo "$out" | grep -qx "app=rtl-433|running|native|yes" && echo "$out" | grep -qx "app=satdump|none||yes" && echo "$out" | grep -qx "app=radiosonde-auto-rx|none||yes" && echo "$out" | grep -qx "app=acarshub|none||no" && echo "$out" | grep -qx "native=true"'
     # A container-only app is refused rather than bringing Docker in
     out=$(run -y acarshub rtl-433); echo "$out"
     check "container-only app refused" 'echo "$out" | grep -q "^EXIT=1" && echo "$out" | grep -q "ACARS Hub: only published as Docker containers" && ! grep -q "^run " $L 2>/dev/null'

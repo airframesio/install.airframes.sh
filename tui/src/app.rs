@@ -659,8 +659,13 @@ impl App {
 
     /// The SDR an app setting holds, as an index into the detected SDRs.
     fn app_sdr_indexes(&self) -> Vec<(usize, String)> {
+        self.app_sdr_fields().into_iter().map(|(i, name, _)| (i, name)).collect()
+    }
+
+    /// The same, with the form field each choice was made in.
+    fn app_sdr_fields(&self) -> Vec<(usize, String, usize)> {
         let mut out = Vec::new();
-        for f in &self.fields {
+        for (at, f) in self.fields.iter().enumerate() {
             if !f.id.starts_with("app.") || f.value.is_empty() {
                 continue;
             }
@@ -673,7 +678,7 @@ impl App {
             }
             if let Some(i) = (0..self.det.sdrs.len()).find(|i| self.sdr_key(*i) == f.value) {
                 let name = self.app(app).map(|a| a.name.clone()).unwrap_or_default();
-                out.push((i, name));
+                out.push((i, name, at));
             }
         }
         out
@@ -760,12 +765,10 @@ impl App {
             }
         }
         // Two apps can't share one SDR
-        let held = self.app_sdr_indexes();
-        for (n, (i, name)) in held.iter().enumerate() {
-            if let Some((_, other)) = held[..n].iter().find(|(j, _)| j == i) {
-                let key = self.sdr_key(*i);
-                let at = self.fields.iter().rposition(|f| f.id.starts_with("app.") && f.value == key).unwrap_or(0);
-                return Err((at, format!("{other} and {name} are both set to the same SDR. Give each one of its own.")));
+        let held = self.app_sdr_fields();
+        for (n, (i, name, at)) in held.iter().enumerate() {
+            if let Some((_, other, _)) = held[..n].iter().find(|(j, _, _)| j == i) {
+                return Err((*at, format!("{other} and {name} are both set to the same SDR. Give each one of its own.")));
             }
         }
         if !self.sel_apps.is_empty() {

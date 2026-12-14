@@ -763,5 +763,142 @@
    "Use the right SDR and antenna for the satellite family you want to receive.",
    "The web interface is exposed on port 8081 when the image provides it."
   ]
+ },
+ {
+  "id": "radiosonde-auto-rx",
+  "name": "radiosonde_auto_rx",
+  "version": "1.9.0",
+  "description": "Finds and decodes weather balloons (radiosondes) on 400-406 MHz by itself, shows them on its own web page and feeds SondeHub, an MQTT broker and other trackers.",
+  "image": "ghcr.io/projecthorus/radiosonde_auto_rx:v1.9.0",
+  "needs_sdr": true,
+  "sdr_types": [
+   "rtlsdr"
+  ],
+  "ports": [
+   "5000:5000/tcp"
+  ],
+  "web_port": "5000",
+  "network": "host",
+  "volumes": [
+   "/etc/radiosonde_auto_rx/station.cfg:/opt/auto_rx/station.cfg:ro",
+   "{{DIR}}/log:/opt/auto_rx/log"
+  ],
+  "env": {
+   "SONDE_SERIAL": "",
+   "SONDE_CALLSIGN": "",
+   "LAT": "",
+   "LONG": "",
+   "ALT": "",
+   "SONDEHUB": "true",
+   "MQTT_HOST": "",
+   "MQTT_PORT": "1883",
+   "MQTT_USER": "",
+   "MQTT_PASSWORD": "",
+   "MQTT_TOPIC": "sonde/",
+   "UDP_HOST": "",
+   "UDP_PORT": "55673"
+  },
+  "fields": [
+   {
+    "key": "SONDE_SERIAL",
+    "kind": "sdr",
+    "required": true,
+    "default": "",
+    "options": [],
+    "label": "SDR device",
+    "help": ""
+   },
+   {
+    "key": "SONDE_CALLSIGN",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "Callsign or station name",
+    "help": ""
+   },
+   {
+    "key": "SONDEHUB",
+    "kind": "select",
+    "required": false,
+    "default": "true",
+    "options": [
+     "true",
+     "false"
+    ],
+    "label": "Upload to SondeHub",
+    "help": ""
+   },
+   {
+    "key": "MQTT_HOST",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "MQTT broker (recommended: more data than UDP)",
+    "help": "Every decoded frame is published in full to sonde/<serial> on this broker. The UDP summary carries only part of it. Blank for no MQTT."
+   },
+   {
+    "key": "MQTT_PORT",
+    "kind": "number",
+    "required": false,
+    "default": "1883",
+    "options": [],
+    "label": "MQTT port",
+    "help": ""
+   },
+   {
+    "key": "MQTT_USER",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "MQTT user",
+    "help": ""
+   },
+   {
+    "key": "MQTT_PASSWORD",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "MQTT password",
+    "help": ""
+   },
+   {
+    "key": "MQTT_TOPIC",
+    "kind": "text",
+    "required": false,
+    "default": "sonde/",
+    "options": [],
+    "label": "MQTT topic prefix",
+    "help": ""
+   },
+   {
+    "key": "UDP_HOST",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "UDP summary to (blank: broadcast)",
+    "help": ""
+   },
+   {
+    "key": "UDP_PORT",
+    "kind": "number",
+    "required": false,
+    "default": "55673",
+    "options": [],
+    "label": "UDP summary port",
+    "help": ""
+   }
+  ],
+  "command": [],
+  "tmpfs": [],
+  "notes": [
+   "Its settings are in /etc/radiosonde_auto_rx/station.cfg.",
+   "Use a 400 MHz antenna with a clear view of the sky."
+  ],
+  "group": "Voice, sensors and satellites"
  }
 ]
