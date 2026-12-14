@@ -1,0 +1,33 @@
+# Airframes Installer
+
+> The Airframes Installer sets up a software-defined radio (SDR) station. It installs xng, individual decoders and community apps. Run it on the computer connected to your radio.
+
+## Set up a station
+
+- [Interactive installer](https://install.airframes.sh/#interactive) — Run `curl -sSL https://install.airframes.sh/installer | bash` in a terminal. Choose xng, assign a job to each radio and review your settings. Scan the sign-in code to link your account.
+- [Requirements](https://install.airframes.sh/#requirements) — Connect an SDR and antenna. Use curl and Bash 4 or newer on Linux, Raspberry Pi OS, macOS with Homebrew or Windows via WSL.
+- [Setup options](https://install.airframes.sh/#automation) — Use plain questions or configure unattended setup and assign jobs by radio index or serial number.
+- [Manage a station](https://install.airframes.sh/#manage) — Check feed status, sign in, update xng or review repairs.
+- [Install reports](https://install.airframes.sh/#reports) — Anonymous installation reports are opt-in.
+
+## Signals and decoders
+
+- [xng mode catalog](https://install.airframes.sh/#signals) — The installer offers 33 of the 40 xng modes, depending on your radio. Configure the other seven directly in xng.
+- [Aircraft](https://install.airframes.sh/#aircraft) — ACARS, VDL Mode 2, HFDL, Mode S, ADS-B, UAT and ADS-L.
+- [ADS-B feeds](https://install.airframes.sh/#adsb) — ADS-B goes to Airplanes.Live and Plane Watch. Airframes does not ingest ADS-B.
+- [Satellites](https://install.airframes.sh/#satellites) — xng supports Inmarsat Aero on C-band and L-band, Inmarsat STD-C/EGC on L-band and Iridium on L-band. Configure Aero channels directly in xng. SatDump is a separate community app for weather satellite imagery.
+- [Ships](https://install.airframes.sh/#ships) — AIS, VDES, DSC and NAVTEX.
+- [Balloons](https://install.airframes.sh/#balloons) — Radiosonde telemetry with xng or radiosonde_auto_rx.
+- [Airband](https://install.airframes.sh/#airband) — Airband voice, DME, VOR and ILS.
+- [Drones](https://install.airframes.sh/#drones) — Remote ID, DJI DroneID, radio signatures and analog video.
+- [Rail](https://install.airframes.sh/#rail) — ATCS, ITC and end-of-train telemetry.
+- [Mesh](https://install.airframes.sh/#mesh) — Meshtastic, MeshCore and FANET.
+- [Devices](https://install.airframes.sh/#devices) — Bluetooth LE, Bluetooth 5 and Bluetooth Classic.
+- [Radio](https://install.airframes.sh/#radio) — APRS, POCSAG, FLEX, time signals and Cospas-Sarsat beacons.
+
+## Primary references
+
+- [Airframes feeding guide](https://docs.airframes.io/docs/feeding/how/) — Station setup and feeding documentation.
+- [Installer source](https://github.com/airframesio/install.airframes.sh/blob/main/installer) — Inspect the Bash script and supported flags before running it.
+- [Community app catalog](https://github.com/airframesio/install.airframes.sh#community-apps-native-or-docker) — Native and Docker availability for each app.
+- [xng supported modes](https://github.com/airframesio/xng#supported-modes) — Decoder capabilities, hardware and examples.
