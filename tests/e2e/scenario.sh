@@ -110,6 +110,7 @@ I='bash -s --'
 run() { echo "\$ installer $*"; bash -s -- "$@" < "$INSTALLER" 2>&1; echo "EXIT=$?"; }
 check() { if eval "$2"; then echo "ASSERT ok   $1"; else echo "ASSERT FAIL $1"; fi; }
 TOML=/etc/xng/station.toml
+TUI=/t/tui/target/x86_64-unknown-linux-musl/release/airframes-installer-tui
 REQ=/tmp/fakeapi/requests.log
 
 case "$1" in
@@ -444,7 +445,7 @@ Y
     check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
     check "report sent" '[ "$(wc -l < $R)" = 1 ]'
     check "success" 'grep -q "\"outcome\":\"success\"" $R && grep -q "\"failed_step\":\"\"" $R'
-    check "versions" 'grep -q "\"installer_version\":\"3.7.1\"" $R && grep -q "\"xng_version\":\"0.23.1\"" $R'
+    check "versions" 'grep -q "\"installer_version\":\"4.0.0\"" $R && grep -q "\"xng_version\":\"0.23.1\"" $R'
     check "system" 'grep -q "\"os\":\"linux\",\"distro\":\"debian\",\"arch\":\"amd64\"" $R'
     check "sdrs and modes" 'grep -q "\"sdrs\":\[\"rtlsdr\",\"rtlsdr\"\],\"modes\":\[\"acars\",\"vdl2\"\]" $R'
     id=$(sed -n 's/^station-id *= *"\(.*\)"/\1/p' $TOML)
@@ -485,6 +486,144 @@ Y
     check "yes sends it" '[ "$(wc -l < /tmp/fakeapi/report.json)" = 1 ] && ! grep -q TEST-1 /tmp/fakeapi/report.json'
     out=$(AIRFRAMES_NO_TTY= python3 -I $T/answer.py 'Install the xng station=n' -- bash $INSTALLER xng --no-sign-in --station-id TEST-1 --lat 38.68 --lon -120.99 --modes 00000001=acars); echo "$out"
     check "not asked after no to the install" 'echo "$out" | grep -q "Aborted" && ! echo "$out" | grep -q "anonymous report"'
+    ;;
+  apps)
+    out=$(run -y --app-method docker acarshub tar1090 --lat 38.68 --lon -120.99 --set acarshub.DB_SAVE_DAYS=14); echo "$out"
+    L=/tmp/fake/docker.log; E=/opt/airframes/config/apps
+    check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
+    check "both started on the airframes network" 'grep -q "^run -d --name airframes-acarshub .*--network airframes " $L && grep -q "^run -d --name airframes-tar1090 " $L'
+    check "ports published" 'grep "name airframes-acarshub" $L | grep -q -- "-p 8900:80/tcp" && grep "name airframes-acarshub" $L | grep -q -- "-p 5550:5550/udp"'
+    check "no usb for apps without an SDR" '! grep "name airframes-tar1090" $L | grep -q /dev/bus/usb'
+    check "env file 0600" '[ "$(stat -c %a $E/tar1090/env)" = 600 ]'
+    check "position filled in" 'grep -qx "LAT=38.68" $E/tar1090/env && grep -qx "LONG=-120.99" $E/tar1090/env'
+    check "--set applied" 'grep -qx "DB_SAVE_DAYS=14" $E/acarshub/env'
+    check "manager-only settings dropped" '! grep -q "LOCAL_ACARSDEC\|AIRWAVES" $E/acarshub/env'
+    check "beast source is this host" 'grep -qx "BEASTHOST=host.docker.internal" $E/tar1090/env'
+    check "links shown" 'echo "$out" | grep -q "ACARS Hub is running: .*:8900" && echo "$out" | grep -q "tar1090: http://.*:8082"'
+    check "no xng installed" '[ ! -e $TOML ]'
+    out=$(run apps); echo "$out"
+    check "apps lists them running" 'echo "$out" | grep -q "tar1090 .*running" && echo "$out" | grep -q "acarshub .*running" && echo "$out" | grep -q "satdump "'
+    out=$(run status); echo "$out"
+    check "status lists apps" 'echo "$out" | grep -q "tar1090: running"'
+    out=$(run detect); echo "$out"
+    check "detect reports apps, not as decoders" 'echo "$out" | grep -qx "app=tar1090|running|docker|yes" && ! echo "$out" | grep -q "^adsb=.*tar1090"'
+    out=$(run -y uninstall tar1090); echo "$out"
+    check "removed" 'echo "$out" | grep -q "tar1090 removed" && [ ! -e $E/tar1090 ] && [ ! -e /tmp/fake/docker/airframes-tar1090.json ]'
+    check "the other app stays" '[ -e /tmp/fake/docker/airframes-acarshub.json ]'
+    ;;
+  apps-sdr)
+    # xng and an app that needs an SDR: the app gets the last one, xng leaves it alone
+    out=$(run -y --app-method docker xng --no-sign-in ais-catcher rtl-433 --set rtl-433.RTL_433_SERIAL=00000001); echo "$out"
+    L=/tmp/fake/docker.log
+    check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
+    check "rtl_433 on the named SDR" 'grep "name airframes-rtl-433" $L | grep -q -- "-d :00000001 -F json$"'
+    check "AIS-Catcher on the other" 'grep "name airframes-ais-catcher" $L | grep -q -- "-d 00000002 -N 8100$"'
+    check "usb passed through" 'grep "name airframes-ais-catcher" $L | grep -q -- "-v /dev/bus/usb:/dev/bus/usb --device-cgroup-rule c 189:\* rwm"'
+    check "xng uses neither" '[ -e $TOML ] && ! grep -q "^\[\[session\]\]" $TOML'
+    check "plan says who has them" 'echo "$out" | grep -q "RTL-SDR 00000002: used by AIS-Catcher"'
+    ;;
+  apps-xng)
+    # One SDR for the app, the other stays with xng
+    out=$(run -y --app-method docker xng --no-sign-in dump978); echo "$out"
+    check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
+    check "dump978 on the last SDR" 'grep -qx "DUMP978_RTLSDR_DEVICE=00000002" /opt/airframes/config/apps/dump978/env'
+    check "xng keeps the first" '[ "$(grep -c "^\[\[session\]\]" $TOML)" = 1 ] && grep -q "serial=00000001" $TOML'
+    ;;
+  apps-errors)
+    out=$(run -y plane-watch); echo "$out"
+    check "missing key stops it" 'echo "$out" | grep -q "^EXIT=1" && echo "$out" | grep -q -- "--set plane-watch.API_KEY=<value>"'
+    check "nothing started" '! grep -q "^run " /tmp/fake/docker.log 2>/dev/null'
+    out=$(run -y tar1090 --set tar1090.NOPE=1); echo "$out"
+    check "unknown setting refused" 'echo "$out" | grep -q "^EXIT=1" && echo "$out" | grep -q "no setting .NOPE."'
+    out=$(DOCKER_RUN_STOPS=1 AIRFRAMES_APP_SETTLE=0 run -y --app-method docker tar1090); echo "$out"
+    check "a container that exits is reported" 'echo "$out" | grep -q "^EXIT=1" && echo "$out" | grep -q "started and then stopped" && echo "$out" | grep -q "tar1090: not installed"'
+    out=$(DOCKER_PULL_FAILS=1 run -y --app-method docker tar1090); echo "$out"
+    check "failed download is reported" 'echo "$out" | grep -q "^EXIT=1" && echo "$out" | grep -q "Couldn.t download"'
+    ;;
+  apps-native)
+    # Native is what -y means for the apps: services on this machine, no Docker
+    L=/tmp/fake/docker.log; E=/opt/airframes/config/apps; U=/tmp/fake/upstream.log
+    out=$(run -y rtl-433 ais-catcher ultrafeeder --lat 38.68 --lon -120.99 --set rtl-433.RTL_433_SERIAL=00000001); echo "$out"
+    check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
+    check "Docker never touched" '! grep -q "^run \|^pull " $L 2>/dev/null'
+    check "rtl_433 service on the named SDR" 'grep -q "^ExecStart=.*rtl_433 -d :00000001 -F json$" /etc/systemd/system/airframes-rtl-433.service'
+    check "service doesn.t run as root" 'grep -qx "DynamicUser=yes" /etc/systemd/system/airframes-rtl-433.service'
+    check "AIS-Catcher from its own installer, on its own SDR" 'grep -q "aiscatcher-install --package" $U && grep -qx -- "-d 00000002" /etc/AIS-catcher/config.cmd && grep -qx -- "-N 8100" /etc/AIS-catcher/config.cmd'
+    check "Ultrafeeder is readsb, the map and the graphs" 'grep -q "readsb-install.sh" $U && grep -q "graphs1090" $U && grep -q "38.68 -120.99" /tmp/fake/readsb-location'
+    check "marked native" '[ "$(cat $E/rtl-433/method)" = native ] && [ "$(cat $E/ultrafeeder/method)" = native ]'
+    check "links shown" 'echo "$out" | grep -q "AIS-Catcher is running: http://.*:8100" && echo "$out" | grep -q "Ultrafeeder is running: http://.*/tar1090"'
+    out=$(run apps); echo "$out"
+    check "apps says how they run" 'echo "$out" | grep -q "rtl-433 .*running.*(native)" && echo "$out" | grep -q "acarshub .*Docker only"'
+    out=$(run detect); echo "$out"
+    check "detect reports the method" 'echo "$out" | grep -qx "app=rtl-433|running|native|yes" && echo "$out" | grep -qx "app=satdump|none||no" && echo "$out" | grep -qx "native=true"'
+    # A container-only app is refused rather than bringing Docker in
+    out=$(run -y acarshub rtl-433); echo "$out"
+    check "container-only app refused" 'echo "$out" | grep -q "^EXIT=1" && echo "$out" | grep -q "ACARS Hub: only published as Docker containers" && ! grep -q "^run " $L 2>/dev/null'
+    out=$(run -y --app-method auto acarshub rtl-433); echo "$out"
+    check "auto: Docker for just that one" 'echo "$out" | grep -q "^EXIT=0" && grep -q "^run -d --name airframes-acarshub " $L && ! grep -q "name airframes-rtl-433" $L'
+    # Changing the method replaces the old install
+    out=$(run -y --app-method docker rtl-433 --set rtl-433.RTL_433_SERIAL=00000001); echo "$out"
+    check "switched to Docker" 'echo "$out" | grep -q "was installed with native; replacing it" && [ ! -e /etc/systemd/system/airframes-rtl-433.service ] && grep -q "^run -d --name airframes-rtl-433 " $L'
+    out=$(run -y uninstall ais-catcher); echo "$out"
+    check "native app removed" 'echo "$out" | grep -q "AIS-Catcher removed" && [ ! -e $E/ais-catcher ] && grep -q "disable --now ais-catcher" /tmp/fake/systemctl.log'
+    out=$(UPSTREAM_FAILS=1 run -y tar1090); echo "$out"
+    check "a failed upstream script is reported" 'echo "$out" | grep -q "^EXIT=1" && echo "$out" | grep -q "upstream script broke" && echo "$out" | grep -q "tar1090: not installed"'
+    ;;
+  apps-ask)
+    # On a terminal the question is asked: native, and the container-only app left out
+    out=$(AIRFRAMES_NO_TTY= TERM=xterm python3 -I $T/answer.py 'Select \[1-4=4' 'Select: =4 6' 'Select \[1-2=1' 'Install those with Docker=n' 'Proceed with installation=y' 'Send it=n' -- bash $INSTALLER --plain; echo "EXIT=$?"); echo "$out"
+    check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
+    check "asked how the apps run" 'echo "$out" | grep -q "How should the apps run" && echo "$out" | grep -q "Native: installed straight onto this machine"'
+    check "tar1090 native, ACARS Hub left out" 'echo "$out" | grep -q "Left out: ACARS Hub" && [ "$(cat /opt/airframes/config/apps/tar1090/method)" = native ] && ! grep -q "^run " /tmp/fake/docker.log 2>/dev/null'
+    ;;
+  modes)
+    out=$(run -y xng --no-sign-in --modes 00000001=meshtastic,00000002=pocsag); echo "$out"
+    check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
+    check "new modes written" 'grep -q "mode = \"meshtastic\"" $TOML && grep -q "mode = \"pocsag\"" $TOML'
+    out=$(run -y xng --no-sign-in --modes 00000001=nonsense); echo "$out"
+    check "unknown mode refused" 'echo "$out" | grep -q "^EXIT=1" && echo "$out" | grep -q "unknown mode .nonsense."'
+    ;;
+  plain)
+    # --plain on a terminal: the numbered questions, apps only
+    out=$(AIRFRAMES_NO_TTY= TERM=xterm python3 -I $T/answer.py 'Select \[1-4=4' 'Select: =4' 'Select \[1-2=2' 'Proceed with installation=y' 'Send it=n' -- bash $INSTALLER --plain; echo "EXIT=$?"); echo "$out"
+    check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
+    check "no TUI download tried" '! grep -q "installer-v" $REQ 2>/dev/null'
+    check "tar1090 installed" 'grep -q "^run -d --name airframes-tar1090 " /tmp/fake/docker.log'
+    ;;
+  tui-fallback)
+    # No TUI build to download (or a bad checksum): the plain questions take over
+    out=$(AIRFRAMES_NO_TTY= TERM=xterm python3 -I $T/answer.py 'Select \[1-4=4' 'Select: =4' 'Select \[1-2=2' 'Proceed with installation=y' 'Send it=n' -- bash $INSTALLER; echo "EXIT=$?"); echo "$out"
+    check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
+    check "says why" 'echo "$out" | grep -q "full-screen installer isn.t available here"'
+    check "tar1090 installed" 'grep -q "^run -d --name airframes-tar1090 " /tmp/fake/docker.log'
+    if [ -x "$TUI" ]; then
+      rm -f /tmp/fake/docker.log
+      out=$(AIRFRAMES_NO_TTY= TERM=xterm TUI_BIN_SRC=$TUI TUI_SUMS=bad python3 -I $T/answer.py 'Select \[1-4=4' 'Select: =4' 'Select \[1-2=2' 'Proceed with installation=y' 'Send it=n' -- bash $INSTALLER; echo "EXIT=$?"); echo "$out"
+      check "bad checksum isn't run" 'echo "$out" | grep -q "doesn.t match its checksum" && echo "$out" | grep -q "^EXIT=0"'
+    fi
+    ;;
+  tui)
+    # The full-screen TUI, downloaded like a release and checked, driving a
+    # whole xng install: untick sign-in, go to Install, wait for the end.
+    [ -x "$TUI" ] || { echo "ASSERT FAIL the TUI binary is built ($TUI)"; exit 0; }
+    out=$(AIRFRAMES_NO_TTY= TERM=xterm-256color TUI_BIN_SRC=$TUI python3 -I $T/tui_drive.py \
+      'Choose what to set up' enter 'Sign in to Airframes' right 'Not now' end 'Install now' enter 'Finished' q -- bash $INSTALLER --no-intro; printf "\nEXIT=%s\n" $?)
+    echo "$out" | tail -5
+    check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
+    check "TUI downloaded and checked" 'grep -q "installer-v.*/airframes-installer-tui-linux-amd64" $REQ && grep -q "installer-v.*/SHA256SUMS" $REQ'
+    check "machine shown" 'echo "$out" | grep -q "RTL-SDR 00000002"'
+    check "station written" '[ "$(grep -c "^\[\[session\]\]" $TOML)" = 2 ]'
+    check "no sign-in" '[ ! -e /etc/xng/atc.json ]'
+    check "auto-update on by default" '[ -e /etc/systemd/system/airframes-xng-update.timer ]'
+    check "service started" 'grep -q "xng-station" /tmp/fake/systemctl.log'
+    check "log saved" 'ls /tmp/airframes-installer-*.log >/dev/null 2>&1 && grep -q "xng is running" /tmp/airframes-installer-*.log'
+    # And an app through the TUI: untick xng, tick tar1090, install
+    rm -f /tmp/fake/docker.log
+    out=$(AIRFRAMES_NO_TTY= TERM=xterm-256color AIRFRAMES_TUI_BIN=$TUI python3 -I $T/tui_drive.py \
+      'Choose what to set up' home '' down down down down down down down down down space 'with 1' enter 'Install now' end '' enter 'Finished' q -- bash $INSTALLER --no-intro; printf "\nEXIT=%s\n" $?)
+    echo "$out" | tail -3
+    check "app run exits 0" 'echo "$out" | grep -q "^EXIT=0"'
+    check "tar1090 installed natively from the TUI" '[ "$(cat /opt/airframes/config/apps/tar1090/method 2>/dev/null)" = native ] && ! grep -q "^run " /tmp/fake/docker.log 2>/dev/null'
     ;;
   *) echo "unknown scenario $1"; exit 2 ;;
 esac

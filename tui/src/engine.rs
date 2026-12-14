@@ -38,6 +38,12 @@ pub struct Detect {
     pub station: String,
     pub auto_update: bool,
     pub apps: BTreeMap<String, String>,
+    /// How each installed app runs: native or docker
+    pub app_how: BTreeMap<String, String>,
+    /// Apps with a native install on this machine
+    pub app_native: Vec<String>,
+    /// Native app installs work here (Debian family with systemd)
+    pub native: bool,
     pub region: String,
 }
 
@@ -149,6 +155,7 @@ pub fn parse_detect(text: &str) -> Detect {
             "distro" => d.distro = v.into(),
             "hostname" => d.hostname = v.into(),
             "docker" => d.docker = v == "true",
+            "native" => d.native = v == "true",
             "signin" => d.signin = v.into(),
             "adsb" => d.adsb.push(v.into()),
             "decoder" => d.decoders.push(v.into()),
@@ -159,8 +166,16 @@ pub fn parse_detect(text: &str) -> Detect {
             "auto_update" => d.auto_update = v == "true",
             "region" => d.region = v.into(),
             "app" => {
-                if let Some((id, state)) = v.split_once('|') {
-                    d.apps.insert(id.into(), state.into());
+                // id|state|how|native install here (yes/no)
+                let f: Vec<&str> = v.split('|').collect();
+                if f.len() >= 2 {
+                    d.apps.insert(f[0].into(), f[1].into());
+                    if let Some(how) = f.get(2).filter(|h| !h.is_empty()) {
+                        d.app_how.insert(f[0].into(), (*how).into());
+                    }
+                    if f.get(3) == Some(&"yes") {
+                        d.app_native.push(f[0].into());
+                    }
                 }
             }
             "sdr" => {
@@ -235,7 +250,7 @@ mod tests {
             "os=linux\narch=arm64\ndocker=true\nsignin=kevin\n\
              sdr=rtlsdr|00000001|0|RTL-SDR|acars|acars vdl2 off|\n\
              sdr=airspyhf|unknown|0|Airspy HF+|hfdl|hfdl off|\n\
-             xng=native\nxng_version=0.39.1\napp=tar1090|running\nregion=europe\n",
+             xng=native\nxng_version=0.39.1\nnative=true\napp=tar1090|running|native|yes\napp=satdump|none||no\nregion=europe\n",
         );
         assert_eq!(d.os, "linux");
         assert!(d.docker);
@@ -243,6 +258,8 @@ mod tests {
         assert_eq!(d.sdrs[0].jobs, vec!["acars", "vdl2", "off"]);
         assert_eq!(d.sdrs[1].name, "Airspy HF+");
         assert_eq!(d.apps["tar1090"], "running");
+        assert_eq!(d.app_how["tar1090"], "native");
+        assert!(d.native && d.app_native == vec!["tar1090".to_string()]);
         assert_eq!(d.xng_version, "0.39.1");
     }
 }

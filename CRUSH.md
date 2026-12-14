@@ -4,6 +4,11 @@
 Static website with bash installer scripts for Airframes decoder/feeder software.
 Technologies: HTML/CSS website, Bash scripting for cross-platform installers.
 
+## Start here
+`README.md` describes the current layout: the `installer` engine (bash), the
+full-screen TUI in `tui/` (Rust), the app catalog generator and the end-to-end
+tests. The notes below about `/flight/` scripts are from the older layout.
+
 ## Commands
 ```bash
 # No build system - static files only

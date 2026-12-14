@@ -5000,6 +5000,7 @@ native_readsb() {
 native_tar1090() {
   if systemctl cat readsb >/dev/null 2>&1 || [ -d /run/readsb ]; then
     native_run_script "$TAR1090_INSTALL_URL" /run/readsb || return 1
+    sudo systemctl restart tar1090 2>/dev/null || true
     return 0
   fi
   # No decoder on this machine: a readsb with no radio of its own collects
@@ -5015,6 +5016,7 @@ native_tar1090() {
     sudo /usr/local/bin/readsb-set-location "${APP_R[LAT]}" "${APP_R[LONG]}" >/dev/null 2>&1 || true
   fi
   sudo systemctl restart readsb
+  sudo systemctl restart tar1090 2>/dev/null || true
 }
 
 native_dump978() {

@@ -329,7 +329,17 @@ impl App {
                 items.push(Item { kind: Kind::Header, title: format!("APPS · {}", group.to_uppercase()), tag: String::new() });
             }
             let state = d.apps.get(&a.id).map(String::as_str).unwrap_or("none");
-            items.push(Item { kind: Kind::App(a.id.clone()), title: a.name.clone(), tag: if state == "none" { String::new() } else { state.to_string() } });
+            let tag = if state != "none" {
+                match d.app_how.get(&a.id) {
+                    Some(how) => format!("{state} · {how}"),
+                    None => state.to_string(),
+                }
+            } else if d.native && !d.app_native.contains(&a.id) {
+                "Docker only".to_string()
+            } else {
+                String::new()
+            };
+            items.push(Item { kind: Kind::App(a.id.clone()), title: a.name.clone(), tag });
         }
         items.push(Item { kind: Kind::Header, title: "THIS STATION".into(), tag: String::new() });
         let act = |a: Action, t: &str| Item { kind: Kind::Action(a), title: t.into(), tag: String::new() };
@@ -419,6 +429,37 @@ impl App {
         let yes_no = |y: &str, n: &str| vec![opt("yes", y), opt("no", n)];
         let mut taken: Vec<usize> = Vec::new();
 
+        if !self.sel_apps.is_empty() {
+            // Native or Docker is the user's call, so it is the first thing asked
+            f.push(Field::header("How the apps run"));
+            if d.native {
+                f.push(Field::choice(
+                    "apps.method",
+                    "Run the apps",
+                    "native",
+                    vec![opt("native", "Natively, no Docker"), opt("docker", "In Docker containers")],
+                    "Natively, each app is installed straight onto this machine and runs as a system service: nothing to do with Docker. In Docker, each app runs in its own container, kept apart from the rest of the system; the installer sets Docker up if it isn't here.",
+                ));
+                let only = self.docker_only_selected();
+                if !only.is_empty() {
+                    f.push(Field::choice(
+                        "apps.dockeronly",
+                        "Docker-only apps",
+                        "skip",
+                        vec![opt("skip", "Leave them out"), opt("docker", "Install them with Docker")],
+                        &format!("{} only come as Docker containers; their makers publish no native install. This only matters when the apps run natively: leave them out, or let just these use Docker.", only.join(", ")),
+                    ));
+                }
+            } else {
+                f.push(Field::choice(
+                    "apps.method",
+                    "Run the apps",
+                    "docker",
+                    vec![opt("docker", "In Docker containers")],
+                    "Native app installs need Debian, Ubuntu or Raspberry Pi OS with systemd. On this system the apps run in Docker containers; the installer sets Docker up if it isn't here.",
+                ));
+            }
+        }
         // Apps first, so their SDRs are known when xng's are listed
         let mut app_fields: Vec<Field> = Vec::new();
         let mut wants_position = self.sel_xng || self.sel_adsb;
@@ -589,6 +630,24 @@ impl App {
         self.editing = None;
     }
 
+    /// Names of the ticked apps that have no native install here
+    fn docker_only_selected(&self) -> Vec<String> {
+        self.sel_apps.iter().filter(|id| !self.det.app_native.contains(id)).filter_map(|id| self.app(id).map(|a| a.name.clone())).collect()
+    }
+
+    /// native or docker for a ticked app, or None when it is being left out
+    fn app_runs(&self, id: &str) -> Option<&'static str> {
+        if self.value("apps.method") == "docker" || !self.det.native {
+            Some("docker")
+        } else if self.det.app_native.iter().any(|a| a == id) {
+            Some("native")
+        } else if self.value("apps.dockeronly") == "docker" {
+            Some("docker")
+        } else {
+            None
+        }
+    }
+
     fn value(&self, id: &str) -> String {
         self.fields.iter().find(|f| f.id == id).map(|f| f.value.trim().to_string()).unwrap_or_default()
     }
@@ -694,7 +753,24 @@ impl App {
                 a.extend(["--station-id".into(), station]);
             }
         }
+        if !self.sel_apps.is_empty() {
+            let method = if self.value("apps.method") == "docker" || !self.det.native {
+                "docker"
+            } else if self.value("apps.dockeronly") == "docker" {
+                "auto"
+            } else {
+                "native"
+            };
+            a.extend(["--app-method".into(), method.into()]);
+            if !self.sel_xng && !self.sel_adsb && self.sel_dec.is_empty() && self.sel_apps.iter().all(|id| self.app_runs(id).is_none()) {
+                let at = self.fields.iter().position(|f| f.id == "apps.dockeronly").unwrap_or(0);
+                return Err((at, "Everything ticked only comes as a Docker container. Choose Docker here, or go back and tick something else.".into()));
+            }
+        }
         for id in &self.sel_apps {
+            if self.app_runs(id).is_none() {
+                continue;
+            }
             a.push(id.clone());
             let Some(app) = self.app(id) else { continue };
             for cf in &app.fields {
@@ -1239,7 +1315,7 @@ impl App {
         if !found.is_empty() {
             lines.push(Line::from(vec![label("Running"), val(found.join(", "))]));
         }
-        lines.push(Line::from(vec![label("Docker"), val(if d.docker { "installed".into() } else { "not installed (apps install it)".into() })]));
+        lines.push(Line::from(vec![label("Docker"), val(if d.docker { "installed".into() } else { "not installed (only needed if you choose it)".into() })]));
         lines
     }
 
@@ -1300,7 +1376,13 @@ impl App {
                     out.push(dim(n.clone()));
                 }
                 out.push(Line::default());
-                out.push(dim("Runs in Docker as airframes-".to_string() + &a.id + ". The same app Airwaves OS offers."));
+                out.push(dim(if !self.det.native {
+                    "Runs in a Docker container on this system. The same app Airwaves OS offers.".to_string()
+                } else if self.det.app_native.contains(&a.id) {
+                    "Runs natively as a service on this machine, or in a Docker container: you choose on the next screen. The same app Airwaves OS offers.".to_string()
+                } else {
+                    "Only published as a Docker container; there is no native install. The same app Airwaves OS offers.".to_string()
+                }));
             }
             Kind::Action(a) => {
                 let (t, text) = match a {
@@ -1420,7 +1502,12 @@ impl App {
             sum.push(dot(d.clone()));
         }
         for a in &self.sel_apps {
-            sum.push(dot(self.app(a).map(|a| a.name.clone()).unwrap_or_default()));
+            let name = self.app(a).map(|a| a.name.clone()).unwrap_or_default();
+            sum.push(dot(match self.app_runs(a) {
+                Some("native") => format!("{name} · native"),
+                Some(_) => format!("{name} · Docker"),
+                None => format!("{name} · left out"),
+            }));
         }
         f.render_widget(Paragraph::new(sum).block(Self::panel("Installing")), sum_area);
     }
