@@ -70,6 +70,10 @@ installer uninstall tar1090
 - `index.html`, `style.css`, `site.js`: the static installer page. Preview it with
   `python3 -m http.server 8000 --bind 127.0.0.1` at <http://127.0.0.1:8000>.
   The copy buttons read the displayed commands. Keep them in sync with `installer --help`.
+  The signal catalog uses the mode names from [xng v0.41.0](https://github.com/airframesio/xng/blob/v0.41.0/crates/xng-types/src/mode.rs).
+  When updating it, compare the CLI names in `Mode::as_str` (excluding the external
+  decoder wrapper) with `XNG_MODES_ALL` in `installer`. List modes outside that
+  installer list under “Directly in xng”.
 
 ## Working on it
 

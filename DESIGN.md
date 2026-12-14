@@ -110,7 +110,7 @@ Space Grotesk sets the headings and signal names. DM Sans carries instructions a
 
 ## Layout
 
-Center content within 1180px. Keep the terminal within 42rem and signal descriptions within 75ch. The guide switches from two columns to one at 960px. At 910px the landscape moves above the terminal. At 620px stack Copy below the command and keep the signal tabs in one row.
+Center content within 1180px. Keep the terminal within 42rem and signal descriptions within 75ch. The guide switches from two columns to one at 960px. At 910px the landscape moves above the terminal. At 620px stack Copy below the command and keep the signal tabs in two rows of five.
 
 ## Elevation & Depth
 

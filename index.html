@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Airframes Installer — Decode the skies</title>
-    <meta name="description" content="Set up an Airframes station with one command. Install xng, radio decoders and community apps for aircraft, ships, weather balloons and satellites.">
+    <meta name="description" content="Set up an Airframes station with one command. Install xng, radio decoders and community apps for aircraft, ships, satellites, weather balloons, rail and more.">
     <meta name="theme-color" content="#080f21">
     <link rel="icon" href="images/mark.svg" type="image/svg+xml">
     <link rel="preload" as="font" href="fonts/space-grotesk.woff2" type="font/woff2" crossorigin>
@@ -66,34 +66,76 @@
       <div class="wrap">
         <section class="explore" aria-labelledby="signals">
           <div class="section-heading">
-            <h2 id="signals">What you can track</h2>
+            <h2 id="signals">What you can receive</h2>
             <a href="https://github.com/airframesio/install.airframes.sh#community-apps-native-or-docker">View all apps <svg class="line" aria-hidden="true"><use href="images/icons.svg#external"/></svg></a>
           </div>
+          <p class="catalog-intro">Explore <a href="https://github.com/airframesio/xng#supported-modes">40 xng modes</a>. The installer shows the choices that match your radio.</p>
           <div class="signals" role="group" aria-label="Signal types" data-tabs>
             <div id="aircraft">
               <h3><svg aria-hidden="true"><use href="images/signals.svg#aircraft"/></svg>Aircraft</h3>
-              <p><strong>ACARS, VDL2 and HFDL</strong> carry messages between aircraft and ground stations. Choose xng for a single station, or install <code>acarsdec</code>, <code>dumpvdl2</code>, <code>vdlm2dec</code> or <code>dumphfdl</code> separately.</p>
-              <p>For aircraft positions, see <a href="#adsb">ADS-B partner feeds</a>.</p>
+              <p><strong>ACARS, VDL2 and HFDL</strong> carry messages between aircraft and ground stations. Track positions with Mode S and ADS-B at 1090 MHz, UAT at 978 MHz or ADS-L for light aircraft.</p>
+              <p>Choose xng or install <code>acarsdec</code>, <code>dumpvdl2</code>, <code>vdlm2dec</code> or <code>dumphfdl</code> separately. ADS-B data goes to <a href="#adsb">partner networks</a>.</p>
+              <dl><dt>In the installer</dt><dd><code>acars</code> <code>vdl2</code> <code>hfdl</code> <code>adsb</code> <code>uat</code> <code>ads-l</code></dd></dl>
             </div>
             <div id="ships">
               <h3><svg aria-hidden="true"><use href="images/signals.svg#ships"/></svg>Ships</h3>
-              <p><strong>AIS</strong> broadcasts a vessel’s position, course and speed. Assign an SDR to AIS in xng or choose AIS-Catcher from the community apps.</p>
-              <p>Ship Feeder is available through Docker.</p>
+              <p><strong>AIS</strong> broadcasts vessel positions, courses and speeds. VDES carries maritime data, DSC handles digital calls and NAVTEX broadcasts weather and safety notices.</p>
+              <p>Choose xng for these signals. The community apps also include AIS-Catcher and the Docker-only Ship Feeder.</p>
+              <dl><dt>In the installer</dt><dd><code>ais</code> <code>vdes</code> <code>dsc</code> <code>navtex</code></dd></dl>
             </div>
             <div id="balloons">
               <h3><svg aria-hidden="true"><use href="images/signals.svg#balloons"/></svg>Balloons</h3>
               <p><strong>Radiosondes</strong> transmit weather readings and position as a balloon climbs. Choose the sonde mode in xng or install <code>radiosonde_auto_rx</code> from the community apps.</p>
               <p>Set your station callsign during setup to identify your receiver.</p>
+              <dl><dt>In the installer</dt><dd><code>sonde</code></dd></dl>
             </div>
             <div id="satellites">
               <h3><svg aria-hidden="true"><use href="images/signals.svg#satellites"/></svg>Satellites</h3>
-              <p><strong>SatDump</strong> processes satellite signals into imagery and telemetry. Select it in the community apps to install the command-line program or run it in Docker.</p>
-              <p>After a native install, run <code>satdump --help</code> to explore the available pipelines. Dedicated space station tracking is still planned.</p>
+              <p><strong>Inmarsat Aero (C-band and L-band)</strong> carries aircraft communications. <strong>Iridium (L-band)</strong> carries short data messages, including ACARS. Inmarsat STD-C (L-band) broadcasts maritime safety information via EGC.</p>
+              <p>Use xng for all four modes. Choose Iridium or STD-C in the installer, or set the Aero channels directly in xng. For weather satellite imagery, choose SatDump in the community apps.</p>
+              <dl>
+                <dt>In the installer</dt><dd><code>iridium</code> <code>std-c</code></dd>
+                <dt>Directly in xng</dt><dd><code>aero-c</code> <code>aero-l</code></dd>
+              </dl>
             </div>
             <div id="airband">
               <h3><svg aria-hidden="true"><use href="images/signals.svg#airband"/></svg>Airband</h3>
-              <p><strong>Airband voice</strong> lets you receive radio traffic between pilots and controllers. Choose airband in xng to use nearby channels from the Airframes ATC directory.</p>
-              <p>For a separate voice receiver, look for <code>rtl_airband</code> in the community apps.</p>
+              <p><strong>Airband voice</strong> lets you hear pilots and controllers. Choose airband in xng to use nearby channels from the Airframes ATC directory. The community apps also include <code>rtl_airband</code>.</p>
+              <p>To monitor DME/TACAN, VOR or ILS ground stations, set the channels directly in xng. These modes are for monitoring only.</p>
+              <dl>
+                <dt>In the installer</dt><dd><code>airband</code></dd>
+                <dt>Directly in xng</dt><dd><code>dme</code> <code>vor</code> <code>ils</code></dd>
+              </dl>
+            </div>
+            <div id="drones">
+              <h3><svg aria-hidden="true"><use href="images/signals.svg#drones"/></svg>Drones</h3>
+              <p><strong>Remote ID</strong> broadcasts drone identification over Wi-Fi or Bluetooth. DJI DroneID is a separate identification signal.</p>
+              <p>xng can also recognize radio signatures, detect control links and analog FPV transmitters, and display PAL or NTSC video.</p>
+              <dl>
+                <dt>In the installer</dt><dd><code>rid-wifi</code> <code>dji-droneid</code> <code>drone-link</code> <code>fpv</code> <code>analog-video</code></dd>
+                <dt>Directly in xng</dt><dd><code>rid-bt</code> <code>drone-rf</code></dd>
+              </dl>
+            </div>
+            <div id="rail">
+              <h3><svg aria-hidden="true"><use href="images/signals.svg#rail"/></svg>Rail</h3>
+              <p><strong>ATCS and ITC</strong> carry railroad control data. End-of-train devices send telemetry to the locomotive, including brake pipe pressure and motion status.</p>
+              <dl><dt>In the installer</dt><dd><code>atcs</code> <code>itc</code> <code>eot</code></dd></dl>
+            </div>
+            <div id="mesh">
+              <h3><svg aria-hidden="true"><use href="images/signals.svg#mesh"/></svg>Mesh</h3>
+              <p><strong>Meshtastic and MeshCore</strong> use LoRa to relay packets between nearby radios. FANET carries position reports from paragliders and observations from weather stations.</p>
+              <dl><dt>In the installer</dt><dd><code>meshtastic</code> <code>meshcore</code> <code>fanet</code></dd></dl>
+            </div>
+            <div id="devices">
+              <h3><svg aria-hidden="true"><use href="images/signals.svg#devices"/></svg>Devices</h3>
+              <p><strong>Bluetooth Low Energy</strong> devices announce themselves with advertising packets. Bluetooth 5 adds extended and long-range advertising. Bluetooth Classic uses a separate radio format.</p>
+              <dl><dt>In the installer</dt><dd><code>ble</code> <code>ble5</code> <code>bt-classic</code></dd></dl>
+            </div>
+            <div id="radio">
+              <h3><svg aria-hidden="true"><use href="images/signals.svg#radio"/></svg>Radio</h3>
+              <p><strong>APRS</strong> carries amateur radio position and weather reports. POCSAG and FLEX carry paging messages, while time stations such as WWV and DCF77 broadcast precise time codes.</p>
+              <p>Cospas-Sarsat emergency beacons transmit identification and, when available, position on 406 MHz.</p>
+              <dl><dt>In the installer</dt><dd><code>aprs</code> <code>pocsag</code> <code>flex</code> <code>time</code> <code>sarsat</code></dd></dl>
             </div>
           </div>
         </section>

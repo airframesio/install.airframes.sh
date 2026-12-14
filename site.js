@@ -28,6 +28,9 @@ function enableTabs(group) {
       const target = {
         ArrowLeft: (index + count - 1) % count,
         ArrowRight: (index + 1) % count,
+        // The signal catalog has two rows with matching columns.
+        ArrowUp: group.classList.contains('signals') ? (index + count / 2) % count : undefined,
+        ArrowDown: group.classList.contains('signals') ? (index + count / 2) % count : undefined,
         Home: 0,
         End: count - 1
       }[event.key];
@@ -93,12 +96,16 @@ function enableCopy(row) {
 document.querySelectorAll('[data-tabs]').forEach(enableTabs);
 document.querySelectorAll('.command').forEach(enableCopy);
 
-function revealAnswer() {
-  const answer = document.getElementById(location.hash.slice(1));
-  if (answer instanceof HTMLDetailsElement) answer.open = true;
+function revealTarget() {
+  const target = document.getElementById(location.hash.slice(1));
+  if (target instanceof HTMLDetailsElement) target.open = true;
+  if (target?.getAttribute('role') === 'tabpanel') {
+    document.getElementById(target.getAttribute('aria-labelledby')).click();
+    target.parentElement.scrollIntoView({ block: 'center' });
+  }
 }
 document.querySelector('a[href="#adsb"]').addEventListener('click', () => {
   document.getElementById('adsb').open = true;
 });
-window.addEventListener('hashchange', revealAnswer);
-revealAnswer();
+window.addEventListener('hashchange', revealTarget);
+revealTarget();

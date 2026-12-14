@@ -231,7 +231,7 @@ em { font-style: normal; color: var(--mint); }
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  margin-bottom: 1.85rem;
+  margin-bottom: .65rem;
 }
 .section-heading a, .guide > div:first-child a {
   font-size: .95rem;
@@ -239,7 +239,23 @@ em { font-style: normal; color: var(--mint); }
   text-decoration: none;
   gap: .35em;
 }
-.signals [role="tablist"] { gap: 1rem; }
+.catalog-intro { color: var(--soft); margin-bottom: 1.5rem; }
+.signals [role="tablist"] {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 1rem;
+}
+.signals dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  align-items: baseline;
+  gap: .4rem 1.2rem;
+  font-size: .93rem;
+  margin: 1.2rem 0 0;
+}
+.signals dt { color: var(--muted); }
+.signals dd { display: flex; flex-wrap: wrap; gap: .2rem 1rem; margin: 0; }
+.signals dd code { color: var(--mint); }
 .signals [role="tab"] {
   padding: 1.2rem .3rem;
   min-height: 119px;
@@ -380,7 +396,11 @@ footer nav a { color: var(--muted); font-weight: 500; }
   .copy { width: 100%; }
   .terminal p { font-size: .87rem; padding: .8rem 1rem; }
   .platforms { gap: .7rem 1rem; justify-content: center; font-size: .8rem; }
-  .section-heading { gap: .5rem; margin-bottom: 1.3rem; }
+  .section-heading { gap: .5rem; }
+  .section-heading a { flex-shrink: 0; }
+  .catalog-intro { font-size: .95rem; margin-bottom: 1.2rem; }
+  .signals dl { grid-template-columns: 1fr; gap: .2rem; }
+  .signals dd + dt { margin-top: .6rem; }
   .section-heading h2 { font-size: clamp(1.25rem, 5.6vw, 1.65rem); }
   .section-heading a { font-size: .81rem; }
   .signals [role="tablist"] { gap: .3rem; }
