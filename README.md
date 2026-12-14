@@ -33,7 +33,8 @@ The installer asks how the apps should run and never brings Docker in on its own
 | AIS-Catcher | its own installer, from the package | yes |
 | rtl_airband | built from source, starter config | yes |
 | rtl_433 | the system package | yes |
-| ACARS Hub, ACARS Router, Ship Feeder, SatDump | no (published as containers only) | yes |
+| SatDump | built from its release source (command-line program, no service) | yes |
+| ACARS Hub, ACARS Router, Ship Feeder | no (published as containers only) | yes |
 
 Native installs run as systemd services and need Debian, Ubuntu or Raspberry Pi OS.
 Unattended: `--app-method native` (the default with `-y`), `docker`, or `auto`

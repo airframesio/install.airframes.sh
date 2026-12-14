@@ -44,7 +44,7 @@ fi
 # Section 2: Constants & version
 # ===========================================================================
 
-VERSION="4.0.0"
+VERSION="4.1.0"
 API_BASE="https://app.airframes.io/api/v1"
 AIRFRAMES_FEED_HOST="feed.airframes.io"
 # Private per-run build directory. A fixed path under /tmp let any other local
@@ -4571,6 +4571,11 @@ apps_docker_init() {
 # running, stopped or none (none also when docker can't be asked)
 app_state() {
   if [ "$(cat "${APPS_DIR}/$1/method" 2>/dev/null)" = native ]; then
+    if [ -z "${APP_UNIT[$1]:-}" ]; then
+      # A program you run yourself, with no service of its own
+      if command -v "$1" >/dev/null 2>&1; then echo installed; else echo stopped; fi
+      return 0
+    fi
     if systemctl is-active --quiet "${APP_UNIT[$1]}" 2>/dev/null; then echo running; else echo stopped; fi
     return 0
   fi
@@ -4854,7 +4859,7 @@ install_app() {
 # package, a release binary or a short source build) that runs as a systemd
 # service. The other apps only ship as containers. Native installs need a
 # Debian-family system (apt) with systemd.
-NATIVE_APPS=(ultrafeeder readsb dump978 tar1090 plane-watch ais-catcher rtl-airband rtl-433)
+NATIVE_APPS=(ultrafeeder readsb dump978 tar1090 plane-watch ais-catcher rtl-airband rtl-433 satdump)
 declare -A APP_UNIT=([ultrafeeder]=readsb [readsb]=readsb [dump978]=airframes-dump978 [tar1090]=tar1090
                      [plane-watch]=airframes-pw-feeder [ais-catcher]=ais-catcher
                      [rtl-airband]=airframes-rtl-airband [rtl-433]=airframes-rtl-433)
@@ -4870,6 +4875,8 @@ GRAPHS1090_INSTALL_URL="https://raw.githubusercontent.com/wiedehopf/graphs1090/m
 AISCATCHER_INSTALL_URL="https://raw.githubusercontent.com/jvde-github/AIS-catcher/main/scripts/aiscatcher-install"
 DUMP978_REPO="https://github.com/flightaware/dump978.git"
 RTL_AIRBAND_REPO="https://github.com/rtl-airband/RTLSDR-Airband.git"
+SATDUMP_REPO="https://github.com/SatDump/SatDump.git"
+SATDUMP_VERSION="1.2.2"
 PW_FEEDER_VERSION="v0.0.11"
 PW_FEEDER_RELEASES="https://github.com/plane-watch/pw-feeder/releases/download"
 
@@ -4975,7 +4982,10 @@ native_apt() {
   substep "Installing: $*"
   sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@" >/dev/null 2>&1 && return 0
   sudo apt-get update -qq >/dev/null 2>&1 || true
-  sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@" >/dev/null
+  if ! sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@" >/dev/null; then
+    warn "Those packages couldn't be installed (see the lines above)."
+    return 1
+  fi
 }
 
 # Download an upstream install script and run it as root
@@ -5134,6 +5144,38 @@ native_rtl_433() {
   native_unit airframes-rtl-433 "rtl_433 sensor receiver" "${bin}${sel} -F json"
 }
 
+# SatDump has no ready-made package for most of these machines, so it is
+# built from its release source: the command-line program, without the
+# desktop window. It is a tool you run (satdump live ...), not a service.
+native_satdump() {
+  local src="${BUILD_DIR}/satdump" volk=libvolk-dev jobs mem
+  # Debian 12 and Ubuntu 22.04 call it libvolk2-dev
+  if apt-cache show libvolk2-dev 2>/dev/null | grep -q '^Package:'; then volk=libvolk2-dev; fi
+  native_apt git build-essential cmake g++ pkgconf libfftw3-dev libpng-dev libtiff-dev libjemalloc-dev \
+    libcurl4-openssl-dev libsqlite3-dev "$volk" libnng-dev libzstd-dev librtlsdr-dev libhackrf-dev \
+    libairspy-dev libairspyhf-dev libomp-dev || return 1
+  # Its biggest files need about 1.5 GB of memory each to compile
+  jobs=$(nproc 2>/dev/null || echo 1)
+  mem=$(awk '/MemTotal/ {print int($2 / 1500000)}' /proc/meminfo 2>/dev/null || echo 1)
+  [ "$mem" -lt 1 ] && mem=1
+  [ "$mem" -lt "$jobs" ] && jobs="$mem"
+  substep "Building SatDump ${SATDUMP_VERSION} from source. This is a big one: about 6 minutes on a fast 4-core computer, an hour or more on a Raspberry Pi."
+  rm -rf "$src"
+  git clone -q --depth 1 --branch "$SATDUMP_VERSION" "$SATDUMP_REPO" "$src" 2>/dev/null || { warn "Couldn't download the SatDump source."; return 1; }
+  if ! (cd "$src" && cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_GUI=OFF -DCMAKE_INSTALL_PREFIX=/usr &&
+        cmake --build build -j"$jobs") > "${src}.log" 2>&1; then
+    warn "SatDump didn't build. Its last lines:"; tail -n 15 "${src}.log" | sed 's/^/    /' >&2
+    return 1
+  fi
+  if ! sudo cmake --install "${src}/build" >> "${src}.log" 2>&1; then
+    warn "SatDump built, but couldn't be installed. Its last lines:"; tail -n 15 "${src}.log" | sed 's/^/    /' >&2
+    return 1
+  fi
+  sudo ldconfig 2>/dev/null || true
+  [ -f "$SDR_UDEV_RULE" ] || install_sdr_udev_rule
+  command -v satdump >/dev/null 2>&1 || { warn "SatDump was installed, but the satdump program isn't on the PATH."; return 1; }
+}
+
 native_rtl_airband() {
   local dev="${APP_R[RTLSDRAIRBAND_SERIAL]:-}" gain="${APP_R[RTLSDRAIRBAND_GAIN]:-25}" src="${BUILD_DIR}/rtl-airband"
   local conf=/etc/rtl_airband.conf pick
@@ -5181,7 +5223,7 @@ EOF
 }
 
 install_app_native() {
-  local a="$1" unit="${APP_UNIT[$1]}" p web
+  local a="$1" unit="${APP_UNIT[$1]:-}" p web
   step "Installing ${APP_NAME[$a]} (native)"
   for p in ${APP_NATIVE_PORTS[$a]:-}; do
     if port_in_use "$p" && ! systemctl is-active --quiet "$unit" 2>/dev/null; then
@@ -5199,11 +5241,22 @@ install_app_native() {
     ais-catcher) native_ais_catcher ;;
     rtl-433)     native_rtl_433 ;;
     rtl-airband) native_rtl_airband ;;
+    satdump)     native_satdump ;;
     *) warn "${APP_NAME[$a]} has no native install."; false ;;
   esac || return 1
   sudo mkdir -p "${APPS_DIR}/${a}"
   echo native | sudo tee "${APPS_DIR}/${a}/method" >/dev/null
 
+  if [ -z "$unit" ]; then
+    ok "${APP_NAME[$a]} is installed"
+    case "$a" in
+      satdump)
+        substep "It is a program you run, not a service. Receive live with, for example:"
+        substep "  satdump live meteor_m2-x_lrpt ~/meteor --source rtlsdr --samplerate 1.024e6 --frequency 137.9e6 --gain 40"
+        substep "Every satellite pipeline: satdump --help and https://docs.satdump.org" ;;
+    esac
+    return 0
+  fi
   sleep "${AIRFRAMES_APP_SETTLE:-4}"
   if ! systemctl is-active --quiet "$unit" 2>/dev/null; then
     warn "${APP_NAME[$a]} was installed, but its service (${unit}) isn't running. Its last lines:"
@@ -5245,7 +5298,7 @@ remove_app() {
       tar1090)
         if [ -f /usr/local/share/tar1090/uninstall.sh ]; then sudo bash /usr/local/share/tar1090/uninstall.sh >/dev/null 2>&1 || true; fi ;;
     esac
-    sudo systemctl disable --now "$unit" >/dev/null 2>&1 || true
+    if [ -n "$unit" ]; then sudo systemctl disable --now "$unit" >/dev/null 2>&1 || true; fi
     case "$unit" in
       airframes-*)
         sudo rm -f "/etc/systemd/system/${unit}.service" "/etc/default/${unit}"
@@ -5255,6 +5308,7 @@ remove_app() {
       dump978)     sudo rm -f /usr/local/bin/dump978-fa ;;
       plane-watch) sudo rm -f /usr/local/bin/pw-feeder ;;
       rtl-airband) sudo rm -f /usr/local/bin/rtl_airband ;;
+      satdump)     sudo rm -rf /usr/bin/satdump /usr/bin/satdump_sdr_server /usr/lib/libsatdump_core.so /usr/lib/satdump /usr/share/satdump ;;
     esac
   else
     apps_docker_init
@@ -5335,6 +5389,7 @@ cmd_apps() {
     state=$(app_state "$a")
     case "$state" in
       running) state="${GREEN}running${RESET} ($(app_installed_how "$a"))" ;;
+      installed) state="${GREEN}installed${RESET} ($(app_installed_how "$a"))" ;;
       stopped) state="${YELLOW}stopped${RESET} ($(app_installed_how "$a"))" ;;
       *)       state="${DIM}-${RESET}" ;;
     esac
@@ -6769,7 +6824,7 @@ choose whether they run natively, as services on this machine, or in Docker:
   ultrafeeder, readsb, dump978, tar1090, plane-watch      ADS-B
   acarshub*, acars-router*                                Datalink
   ais-catcher, shipfeeder*                                Maritime
-  rtl-airband, rtl-433, satdump*                          Voice, sensors, satellites
+  rtl-airband, rtl-433, satdump                           Voice, sensors, satellites
   (* only published as a Docker container)
   --app-method METHOD     native, docker or auto. You are asked when you leave
                           it out; with -y it is native, and nothing brings

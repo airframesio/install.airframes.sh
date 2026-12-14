@@ -565,7 +565,7 @@ Y
     out=$(run apps); echo "$out"
     check "apps says how they run" 'echo "$out" | grep -q "rtl-433 .*running.*(native)" && echo "$out" | grep -q "acarshub .*Docker only"'
     out=$(run detect); echo "$out"
-    check "detect reports the method" 'echo "$out" | grep -qx "app=rtl-433|running|native|yes" && echo "$out" | grep -qx "app=satdump|none||no" && echo "$out" | grep -qx "native=true"'
+    check "detect reports the method" 'echo "$out" | grep -qx "app=rtl-433|running|native|yes" && echo "$out" | grep -qx "app=satdump|none||yes" && echo "$out" | grep -qx "app=acarshub|none||no" && echo "$out" | grep -qx "native=true"'
     # A container-only app is refused rather than bringing Docker in
     out=$(run -y acarshub rtl-433); echo "$out"
     check "container-only app refused" 'echo "$out" | grep -q "^EXIT=1" && echo "$out" | grep -q "ACARS Hub: only published as Docker containers" && ! grep -q "^run " $L 2>/dev/null'

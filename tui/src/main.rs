@@ -42,7 +42,7 @@ fn main() {
     };
     let show_intro = !args.iter().any(|a| a == "--no-intro") && std::env::var_os("AIRFRAMES_NO_INTRO").is_none();
     let code = match run(engine, show_intro) {
-        Ok(()) => 0,
+        Ok(code) => code,
         Err(e) => {
             ratatui::restore();
             eprintln!("The full-screen installer stopped: {e}");
@@ -52,7 +52,7 @@ fn main() {
     std::process::exit(code);
 }
 
-fn run(engine: engine::Engine, show_intro: bool) -> io::Result<()> {
+fn run(engine: engine::Engine, show_intro: bool) -> io::Result<i32> {
     let mut terminal = ratatui::init();
     let mut app = App::new(engine, VERSION);
 
@@ -115,5 +115,5 @@ fn run(engine: engine::Engine, show_intro: bool) -> io::Result<()> {
         }
     }
     ratatui::restore();
-    Ok(())
+    Ok(app.result)
 }

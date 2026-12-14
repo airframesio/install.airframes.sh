@@ -139,6 +139,9 @@ pub struct App {
     raw: Vec<String>,
     pub steps: Vec<String>,
     pub exit: Option<i32>,
+    /// How the last run that changes the machine ended; the TUI exits with it
+    pub result: i32,
+    run_counts: bool,
     log_up: usize,
     log_width: usize,
     run_started: Instant,
@@ -280,6 +283,8 @@ impl App {
             raw: Vec::new(),
             steps: Vec::new(),
             exit: None,
+            result: 0,
+            run_counts: false,
             log_up: 0,
             log_width: 96,
             run_started: now,
@@ -838,6 +843,8 @@ impl App {
         self.raw.clear();
         self.steps.clear();
         self.exit = None;
+        // A status report isn't an install: it leaves the result alone
+        self.run_counts = !args.iter().any(|a| a == "status");
         self.log_up = 0;
         self.log_path.clear();
         self.run_title = title.to_string();
@@ -885,6 +892,9 @@ impl App {
             let code = self.run.as_mut().and_then(|r| r.child.wait().ok()).and_then(|s| s.code()).unwrap_or(1);
             self.run = None;
             self.exit = Some(code);
+            if self.run_counts {
+                self.result = code;
+            }
             self.run_secs = self.run_started.elapsed().as_secs();
             self.save_log();
         } else if self.last_keepalive.elapsed().as_secs() >= 60 {
@@ -1271,7 +1281,7 @@ impl App {
             };
             let tag_style = if here {
                 base
-            } else if it.tag.contains("running") || it.tag.contains("active") {
+            } else if it.tag.contains("running") || it.tag.contains("active") || it.tag.starts_with("installed · ") {
                 Style::default().fg(theme::green())
             } else if it.tag == "recommended" {
                 Style::default().fg(theme::cyan())
