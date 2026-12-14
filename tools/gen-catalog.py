@@ -32,7 +32,8 @@ GROUPS = [
     ("Datalink", ["acarshub", "acars-router"]),
     ("Maritime", ["ais-catcher", "shipfeeder"]),
     ("Voice and sensors", ["rtl-airband", "rtl-433", "radiosonde-auto-rx"]),
-    ("Satellites", ["satdump", "jaero", "iridium-sniffer", "iridium-toolkit"]),
+    ("Satellites", ["satdump", "jaero", "iridium-sniffer", "iridium-toolkit", "aero-cli", "sdrreceiver", "gr-iridium"]),
+    ("Optional tools", ["hfdl-autopilot"]),
 ]
 
 
@@ -42,19 +43,49 @@ def field(key, kind, label, default="", required=False, options=(), help=""):
 
 
 def satellite(app_id, name, revision, description, launch):
-    # An empty image means native only. These clients are launched manually
-    # and never reserve an SDR during station setup.
+    # Local Docker builds use the same pinned trees and launchers as native.
+    fields = []
+    if app_id in ("iridium-sniffer", "gr-iridium", "aero-cli"):
+        fields = [
+            field("RUN", "select", "Startup", "manual", options=["manual", "local", "feed"],
+                  help="Manual installs the tools. Local starts reception at boot. Feed also sends decoded ACARS to Airframes."),
+            field("SDR", "sdr", "RTL-SDR for startup", help="Leave blank to assign a free RTL-SDR when starting automatically."),
+            field("STATION", "text", "Station ID for feeding", help="Required for feed unless a station ID was provided."),
+        ]
+        if app_id == "aero-cli":
+            fields.extend([
+                field("BAND", "select", "Inmarsat band", "L", options=["L", "C"]),
+                field("MHZ", "text", "Receiver MHz", help="For automatic startup. Use the downconverted frequency for C-band."),
+                field("RATE", "select", "Bit rate", "1200", options=["600", "1200", "10500"]),
+            ])
     return {
-        "id": app_id, "name": name, "version": revision, "image": "",
+        "id": app_id, "name": name, "version": revision, "revision": revision,
+        "image": f"airframes-local/{app_id}:{revision[:12]}",
         "description": description, "notes": [launch],
-        "needs_sdr": False, "sdr_types": [], "ports": [], "web_port": "",
-        "env": {}, "fields": [], "command": [], "tmpfs": [],
+        "needs_sdr": False, "sdr_types": ["rtlsdr"] if fields else [], "ports": [], "web_port": "",
+        "env": {f["key"]: f["default"] for f in fields}, "fields": fields, "command": [], "tmpfs": [],
     }
 
 
 # Apps the installer offers that the Airwaves OS catalog doesn't have. Their
 # settings go into a config file the installer writes, not the environment.
 EXTRA = {
+    "hfdl-autopilot": {
+        "id": "hfdl-autopilot", "name": "hfdl-autopilot", "version": "0.2.0", "image": "",
+        "description": "Archived ARM-only frequency scheduler for dumphfdl. Requires a separate dumphfdl installation.",
+        "notes": ["Run hfdl-autopilot --help. The bundled station table is /opt/airframes/hfdl-autopilot/systable.json."],
+        "needs_sdr": False, "sdr_types": [], "ports": [], "web_port": "",
+        "env": {}, "fields": [], "command": [], "tmpfs": [],
+    },
+    "aero-cli": satellite("aero-cli", "aero-cli", "ec3d4a3a38d40f7a7c75dbd49175095462e97a04",
+                          "Headless Inmarsat Aero L-band and C-band receiver and ACARS decoder.",
+                          "Use aero-publish --help and aero-decode --help for manual reception."),
+    "sdrreceiver": satellite("sdrreceiver", "SDRReceiver", "9697d369ddaa5601435f5794e7ee67149d959729",
+                             "Multichannel RTL-SDR desktop receiver for JAERO.",
+                             "Start sdrreceiver -s <file.ini> from a desktop. Sample configurations are in /opt/airframes/sdrreceiver/sample_ini."),
+    "gr-iridium": satellite("gr-iridium", "gr-iridium", "a09b2546194a644bc756c6f25589ba8869c45433",
+                            "GNU Radio Iridium demodulator with an ACARS pipeline using iridium-toolkit.",
+                            "Run iridium-extractor --help for receiver options. This build includes a private copy of iridium-toolkit."),
     "jaero": satellite("jaero", "JAERO", "1d4e515921244aec1d85a03f5f38b4e7818fdbe6",
                        "Inmarsat Aero ACARS decoder for the Linux desktop.",
                        "Run jaero from a graphical session and select your receiver audio input."),
@@ -222,8 +253,8 @@ def main():
         put("APP_GROUP", a["group"])
         put("APP_DESC", a["description"])
         put("APP_IMAGE", a["image"])
-        if not a["image"]:
-            put("APP_REVISION", a["version"])
+        if a.get("revision"):
+            put("APP_REVISION", a["revision"])
         put("APP_NEEDS_SDR", "true" if a["needs_sdr"] else "false")
         put("APP_SDR_TYPES", " ".join(a["sdr_types"]))
         put("APP_PORTS", " ".join(a["ports"]))

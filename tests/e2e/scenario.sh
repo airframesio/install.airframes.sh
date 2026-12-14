@@ -647,10 +647,12 @@ Y
     apps=(jaero iridium-sniffer iridium-toolkit)
     out=$(run apps); echo "$out"
     for a in "${apps[@]}"; do
-      check "$a is native only" 'echo "$out" | grep -q " $a .*native only"'
+      check "$a offers both methods" 'echo "$out" | grep -q " $a .*native or local Docker build"'
     done
-    out=$(run -y --app-method docker acarshub jaero); echo "$out"
-    check "reject Docker before any pulls" 'echo "$out" | grep -q "^EXIT=1" && echo "$out" | grep -q "JAERO is native only" && ! grep -q "^pull " /tmp/fake/docker.log'
+    out=$(run -y --app-method docker jaero); echo "$out"
+    check "local Docker image, no pull or automatic GUI" 'echo "$out" | grep -q "^EXIT=0" && grep -q "^build -t airframes-local/jaero:" /tmp/fake/docker.log && ! grep -q "^pull\\|^run " /tmp/fake/docker.log'
+    out=$(run -y uninstall jaero); echo "$out"
+    check "Docker image removed" 'grep -q "^image rm airframes-local/jaero:" /tmp/fake/docker.log'
     # Fake just the source checkout and build tools. Exercise real staging,
     # command links, permissions, method selection and removal.
     cat >/usr/local/bin/git <<'G'
@@ -684,8 +686,8 @@ M
     ln -s /bin/true /usr/local/bin/qmake
     ln -s /bin/true /usr/local/bin/g++
     [ -x /usr/bin/python3 ] || ln -s "$(command -v python3)" /usr/bin/python3
-    out=$(AIRFRAMES_NO_TTY= TERM=xterm python3 -I $T/answer.py 'Select \[1-4=4' 'Select: =15' 'Proceed with installation=y' 'Send it=n' -- bash $INSTALLER --plain; echo "EXIT=$?"); echo "$out"
-    check "plain menu installs JAERO without offering Docker" 'echo "$out" | grep -q "^EXIT=0" && [ "$(jaero)" = jaero ] && ! echo "$out" | grep -q "How should the apps run"'
+    out=$(AIRFRAMES_NO_TTY= TERM=xterm python3 -I $T/answer.py 'Select \[1-4=4' 'Select: =15' 'Select \[1-2=1' 'Proceed with installation=y' 'Send it=n' -- bash $INSTALLER --plain; echo "EXIT=$?"); echo "$out"
+    check "plain menu installs native JAERO" 'echo "$out" | grep -q "^EXIT=0" && [ "$(jaero)" = jaero ]'
     out=$(run -y --app-method auto "${apps[@]}" acarshub); echo "$out"
     check "native clients plus Docker viewer" 'echo "$out" | grep -q "^EXIT=0" && grep -q "^run .*airframes-acarshub " /tmp/fake/docker.log'
     out=$(run detect); echo "$out"
@@ -695,6 +697,10 @@ M
     check "toolkit launchers" '[ "$(iridium-parser)" = toolkit ] && [ "$(iridium-acars-to-airframes)" = toolkit ]'
     out=$(FAIL_SOURCE=1 run -y iridium-sniffer); echo "$out"
     check "source failure preserves working client" 'echo "$out" | grep -q "^EXIT=1" && [ "$(iridium-sniffer)" = sniffer ]'
+    out=$(AIRFRAMES_APP_SETTLE=0 run -y iridium-sniffer --set iridium-sniffer.RUN=local); echo "$out"
+    check "systemd local receiver" 'echo "$out" | grep -q "^EXIT=0" && grep -q "^ExecStart=/bin/bash .*iridium-sniffer/start" /etc/systemd/system/airframes-iridium-sniffer.service'
+    out=$(run detect)
+    check "running status" 'echo "$out" | grep -qx "app=iridium-sniffer|running|native|yes"'
     ln -sfn /bin/true /usr/local/bin/iridium-parser
     out=$(run -y uninstall "${apps[@]}"); echo "$out"
     check "only owned files removed" '[ "$(readlink /usr/local/bin/iridium-parser)" = /bin/true ] && [ ! -L /usr/local/bin/iridium-acars-to-airframes ]'
@@ -704,8 +710,8 @@ M
     out=$(run -y iridium-toolkit); echo "$out"
     check "existing launcher protected" 'echo "$out" | grep -q "^EXIT=1" && [ "$(readlink /usr/local/bin/iridium-parser)" = /bin/true ]'
     rmdir /run/systemd/system
-    out=$(run -y --app-method auto iridium-toolkit); echo "$out"
-    check "auto never invents a Docker image" 'echo "$out" | grep -q "^EXIT=1" && echo "$out" | grep -q "needs Debian"'
+    out=$(run -y --app-method native iridium-toolkit); echo "$out"
+    check "native still needs systemd" 'echo "$out" | grep -q "^EXIT=1" && echo "$out" | grep -q "Debian-family"'
     ;;
   apps-ask)
     # On a terminal the question is asked: native, and the container-only app left out

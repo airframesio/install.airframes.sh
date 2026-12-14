@@ -59,7 +59,10 @@ if cmd == "rm":
     sys.exit(0)
 if os.environ.get("DOCKER_FAILS") and cmd == "compose" and ("pull" in args or "up" in args):
     sys.exit(1)
-if cmd in ("info", "network"):
+if cmd == "image" and args[1:3] == ["inspect", "-f"]:
+    print("airframes-installer:" + args[-1].split("/")[-1].split(":")[0])
+    sys.exit(0)
+if cmd in ("info", "network", "image", "build"):
     sys.exit(0)
 if cmd == "pull":
     sys.exit(1 if os.environ.get("DOCKER_PULL_FAILS") else 0)

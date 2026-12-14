@@ -1379,7 +1379,7 @@ AIRFRAMES_API="${AIRFRAMES_API:-https://api.airframes.io}"
 AIRFRAMES_APP="${AIRFRAMES_APP:-https://app.airframes.io}"
 XNG_CONFIG_DIR="${XNG_CONFIG_DIR:-/etc/xng}"
 XNG_IMAGE_REPO="ghcr.io/airframesio/xng"
-XNG_VERSION_FALLBACK="0.24.0"
+XNG_VERSION_FALLBACK="0.42.0"
 FEEDER_CLIENT_ID="airframes-feeder"
 FEEDER_SCOPE="atc:feed"
 # One radio hears airband channels within 2 MHz of each other (xng captures
@@ -1807,21 +1807,20 @@ xng_sdr_selector() {
   fi
 }
 
-# Every mode a station file may name (as Airwaves OS offers them). xng picks
-# the channels for each from its built-in plans. Left out: aero, aero-c, vor,
-# ils and dme, which need hand-picked channels (set them in station.toml).
-XNG_MODES_ALL="acars vdl2 hfdl airband ais adsb uat sonde iridium std-c ads-l vdes dsc navtex sarsat aprs meshtastic meshcore fanet pocsag flex eot atcs itc time rid-wifi dji-droneid drone-link fpv analog-video ble ble5 bt-classic"
+# xng v0.42.0. Modes without a built-in plan get a receiver channel below.
+declare -A XNG_MHZ=()
+XNG_MODES_ALL="acars vdl2 hfdl airband ais adsb uat sonde iridium std-c ads-l vdes dsc navtex sarsat aprs meshtastic meshcore fanet pocsag flex eot atcs itc time rid-wifi dji-droneid drone-link fpv analog-video ble ble5 bt-classic rid-bt drone-rf aero-l aero-c dme vor ils ft8 ft4 wspr"
 
 # Jobs an SDR can do, best first: the modes whose band the radio can tune.
 sdr_jobs_for() {
-  local vhf="acars vdl2 airband ais" hf="hfdl dsc navtex time"
-  local more="sonde std-c ads-l vdes sarsat aprs meshtastic meshcore fanet pocsag flex eot atcs itc"
-  local wide="rid-wifi dji-droneid drone-link fpv analog-video ble ble5 bt-classic"
+  local vhf="acars vdl2 airband ais" hf="hfdl dsc navtex time ft8 ft4 wspr"
+  local more="aero-l aero-c dme vor ils sonde std-c ads-l vdes sarsat aprs meshtastic meshcore fanet pocsag flex eot atcs itc"
+  local wide="rid-wifi dji-droneid drone-link fpv analog-video ble ble5 bt-classic rid-bt drone-rf"
   case "$(sdr_field "$1" 0)" in
-    airspyhf) echo "hfdl dsc navtex time ${vhf} vdes aprs itc off" ;;
-    sdrplay)  echo "hfdl vdl2 acars airband ais adsb uat iridium ${more} dsc navtex time off" ;;
+    airspyhf) echo "hfdl dsc navtex time ft8 ft4 wspr ${vhf} vor ils vdes aprs itc off" ;;
+    sdrplay)  echo "hfdl vdl2 acars airband ais adsb uat iridium ${more} dsc navtex time ft8 ft4 wspr off" ;;
     airspy)   echo "vdl2 acars airband ais adsb uat iridium ${more} off" ;;
-    hackrf)   echo "vdl2 acars airband ais adsb uat iridium ${wide} ${more} hfdl dsc time off" ;;
+    hackrf)   echo "vdl2 acars airband ais adsb uat iridium ${wide} ${more} hfdl dsc time ft8 ft4 wspr off" ;;
     # HF on an RTL-SDR needs a V4 or a direct-sampling model
     *)        echo "${vhf} adsb uat iridium ${more} ${hf} off" ;;
   esac
@@ -1838,6 +1837,14 @@ job_label() {
     uat)       echo "UAT 978 MHz (US ADS-B), shown on the xng dashboard" ;;
     sonde)     echo "Weather balloons (400-406 MHz), shown on the xng dashboard" ;;
     iridium)   echo "Iridium (1626 MHz, needs an L-band antenna), fed to Airframes" ;;
+    aero-l)    echo "Inmarsat Aero L-band (enter channel MHz)" ;;
+    aero-c)    echo "Inmarsat Aero C-band (enter receiver IF in MHz)" ;;
+    dme)       echo "DME navigation (enter channel MHz)" ;;
+    vor)       echo "VOR navigation (enter channel MHz)" ;;
+    ils)       echo "ILS localizer or glideslope (enter channel MHz)" ;;
+    rid-bt)    echo "Drone Remote ID over Bluetooth" ;;
+    drone-rf)  echo "Drone RF fingerprinting" ;;
+    ft8|ft4|wspr) echo "${1^^} amateur radio (HF)" ;;
     std-c)     echo "Inmarsat STD-C / EGC safety messages (1.5 GHz, needs an L-band antenna)" ;;
     ads-l)     echo "ADS-L light aircraft and gliders (868 MHz)" ;;
     vdes)      echo "VDES ASM maritime data (162 MHz)" ;;
@@ -1908,14 +1915,66 @@ default_jobs() {
   return 0
 }
 
+# One receiver frequency per manually tuned session, in MHz. Validate
+# before writing TOML or making any changes to the station.
+valid_channel() {
+  [[ "$2" =~ ^[0-9]{1,4}([.][0-9]{1,6})?$ ]] || return 1
+  LC_ALL=C awk -v mode="$1" -v mhz="$2" 'BEGIN {
+    hz = int(mhz * 1000000 + 0.5)
+    vhf = hz >= 108000000 && hz <= 117950000 && hz % 50000 == 0
+    loc = vhf && hz < 112000000 && int(hz/100000) % 2 == 1
+    gs = hz >= 329150000 && hz <= 335000000 && (hz-329150000) % 150000 == 0
+    if (mode == "vor") exit !(vhf && !loc)
+    if (mode == "ils") exit !(loc || gs)
+    if (mode == "dme") exit !(mhz >= 962 && mhz <= 1213 && hz % 1000000 == 0)
+    if (mode == "aero-l") exit !(mhz >= 1525 && mhz <= 1559)
+    if (mode == "aero-c") exit !(mhz > 0 && mhz <= 6000)
+    if (mode == "rid-bt") exit !(mhz == 2402 || mhz == 2426 || mhz == 2480)
+    if (mode == "drone-rf") exit !(mhz > 0 && mhz <= 6000)
+    exit 1
+  }'
+}
+
+plan_channels() {
+  local i mode freq
+  for i in "${!XNG_SDRS[@]}"; do
+    mode="${XNG_JOBS[$i]}"
+    freq="${XNG_MHZ[$i]:-}"
+    case "$mode" in
+      rid-bt|drone-rf)
+        [ "$(sdr_field "${XNG_SDRS[$i]}" 0)" = hackrf ] || { err "$mode requires a HackRF here."; exit 1; }
+        if [ "$mode" = rid-bt ]; then freq="${freq:-2402}"; else freq="${freq:-2440}"; fi ;;
+      aero-l|aero-c|dme|vor|ils)
+        if [ -z "$freq" ] && [ "$IS_TTY" = true ] && [ "$AUTO_YES" = false ]; then
+          freq=$(ui_input "SDR $i, $(job_label "$mode")" "")
+        fi ;;
+      *) continue ;;
+    esac
+    if [ "$mode" = aero-c ] && [ "$(sdr_field "${XNG_SDRS[$i]}" 0)" = rtlsdr ] &&
+       ! LC_ALL=C awk -v f="$freq" 'BEGIN{exit !(f>=24 && f<=1766)}'; then
+      err "Enter the downconverted C-band frequency at RTL-SDR $i in MHz (24 to 1766)."; exit 1
+    fi
+    if ! valid_channel "$mode" "$freq"; then
+      err "SDR $i needs a valid $mode channel in MHz. Use --modes $i=$mode@MHz."
+      exit 1
+    fi
+    XNG_MHZ[$i]="$freq"
+  done
+}
+
 # --modes "00000001=acars,00000002=airband,1=vdl2": serial or index (RTL)
 apply_modes_arg() {
   [ -n "$XNG_MODES_ARG" ] || return 0
-  local item key mode i matched
+  local item key mode i matched freq
   IFS=', ' read -ra items <<< "$XNG_MODES_ARG"
   for item in "${items[@]}"; do
     [ -n "$item" ] || continue
     key="${item%%=*}"; mode="${item#*=}"
+    freq=""
+    if [[ "$mode" == *@* ]]; then
+      freq="${mode#*@}"; mode="${mode%%@*}"
+      valid_channel "$mode" "$freq" || { err "Invalid $mode channel '$freq'. Enter a receiver frequency in MHz."; exit 1; }
+    fi
     local known=" ${XNG_MODES_ALL} off "
     case "$known" in
       *" $mode "*) ;;
@@ -1923,11 +1982,11 @@ apply_modes_arg() {
     esac
     matched=false
     for i in "${!XNG_SDRS[@]}"; do
-      if [ "$(sdr_field "${XNG_SDRS[$i]}" 1)" = "$key" ]; then XNG_JOBS[$i]="$mode"; matched=true; fi
+      if [ "$(sdr_field "${XNG_SDRS[$i]}" 1)" = "$key" ]; then XNG_JOBS[$i]="$mode"; XNG_MHZ[$i]="$freq"; matched=true; fi
     done
     if [ "$matched" = false ] && [[ "$key" =~ ^[0-9]+$ ]] && [ "$((10#$key))" -lt ${#XNG_SDRS[@]} ]; then
       key=$((10#$key))
-      XNG_JOBS[$key]="$mode"; matched=true
+      XNG_JOBS[$key]="$mode"; XNG_MHZ[$key]="$freq"; matched=true
     fi
     [ "$matched" = true ] || { err "--modes: no SDR with serial or number '${key}'"; exit 1; }
   done
@@ -2121,6 +2180,14 @@ render_station_toml() {
     echo "[[session]]"
     echo "sdr = $(toml_str "$(xng_sdr_selector "$sdr")")"
     echo "mode = \"${job}\""
+    if [ -n "${XNG_MHZ[$i]:-}" ]; then
+      echo "channels = [\"${XNG_MHZ[$i]}\"]"
+      case "$job" in
+        drone-rf|rid-bt)
+          echo "center = \"${XNG_MHZ[$i]}\""
+          if [ "$job" = drone-rf ]; then echo "sample-rate = 20000000"; else echo "sample-rate = 4000000"; fi ;;
+      esac
+    fi
     render_migrated_settings "$i" "$job"
     [ -n "$pos" ] && echo "receiver-pos = \"${pos}\""
     if [ "$job" = "airband" ]; then
@@ -3243,10 +3310,17 @@ plan_xng_station() {
   apply_old_decoders
   apply_modes_arg
   local taken
-  for taken in "${!APP_SDR_TAKEN[@]}"; do XNG_JOBS[$taken]="off"; done
+  reserve_satellites
+  for taken in "${!APP_SDR_TAKEN[@]}"; do
+    if [ -n "${XNG_MHZ[$taken]+specified}" ] && [ "${XNG_JOBS[$taken]}" != off ]; then
+      err "SDR $taken is assigned to both xng and ${APP_SDR_TAKEN[$taken]}."; exit 1
+    fi
+    XNG_JOBS[$taken]="off"
+  done
   if [ "$IS_TTY" = true ] && [ "$AUTO_YES" = false ] && [ -z "$XNG_MODES_ARG" ] && [ ${#XNG_SDRS[@]} -gt 0 ]; then
     tui_assign_jobs
   fi
+  plan_channels
   # An xng ADS-B session feeds the partners through its Beast output. Without
   # anyone to ask, only when the antenna position was given.
   if xng_has_job adsb && [ "$WANT_ADSB" = false ]; then
@@ -3287,6 +3361,7 @@ xng_plan_lines() {
       echo -e "  ${BOLD}SDR ${i}:${RESET}       $(sdr_field "${XNG_SDRS[$i]}" 3) $(sdr_field "${XNG_SDRS[$i]}" 1): used by ${APP_NAME[${APP_SDR_TAKEN[$i]}]}"
       continue
     fi
+    [ -z "${XNG_MHZ[$i]:-}" ] || from=" at ${XNG_MHZ[$i]} MHz$from"
     echo -e "  ${BOLD}SDR ${i}:${RESET}       $(sdr_field "${XNG_SDRS[$i]}" 3) $(sdr_field "${XNG_SDRS[$i]}" 1): $(job_label "${XNG_JOBS[$i]}")${from}"
   done
   if [ ${#OLD_UNITS[@]} -gt 0 ]; then
@@ -4302,7 +4377,7 @@ cmd_fix() {
 
 # catalog:begin
 # Generated by tools/gen-catalog.py from the Airwaves OS catalog. Do not edit.
-CATALOG_APPS=(ultrafeeder readsb dump978 tar1090 plane-watch airplanes-live acarshub acars-router ais-catcher shipfeeder rtl-airband rtl-433 radiosonde-auto-rx satdump jaero iridium-sniffer iridium-toolkit)
+CATALOG_APPS=(ultrafeeder readsb dump978 tar1090 plane-watch airplanes-live acarshub acars-router ais-catcher shipfeeder rtl-airband rtl-433 radiosonde-auto-rx satdump jaero iridium-sniffer iridium-toolkit aero-cli sdrreceiver gr-iridium hfdl-autopilot)
 declare -A APP_NAME=() APP_GROUP=() APP_DESC=() APP_IMAGE=() APP_NEEDS_SDR=() APP_SDR_TYPES=()
 declare -A APP_PORTS=() APP_WEB_PORT=() APP_ENV=() APP_FIELDS=() APP_CMD=() APP_TMPFS=() APP_NOTES=()
 declare -A APP_VOLUMES=() APP_NETWORK=() APP_REVISION=()
@@ -4641,7 +4716,7 @@ The web interface is exposed on port 8081 when the image provides it.'
 APP_NAME[jaero]=JAERO
 APP_GROUP[jaero]=Satellites
 APP_DESC[jaero]='Inmarsat Aero ACARS decoder for the Linux desktop.'
-APP_IMAGE[jaero]=''
+APP_IMAGE[jaero]=airframes-local/jaero:1d4e51592124
 APP_REVISION[jaero]=1d4e515921244aec1d85a03f5f38b4e7818fdbe6
 APP_NEEDS_SDR[jaero]=false
 APP_SDR_TYPES[jaero]=''
@@ -4655,21 +4730,25 @@ APP_NOTES[jaero]='Run jaero from a graphical session and select your receiver au
 APP_NAME[iridium-sniffer]=iridium-sniffer
 APP_GROUP[iridium-sniffer]=Satellites
 APP_DESC[iridium-sniffer]='Iridium L-band receiver and ACARS decoder for SDRs or IQ recordings.'
-APP_IMAGE[iridium-sniffer]=''
+APP_IMAGE[iridium-sniffer]=airframes-local/iridium-sniffer:404c8ce76cfb
 APP_REVISION[iridium-sniffer]=404c8ce76cfb54aaa46bc098bbfe32a1849a199d
 APP_NEEDS_SDR[iridium-sniffer]=false
-APP_SDR_TYPES[iridium-sniffer]=''
+APP_SDR_TYPES[iridium-sniffer]=rtlsdr
 APP_PORTS[iridium-sniffer]=''
 APP_WEB_PORT[iridium-sniffer]=''
-APP_ENV[iridium-sniffer]=''
-APP_FIELDS[iridium-sniffer]=''
+APP_ENV[iridium-sniffer]='RUN=manual
+SDR=
+STATION='
+APP_FIELDS[iridium-sniffer]='RUN|select|0|manual|manual,local,feed|Startup
+SDR|sdr|0|||RTL-SDR for startup
+STATION|text|0|||Station ID for feeding'
 APP_CMD[iridium-sniffer]=''
 APP_TMPFS[iridium-sniffer]=''
 APP_NOTES[iridium-sniffer]='Run iridium-sniffer --help for SDR and recording options.'
 APP_NAME[iridium-toolkit]=iridium-toolkit
 APP_GROUP[iridium-toolkit]=Satellites
 APP_DESC[iridium-toolkit]='Iridium frame parser and ACARS reassembler for demodulated data.'
-APP_IMAGE[iridium-toolkit]=''
+APP_IMAGE[iridium-toolkit]=airframes-local/iridium-toolkit:f32730ffb1ef
 APP_REVISION[iridium-toolkit]=f32730ffb1efcf0f1a543602dafd38246d356016
 APP_NEEDS_SDR[iridium-toolkit]=false
 APP_SDR_TYPES[iridium-toolkit]=''
@@ -4680,6 +4759,75 @@ APP_FIELDS[iridium-toolkit]=''
 APP_CMD[iridium-toolkit]=''
 APP_TMPFS[iridium-toolkit]=''
 APP_NOTES[iridium-toolkit]='Run iridium-parser --help and iridium-toolkit --help for reassembly options.'
+APP_NAME[aero-cli]=aero-cli
+APP_GROUP[aero-cli]=Satellites
+APP_DESC[aero-cli]='Headless Inmarsat Aero L-band and C-band receiver and ACARS decoder.'
+APP_IMAGE[aero-cli]=airframes-local/aero-cli:ec3d4a3a38d4
+APP_REVISION[aero-cli]=ec3d4a3a38d40f7a7c75dbd49175095462e97a04
+APP_NEEDS_SDR[aero-cli]=false
+APP_SDR_TYPES[aero-cli]=rtlsdr
+APP_PORTS[aero-cli]=''
+APP_WEB_PORT[aero-cli]=''
+APP_ENV[aero-cli]='RUN=manual
+SDR=
+STATION=
+BAND=L
+MHZ=
+RATE=1200'
+APP_FIELDS[aero-cli]='RUN|select|0|manual|manual,local,feed|Startup
+SDR|sdr|0|||RTL-SDR for startup
+STATION|text|0|||Station ID for feeding
+BAND|select|0|L|L,C|Inmarsat band
+MHZ|text|0|||Receiver MHz
+RATE|select|0|1200|600,1200,10500|Bit rate'
+APP_CMD[aero-cli]=''
+APP_TMPFS[aero-cli]=''
+APP_NOTES[aero-cli]='Use aero-publish --help and aero-decode --help for manual reception.'
+APP_NAME[sdrreceiver]=SDRReceiver
+APP_GROUP[sdrreceiver]=Satellites
+APP_DESC[sdrreceiver]='Multichannel RTL-SDR desktop receiver for JAERO.'
+APP_IMAGE[sdrreceiver]=airframes-local/sdrreceiver:9697d369ddaa
+APP_REVISION[sdrreceiver]=9697d369ddaa5601435f5794e7ee67149d959729
+APP_NEEDS_SDR[sdrreceiver]=false
+APP_SDR_TYPES[sdrreceiver]=''
+APP_PORTS[sdrreceiver]=''
+APP_WEB_PORT[sdrreceiver]=''
+APP_ENV[sdrreceiver]=''
+APP_FIELDS[sdrreceiver]=''
+APP_CMD[sdrreceiver]=''
+APP_TMPFS[sdrreceiver]=''
+APP_NOTES[sdrreceiver]='Start sdrreceiver -s <file.ini> from a desktop. Sample configurations are in /opt/airframes/sdrreceiver/sample_ini.'
+APP_NAME[gr-iridium]=gr-iridium
+APP_GROUP[gr-iridium]=Satellites
+APP_DESC[gr-iridium]='GNU Radio Iridium demodulator with an ACARS pipeline using iridium-toolkit.'
+APP_IMAGE[gr-iridium]=airframes-local/gr-iridium:a09b2546194a
+APP_REVISION[gr-iridium]=a09b2546194a644bc756c6f25589ba8869c45433
+APP_NEEDS_SDR[gr-iridium]=false
+APP_SDR_TYPES[gr-iridium]=rtlsdr
+APP_PORTS[gr-iridium]=''
+APP_WEB_PORT[gr-iridium]=''
+APP_ENV[gr-iridium]='RUN=manual
+SDR=
+STATION='
+APP_FIELDS[gr-iridium]='RUN|select|0|manual|manual,local,feed|Startup
+SDR|sdr|0|||RTL-SDR for startup
+STATION|text|0|||Station ID for feeding'
+APP_CMD[gr-iridium]=''
+APP_TMPFS[gr-iridium]=''
+APP_NOTES[gr-iridium]='Run iridium-extractor --help for receiver options. This build includes a private copy of iridium-toolkit.'
+APP_NAME[hfdl-autopilot]=hfdl-autopilot
+APP_GROUP[hfdl-autopilot]='Optional tools'
+APP_DESC[hfdl-autopilot]='Archived ARM-only frequency scheduler for dumphfdl. Requires a separate dumphfdl installation.'
+APP_IMAGE[hfdl-autopilot]=''
+APP_NEEDS_SDR[hfdl-autopilot]=false
+APP_SDR_TYPES[hfdl-autopilot]=''
+APP_PORTS[hfdl-autopilot]=''
+APP_WEB_PORT[hfdl-autopilot]=''
+APP_ENV[hfdl-autopilot]=''
+APP_FIELDS[hfdl-autopilot]=''
+APP_CMD[hfdl-autopilot]=''
+APP_TMPFS[hfdl-autopilot]=''
+APP_NOTES[hfdl-autopilot]='Run hfdl-autopilot --help. The bundled station table is /opt/airframes/hfdl-autopilot/systable.json.'
 # catalog:end
 
 APPS_DIR="${CONFIG_DIR}/apps"
@@ -4705,7 +4853,14 @@ apps_docker_init() {
 
 # running, stopped or none (none also when docker can't be asked)
 app_state() {
-  if [ "$(cat "${APPS_DIR}/$1/method" 2>/dev/null)" = native ]; then
+  local method
+  method=$(cat "${APPS_DIR}/$1/method" 2>/dev/null) || method=""
+  if [ "$method" = docker ] && [ -n "${APP_REVISION[$1]:-}" ] && [ ! -f "$APPS_DIR/$1/start" ]; then
+    if docker image inspect "$(cat "$APPS_DIR/$1/image")" >/dev/null 2>&1; then echo installed; else echo stopped; fi
+    return 0
+  fi
+  if [ "$method" = native ]; then
+    if [ -n "${APP_REVISION[$1]:-}" ] && [ -f "$APPS_DIR/$1/start" ]; then APP_UNIT[$1]="airframes-$1"; fi
     if [ -z "${APP_UNIT[$1]:-}" ]; then
       # A program you run yourself, with no service of its own
       if command -v "$1" >/dev/null 2>&1; then echo installed; else echo stopped; fi
@@ -4714,7 +4869,7 @@ app_state() {
     if systemctl is-active --quiet "${APP_UNIT[$1]}" 2>/dev/null; then echo running; else echo stopped; fi
     return 0
   fi
-  [ -n "${APP_IMAGE[$1]}" ] || { echo none; return 0; }
+  if { [ -z "${APP_IMAGE[$1]}" ] || [ -n "${APP_REVISION[$1]:-}" ]; } && [ ! -f "${APPS_DIR}/$1/method" ]; then echo none; return 0; fi
   command -v docker >/dev/null 2>&1 || { echo none; return 0; }
   local r
   r=$(timeout 5 docker inspect -f '{{.State.Running}}' "$(app_container "$1")" 2>/dev/null) || { echo none; return 0; }
@@ -4755,8 +4910,14 @@ app_pick_sdr() {
     case " ${APP_SDR_TYPES[$app]} " in *" $kind "*) ;; *) continue ;; esac
     [ -n "${APP_SDR_TAKEN[$i]:-}" ] && continue
     sdr_used_by_adsb "$sdr" && continue
+    [ "${XNG_JOBS[$i]:-off}" = off ] || continue
+    if [ -n "${APP_REVISION[$app]:-}" ]; then
+      satellite_unique_serial "$i" || continue
+    fi
     # An xng station being kept as it is holds its SDRs
-    [ "$WANT_XNG" = false ] && xng_config_uses_serial "$(sdr_field "$sdr" 1)" && continue
+    if [ "$WANT_XNG" = false ] || [ -n "${APP_REVISION[$app]:-}" ]; then
+      xng_config_uses_serial "$(sdr_field "$sdr" 1)" && continue
+    fi
     cand+=("$i"); labels+=("$(sdr_field "$sdr" 3), serial $(sdr_field "$sdr" 1)")
   done
   [ ${#cand[@]} -gt 0 ] || return 0
@@ -4784,6 +4945,84 @@ app_find_sdr() {
   return 0
 }
 
+# Services are opt-in. A local receiver never enables forwarding.
+plan_satellite() {
+  local a="$1" run="${APP_SET[$1.RUN]:-}" station="${APP_SET[$1.STATION]:-$STATION_IDENT}"
+  local band="${APP_SET[$1.BAND]:-L}" freq="${APP_SET[$1.MHZ]:-}" rate="${APP_SET[$1.RATE]:-1200}" asking=false
+  if [ "$IS_TTY" = true ] && [ "$AUTO_YES" = false ]; then asking=true; fi
+  if [ "$asking" = true ] && [ -z "$run" ]; then
+    case "$(ui_choose "How should ${APP_NAME[$a]} run?" "Install for manual use" "Start at boot, local only" "Start at boot and feed ACARS to Airframes")" in
+      *Airframes) run=feed ;; *local*) run=local ;; *) run=manual ;;
+    esac
+  fi
+  case "${run:-manual}" in
+    manual) unset "APP_SET[$a.SDR]"; return 0 ;;
+    local|feed) ;;
+    *) err "$a.RUN must be manual, local or feed."; exit 1 ;;
+  esac
+  if [ "$run" = feed ] && [ -z "$station" ] && [ "$asking" = true ]; then
+    station=$(ui_input "Station ID for Airframes" "")
+  fi
+  if [ "$run" = feed ] && ! [[ "$station" =~ ^[a-zA-Z0-9_-]{1,40}$ ]]; then
+    err "Set --set $a.STATION=ID for feeding (1 to 40 letters, digits, underscores or hyphens)."
+    exit 1
+  fi
+  APP_SET[$a.RUN]="$run"
+  if [ "$run" = feed ]; then APP_SET[$a.STATION]="$station"; fi
+  if [ "$a" = aero-cli ]; then
+    if [ "$asking" = true ]; then
+      band=$(ui_choose "Inmarsat band" L C)
+      freq=$(ui_input "Receiver MHz (after conversion on C-band)" "$freq")
+      rate=$(ui_choose "Bit rate" 1200 600 10500)
+    fi
+    case "$band:$rate" in L:600|L:1200|L:10500|C:600|C:1200|C:10500) ;; *) err "Invalid Aero band or bit rate."; exit 1 ;; esac
+    if ! valid_channel "aero-${band,,}" "$freq" || ! LC_ALL=C awk -v f="$freq" 'BEGIN{exit !(f>=24 && f<=1766)}'; then
+      err "Set --set aero-cli.MHZ to a valid RTL-SDR receiver frequency in MHz."
+      exit 1
+    fi
+    APP_SET[$a.BAND]="$band"; APP_SET[$a.MHZ]="$freq"; APP_SET[$a.RATE]="$rate"
+  fi
+}
+
+reserve_satellites() {
+  local a idx serial
+  for a in aero-cli gr-iridium iridium-sniffer; do
+    [ -r "$APPS_DIR/$a/serial" ] || continue
+    serial=$(cat "$APPS_DIR/$a/serial")
+    for idx in "${!XNG_SDRS[@]}"; do
+      if [ "$(sdr_field "${XNG_SDRS[$idx]}" 1)" = "$serial" ]; then
+        APP_SDR_TAKEN[$idx]="$a"
+        if app_selected "$a" && [ -z "${APP_SET[$a.SDR]:-}" ]; then APP_SET[$a.SDR]="$serial"; fi
+      fi
+    done
+  done
+}
+
+satellite_unique_serial() {
+  local sdr="${XNG_SDRS[$1]}" serial count=0
+  serial=$(sdr_field "$sdr" 1)
+  [ "$(sdr_field "$sdr" 0)" = rtlsdr ] && [ "$serial" != unknown ] &&
+    [[ "$serial" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || return 1
+  for sdr in "${XNG_SDRS[@]}"; do
+    if [ "$(sdr_field "$sdr" 1)" = "$serial" ]; then count=$((count+1)); fi
+  done
+  [ "$count" = 1 ]
+}
+
+satellite_serial() {
+  local a="$1" idx="$2" serial sdr
+  if [ -z "$idx" ] || ! satellite_unique_serial "$idx"; then
+    err "$a needs a free RTL-SDR with a unique serial."; exit 1
+  fi
+  sdr="${XNG_SDRS[$idx]}"
+  serial=$(sdr_field "$sdr" 1)
+  if sdr_used_by_adsb "$sdr" || xng_config_uses_serial "$serial"; then
+    err "SDR $serial is already assigned to ADS-B or xng. Free it before starting $a."; exit 1
+  fi
+  APP_SET[$a.SDR]="$serial"
+  info "${APP_NAME[$a]} will start at boot on RTL-SDR $serial (${APP_SET[$a.RUN]})."
+}
+
 # Settle every selected app's settings before anything is installed: SDRs
 # first (so xng's plan can leave them alone), then what must be asked.
 plan_apps() {
@@ -4801,9 +5040,18 @@ plan_apps() {
   plan_app_methods
   [ ${#SELECTED_APPS[@]} -gt 0 ] || return 0
   detect_xng_sdrs
+  # Give explicit --modes assignments priority over automatic app picks.
+  # Keep this preview separate from the final station plan.
+  local -a XNG_JOBS=()
+  local -A XNG_MHZ=()
+  if [ "$WANT_XNG" = true ]; then apply_modes_arg; fi
   local line kind required default options label v idx
   # MQTT is the fuller feed out of radiosonde_auto_rx, so it is offered
   if app_selected radiosonde-auto-rx; then autorx_plan_feed; fi
+  reserve_satellites
+  for a in "${SELECTED_APPS[@]}"; do
+    case "$a" in aero-cli|iridium-sniffer|gr-iridium) plan_satellite "$a" ;; esac
+  done
   # SDRs named with --set are spoken for before any is handed out automatically
   for a in "${SELECTED_APPS[@]}"; do
     while IFS='|' read -r key kind required default options label; do
@@ -4823,7 +5071,13 @@ plan_apps() {
     while IFS='|' read -r key kind required default options label; do
       [ -n "$key" ] || continue
       v="${APP_SET[$a.$key]:-}"
-      if [ "$kind" = "sdr" ]; then
+      if [ "$key" = SDR ] && [ -n "${APP_REVISION[$a]:-}" ]; then
+        [ "${APP_SET[$a.RUN]:-manual}" != manual ] || continue
+        if [ -n "$v" ]; then idx=$(app_find_sdr "$v"); else idx=$(app_pick_sdr "$a"); fi
+        satellite_serial "$a" "$idx"
+        APP_SDR_TAKEN[$idx]="$a"
+        v="${APP_SET[$a.SDR]}"
+      elif [ "$kind" = "sdr" ]; then
         idx=""
         if [ -n "$v" ]; then
           idx=$(app_find_sdr "$v")
@@ -5138,6 +5392,10 @@ install_app() {
   name=$(app_container "$a")
   image=$(app_image "$a")
   step "Installing ${APP_NAME[$a]}"
+  if [ -n "${APP_REVISION[$a]:-}" ]; then
+    install_satellite_docker "$a" "$image"
+    return $?
+  fi
 
   local p hp
   for p in ${APP_PORTS[$a]}; do
@@ -5234,10 +5492,10 @@ install_app() {
 # Native installs: the same apps without Docker
 # ----------------------------------------------------------------------------
 # Each of these has an upstream install of its own (an install script, a
-# package, a release binary or a source build). Satellite tools are started
-# manually. Other native apps run as services. Native installs need a
+# package, a release binary or a source build). Satellite services are
+# opt-in. Most other native apps run as services. Native installs need a
 # Debian-family system (apt) with systemd.
-NATIVE_APPS=(ultrafeeder readsb dump978 tar1090 plane-watch airplanes-live ais-catcher rtl-airband rtl-433 satdump radiosonde-auto-rx jaero iridium-sniffer iridium-toolkit)
+NATIVE_APPS=(aero-cli gr-iridium sdrreceiver ultrafeeder readsb dump978 tar1090 plane-watch airplanes-live ais-catcher rtl-airband rtl-433 satdump radiosonde-auto-rx jaero iridium-sniffer iridium-toolkit)
 declare -A APP_UNIT=([ultrafeeder]=readsb [readsb]=readsb [dump978]=airframes-dump978 [tar1090]=tar1090
                      [plane-watch]=airframes-pw-feeder [airplanes-live]=airplanes-feed [ais-catcher]=ais-catcher
                      [rtl-airband]=airframes-rtl-airband [rtl-433]=airframes-rtl-433
@@ -5280,6 +5538,9 @@ native_supported() { [ "$OS" = linux ] && [ "$PKG" = apt ] && have_systemd; }
 app_has_native() {
   local a
   native_supported || return 1
+  if [ "$1" = hfdl-autopilot ]; then
+    case "$(dpkg --print-architecture 2>/dev/null)" in arm64|armhf) return 0 ;; *) return 1 ;; esac
+  fi
   for a in "${NATIVE_APPS[@]}"; do [ "$a" = "$1" ] && return 0; done
   return 1
 }
@@ -5289,6 +5550,7 @@ app_installed_how() {
   how=$(cat "${APPS_DIR}/$1/method" 2>/dev/null) || how=""
   if [ "$how" = native ]; then echo native; return 0; fi
   [ -n "${APP_IMAGE[$1]}" ] || return 0
+  if [ -n "${APP_REVISION[$1]:-}" ]; then [ "$how" != docker ] || echo docker; return 0; fi
   command -v docker >/dev/null 2>&1 || return 0
   if timeout 5 docker inspect "$(app_container "$1")" >/dev/null 2>&1; then echo docker; fi
   return 0
@@ -5302,21 +5564,13 @@ app_names() { local a; local -a n=(); for a in "$@"; do n+=("${APP_NAME[$a]}"); 
 # Docker in; --app-method auto uses Docker for just those.
 plan_app_methods() {
   local a choice asking=false
-  for a in "${SELECTED_APPS[@]}"; do
-    [ -z "${APP_IMAGE[$a]}" ] || continue
-    if ! app_has_native "$a"; then
-      err "${APP_NAME[$a]} needs Debian, Ubuntu or Raspberry Pi OS with systemd."
+  if app_selected hfdl-autopilot; then
+    if ! app_has_native hfdl-autopilot || [ "$APP_METHOD" = docker ]; then
+      err "hfdl-autopilot needs native ARM64 or ARMHF Debian/Ubuntu/Pi OS with systemd."
       exit 1
     fi
-    if [ "$APP_METHOD" = docker ]; then
-      err "${APP_NAME[$a]} is native only. Use --app-method native or auto."
-      exit 1
-    fi
-    if [ -z "$APP_METHOD" ]; then
-      info "${APP_NAME[$a]} is native only. Installing apps natively."
-      APP_METHOD=native
-    fi
-  done
+    [ -n "$APP_METHOD" ] || APP_METHOD=native
+  fi
   if [ "$IS_TTY" = true ] && [ "$AUTO_YES" = false ]; then asking=true; fi
   if ! native_supported; then
     case "$APP_METHOD" in
@@ -5692,13 +5946,64 @@ EOF
   native_unit airframes-rtl-airband "rtl_airband voice receiver" "/usr/local/bin/rtl_airband -F -e -c ${conf}" "StateDirectory=rtl_airband"
 }
 
-# The satellite clients are interactive programs. Build in the private work
-# directory, pin the source trees and keep JAERO's libraries out of /usr/lib.
+# Build in a private directory and keep each client's libraries out of /usr/lib.
 satellite_source() {
   local repo="$1" rev="$2" dir="$3"
   git init -q "$dir" &&
     git -C "$dir" fetch -q --depth 1 "https://github.com/${repo}.git" "$rev" &&
     git -C "$dir" checkout -q --detach "$rev"
+}
+
+satellite_packages() {
+  local a="$1" toolkit="python3 python3-crcmod python3-numpy python3-scipy python3-pyproj python3-zmq"
+  case "$a" in
+    jaero) echo "build-essential cmake qtbase5-dev qt5-qmake qtmultimedia5-dev libqt5multimedia5-plugins libqt5sql5-sqlite libqt5svg5-dev libqcustomplot-dev libvorbis-dev libogg-dev libzmq3-dev zlib1g-dev libxml2-dev" ;;
+    sdrreceiver) echo "build-essential cmake qt6-base-dev libzmq3-dev librtlsdr-dev libusb-1.0-0-dev" ;;
+    aero-cli) echo "build-essential cmake pkg-config qt6-base-dev qt6-multimedia-dev libzmq3-dev libsoapysdr-dev soapysdr-module-rtlsdr zlib1g-dev libxml2-dev" ;;
+    iridium-sniffer) echo "build-essential cmake pkg-config libfftw3-dev libhackrf-dev libbladerf-dev libsoapysdr-dev soapysdr-module-rtlsdr libzmq3-dev" ;;
+    iridium-toolkit) echo "$toolkit" ;;
+    gr-iridium) echo "build-essential cmake gnuradio-dev gr-osmosdr soapysdr-module-rtlsdr libsndfile1-dev pybind11-dev $toolkit" ;;
+  esac
+}
+
+build_aero_cli() {
+  local dest="$1" deps="$PWD/deps" lib
+  satellite_source airframesio/aero-cli "${APP_REVISION[aero-cli]}" src || return 1
+  satellite_source quiet/libcorrect ee82e6673a806dfdf0a969b975ab36596ecc5401 libcorrect || return 1
+  satellite_source szpajder/libacars 88402846bd0521627503e13c7c69e513f37979a0 libacars || return 1
+  for lib in libcorrect libacars; do
+    cmake -S "$lib" -B "$lib/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$deps" -DCMAKE_INSTALL_LIBDIR=lib &&
+      cmake --build "$lib/build" -j2 && cmake --install "$lib/build" || return 1
+  done
+  # This Qt 6 release has one Qt 5 include and treats an unused variable as fatal.
+  sed -i 's|qt5/QtCore/qglobal.h|QtCore/qglobal.h|' src/decode/forwarder.cpp || return 1
+  sed -i 's/ -Werror//g' src/CMakeLists.txt || return 1
+  PKG_CONFIG_PATH="$deps/lib/pkgconfig" cmake -S src -B build -DCMAKE_PREFIX_PATH="$deps" \
+    -DCMAKE_CXX_FLAGS="-I$deps/include" -DCMAKE_EXE_LINKER_FLAGS="-L$deps/lib" \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DCMAKE_INSTALL_RPATH='/opt/airframes/aero-cli/lib' &&
+    cmake --build build -j2 && mkdir "$dest/lib" && cp -P "$deps"/lib/*.so* "$dest/lib/" &&
+    install -m 755 build/decode/aero-decode build/publish/aero-publish "$dest/" &&
+    ln -s aero-decode "$dest/aero-cli" &&
+    LD_LIBRARY_PATH="$dest/lib" "$dest/aero-cli" --help && "$dest/aero-publish" --help
+}
+
+build_gr_iridium() {
+  local dest="$1"
+  satellite_source muccc/gr-iridium "${APP_REVISION[gr-iridium]}" src || return 1
+  cmake -S src -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_DOXYGEN=OFF \
+    -DCMAKE_INSTALL_PREFIX="$dest" -DGR_PYTHON_DIR=python -DPYTHON_EXECUTABLE=/usr/bin/python3 &&
+    cmake --build build -j2 && cmake --install build || return 1
+  # Keep the GNU Radio extension and its Python bindings under this app.
+  cat > "$dest/iridium-extractor" <<'GR'
+#!/bin/bash
+root=$(dirname "$(readlink -f "$0")")
+export PYTHONPATH="$root/python"
+export LD_LIBRARY_PATH="$root/lib:$root/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)"
+exec /usr/bin/python3 "$root/bin/iridium-extractor" "$@"
+GR
+  chmod 755 "$dest/iridium-extractor" && ln -s iridium-extractor "$dest/gr-iridium" &&
+    "$dest/gr-iridium" --help && mkdir "$dest/toolkit" work-toolkit &&
+    (cd work-toolkit && build_satellite iridium-toolkit "$dest/toolkit")
 }
 
 build_jaero() {
@@ -5732,6 +6037,13 @@ build_satellite() {
   local a="$1" dest="$2"
   case "$a" in
     jaero) build_jaero "$dest" ;;
+    aero-cli) build_aero_cli "$dest" ;;
+    gr-iridium) build_gr_iridium "$dest" ;;
+    sdrreceiver)
+      satellite_source jeroenbeijer/SDRReceiver "${APP_REVISION[$a]}" src &&
+        cmake -S src -B build -DCMAKE_BUILD_TYPE=Release &&
+        cmake --build build -j2 && install -m 755 build/SDRReceiver "$dest/$a" &&
+        cp -R src/sample_ini "$dest/" && QT_QPA_PLATFORM=offscreen "$dest/$a" --version ;;
     iridium-sniffer)
       satellite_source alphafox02/iridium-sniffer "${APP_REVISION[$a]}" src &&
         cmake -S src -B build -DCMAKE_BUILD_TYPE=Release -DUSE_OPENCL=OFF -DUSE_VULKAN=OFF &&
@@ -5748,12 +6060,75 @@ build_satellite() {
   esac
 }
 
-satellite_commands() {
+tool_commands() {
   echo "$1"
-  if [ "$1" = iridium-toolkit ]; then echo iridium-parser; echo iridium-acars-to-airframes; fi
+  case "$1" in
+    iridium-toolkit) echo iridium-parser; echo iridium-acars-to-airframes ;;
+    gr-iridium) echo iridium-extractor ;;
+    aero-cli) echo aero-publish; echo aero-decode ;;
+  esac
 }
 
-native_satellite() {
+# Docker builds use only this fixed set of functions and public revisions.
+# No workstation files, station settings or credentials enter the context.
+satellite_context() {
+  local a="$1" context="$2" rev
+  {
+    echo 'set -uo pipefail'
+    echo 'declare -A APP_REVISION=()'
+    for rev in "$a" iridium-toolkit; do
+      printf 'APP_REVISION[%s]=%s\n' "$rev" "${APP_REVISION[$rev]}"
+    done
+    declare -f satellite_source build_jaero build_aero_cli build_gr_iridium build_satellite tool_commands
+    cat <<'BUILD'
+a=$1
+dest=/opt/airframes/$a
+mkdir -p "$dest" /tmp/build && cd /tmp/build || exit 1
+(build_satellite "$a" "$dest") || exit 1
+while read -r cmd; do
+  ln -s "$dest/$cmd" "/usr/local/bin/$cmd" || exit 1
+done < <(tool_commands "$a")
+BUILD
+  } >"$context/build.sh" || return 1
+  cat >"$context/Dockerfile" <<DOCKER
+FROM debian:bookworm-slim
+LABEL managed-by=airframes-installer airframes-app-id=$a
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates $(satellite_packages "$a") && rm -rf /var/lib/apt/lists/*
+COPY build.sh /tmp/build.sh
+RUN bash /tmp/build.sh $a && rm -rf /tmp/build /tmp/build.sh
+WORKDIR /tmp
+CMD ["$a", "--help"]
+DOCKER
+}
+
+prepare_app_image() {
+  local a="$1" image="$2" context
+  if [ -z "${APP_REVISION[$a]:-}" ]; then
+    "${DOCKER[@]}" pull -q "$image" >/dev/null
+    return $?
+  fi
+  context=$(mktemp -d "$BUILD_DIR/image.XXXXXX") || return 1
+  satellite_context "$a" "$context" || return 1
+  substep "Building $image from pinned source on this machine"
+  "${DOCKER[@]}" build -t "$image" "$context"
+}
+
+# The archived release only shipped these two Debian ABI variants.
+fetch_hfdl_autopilot() {
+  local dest="$1" asset hash url="https://github.com/airframesio/hfdl-autopilot/releases/download/0.2.0"
+  case "$(dpkg --print-architecture)" in
+    arm64) asset=aarch64; hash=7d6afe6342871c3e819474a0a14476e49bcdee226b5efc2c7f0560cb07391cb9 ;;
+    armhf) asset=armhf; hash=de03a8f8a5a0b6ef03122718d8f1f07aee5af77325c06874865b10a58a3e2ca0 ;;
+    *) return 1 ;;
+  esac
+  curl -fsSL "$url/hfdl-autopilot-$asset" -o "$dest/hfdl-autopilot" &&
+    curl -fsSL "$url/systable.json" -o "$dest/systable.json" &&
+    (cd "$dest" && printf '%s  hfdl-autopilot\n%s  systable.json\n' "$hash" \
+      0504d7dd4c4ea7d76e5c5a49ae8cd61137f1907b0961f2f6a3188ff793390170 | sha256sum -c -) &&
+    chmod 755 "$dest/hfdl-autopilot" && "$dest/hfdl-autopilot" --help >/dev/null
+}
+
+native_tool() {
   local a="$1" work dir="/opt/airframes/$1" cmd link stage
   if [ -L "$dir" ] || { [ -e "$dir" ] && [ ! -f "$dir/.airframes-installer" ]; }; then
     warn "Keeping existing $dir. Move it aside before installing $a."
@@ -5765,22 +6140,22 @@ native_satellite() {
       warn "Keeping existing $link. Move it aside before installing $a."
       return 1
     fi
-  done < <(satellite_commands "$a")
-  case "$a" in
-    jaero)
-      native_apt git build-essential cmake qtbase5-dev qt5-qmake qtmultimedia5-dev libqt5multimedia5-plugins \
-        libqt5sql5-sqlite libqt5svg5-dev libqcustomplot-dev libvorbis-dev libogg-dev libzmq3-dev zlib1g-dev libxml2-dev ;;
-    iridium-sniffer)
-      native_apt git build-essential cmake pkg-config libfftw3-dev libhackrf-dev libbladerf-dev libsoapysdr-dev libzmq3-dev ;;
-    iridium-toolkit)
-      native_apt git python3 python3-crcmod python3-numpy python3-scipy python3-pyproj python3-zmq ;;
-  esac || return 1
+  done < <(tool_commands "$a")
   work=$(mktemp -d "$BUILD_DIR/$a.XXXXXX") || return 1
-  substep "Preparing ${APP_NAME[$a]} from pinned source. Compilation can take several minutes."
-  if ! (cd "$work" && mkdir result && build_satellite "$a" "$work/result") >"$work/log" 2>&1; then
-    warn "Couldn't build or verify ${APP_NAME[$a]}."
-    tail -n 15 "$work/log" >&2
-    return 1
+  mkdir "$work/result" || return 1
+  if [ "$a" = hfdl-autopilot ]; then
+    warn "This archived tool needs dumphfdl. Start it manually only on a free radio."
+    fetch_hfdl_autopilot "$work/result" || { warn "Failed to download or verify hfdl-autopilot."; return 1; }
+  else
+    local -a pkgs
+    read -ra pkgs <<< "$(satellite_packages "$a")"
+    native_apt --no-install-recommends git ca-certificates "${pkgs[@]}" || return 1
+    substep "Preparing ${APP_NAME[$a]} from pinned source. Compilation can take several minutes."
+    if ! (cd "$work" && build_satellite "$a" "$work/result") >"$work/log" 2>&1; then
+      warn "Couldn't build or verify ${APP_NAME[$a]}."
+      tail -n 15 "$work/log" >&2
+      return 1
+    fi
   fi
   sudo mkdir -p /opt/airframes /usr/local/bin || return 1
   stage=$(sudo mktemp -d "$dir.XXXXXX") || return 1
@@ -5798,22 +6173,157 @@ native_satellite() {
   while read -r cmd; do
     link="/usr/local/bin/$cmd"
     if [ ! -L "$link" ]; then sudo ln -s "$dir/$cmd" "$link" || return 1; fi
-  done < <(satellite_commands "$a")
+  done < <(tool_commands "$a")
 }
 
-remove_satellite() {
+remove_tool() {
   local dir="/opt/airframes/$1" cmd link
   [ ! -L "$dir" ] && [ -f "$dir/.airframes-installer" ] || return 0
   while read -r cmd; do
     link="/usr/local/bin/$cmd"
     if [ "$(readlink "$link")" = "$dir/$cmd" ]; then sudo rm -f "$link" || return 1; fi
-  done < <(satellite_commands "$1")
+  done < <(tool_commands "$1")
   sudo rm -rf "$dir"
+}
+
+# Used by both systemd and Docker. Values come from plan_satellite and
+# satellite_serial, never from a shell command supplied by the user.
+satellite_run() {
+  local a="$1" serial="$2" run="$3" station="$4" band="$5" rate="$6"
+  local -a args=()
+  export PYTHONUNBUFFERED=1
+  case "$a" in
+    iridium-sniffer)
+      if [ "$run" = feed ]; then args=(--feed "--station=$station"); else args=(--acars-json); fi
+      exec iridium-sniffer -i "soapy:driver=rtlsdr,serial=$serial" -r 2000000 -c 1622000000 "${args[@]}" ;;
+    gr-iridium)
+      local tools=/opt/airframes/gr-iridium/toolkit
+      if [ "$run" = feed ]; then args=(--station "$station"); fi
+      iridium-extractor receiver.conf | "$tools/iridium-parser" |
+        "$tools/iridium-toolkit" -m acars -a json "${args[@]}" |
+        if [ "$run" = feed ]; then "$tools/iridium-acars-to-airframes"; else cat; fi ;;
+    aero-cli)
+      local port=5571
+      if [ "$band" = C ]; then args+=(--burst); port=5561; fi
+      if [ "$run" = feed ]; then args+=(-s "$station" -f "jsondump=udp://feed.airframes.io:$port"); fi
+      aero-publish -d "driver=rtlsdr,serial=$serial" receiver.ini &
+      local publisher=$!
+      aero-decode -p tcp://127.0.0.1:6004 -t VFO01 -b "$rate" --format jsondump "${args[@]}" &
+      local decoder=$!
+      trap "kill $publisher $decoder 2>/dev/null || true" EXIT
+      wait -n ;;
+  esac
+}
+
+satellite_config() {
+  local a="$1" dir="$APPS_DIR/$1" serial="${APP_R[SDR]}" run="${APP_R[RUN]}" hz
+  local tmp; tmp=$(mktemp -d "$BUILD_DIR/config.XXXXXX") || return 1
+  if [ "$a" = gr-iridium ]; then
+    cat >"$tmp/receiver.conf" <<EOF
+[soapy-source]
+driver=rtlsdr,serial=$serial
+antenna=RX
+sample_rate=2000000
+center_freq=1622000000
+bandwidth=0
+TUNER_gain=45
+EOF
+  elif [ "$a" = aero-cli ]; then
+    hz=$(LC_ALL=C awk -v f="${APP_R[MHZ]}" 'BEGIN{printf "%.0f", f*1000000}')
+    cat >"$tmp/receiver.ini" <<EOF
+sample_rate=1536000
+center_frequency=$((hz+96000))
+zmq_address=tcp://127.0.0.1:6004
+tuner_gain=45
+[main_vfos]
+size=1
+1\frequency=$hz
+1\out_rate=192000
+[vfos]
+size=1
+1\frequency=$hz
+1\gain=5
+1\out_rate=48000
+1\topic=VFO01
+EOF
+  fi
+  {
+    echo '#!/bin/bash'
+    echo 'set -euo pipefail'
+    echo 'cd "$(dirname "$0")"'
+    echo 'export PATH=/usr/local/bin:/usr/bin:/bin'
+    declare -f satellite_run
+    printf 'satellite_run %q %q %q %q %q %q\n' "$a" "$serial" "$run" "${APP_R[STATION]:-}" "${APP_R[BAND]:-}" "${APP_R[RATE]:-}"
+  } >"$tmp/start"
+  echo "$serial" >"$tmp/serial"
+  sudo install -m 644 "$tmp"/* "$dir/" && sudo chmod 755 "$dir/start"
+}
+
+satellite_native_start() {
+  local a="$1" dir="$APPS_DIR/$1" unit="airframes-$1"
+  if [ "${APP_R[RUN]:-manual}" = manual ]; then
+    if [ -f "$dir/start" ]; then
+      sudo systemctl disable --now "$unit" || return 1
+      sudo rm -f "/etc/systemd/system/$unit.service" "$dir/start" "$dir/serial" || return 1
+      sudo systemctl daemon-reload || return 1
+    fi
+    unset "APP_UNIT[$a]"
+    return 0
+  fi
+  satellite_config "$a" || return 1
+  APP_UNIT[$a]="$unit"
+  native_unit "$unit" "${APP_NAME[$a]}" "/bin/bash $dir/start" "PrivateTmp=true" "StateDirectory=$unit" "Environment=HOME=/var/lib/$unit"
+}
+
+satellite_docker_stop() {
+  local name owner
+  name=$(app_container "$1")
+  if ! owner=$("${DOCKER[@]}" inspect -f '{{index .Config.Labels "managed-by"}}:{{index .Config.Labels "airframes-app-id"}}' "$name" 2>&1); then
+    [[ "$owner" == *"No such"* ]] && return 0
+    warn "$owner"; return 1
+  fi
+  [ "$owner" = "airframes-installer:$1" ] || { warn "Keeping existing container $name."; return 1; }
+  "${DOCKER[@]}" rm -f "$name" >/dev/null
+}
+
+install_satellite_docker() {
+  local a="$1" image="$2" dir="$APPS_DIR/$1" name
+  name=$(app_container "$a")
+  app_resolve "$a"
+  if [ "${APP_PULLED[$a]:-}" != "$image" ]; then prepare_app_image "$a" "$image" || return 1; fi
+  sudo mkdir -p "$dir" || return 1
+  if [ -f "$dir/start" ]; then satellite_docker_stop "$a" || return 1; fi
+  echo docker | sudo tee "$dir/method" >/dev/null || return 1
+  echo "$image" | sudo tee "$dir/image" >/dev/null || return 1
+  if [ "${APP_R[RUN]:-manual}" = manual ]; then
+    sudo rm -f "$dir/start" "$dir/serial" || return 1
+    ok "${APP_NAME[$a]} image ready"
+    case "$a" in
+      jaero|sdrreceiver) substep "Desktop app. See the X11 launch instructions in the installer README. Image: $image" ;;
+      *) substep "docker run --rm -i $image $a --help" ;;
+    esac
+    return 0
+  fi
+  satellite_config "$a" || return 1
+  "${DOCKER[@]}" run -d --name "$name" --restart unless-stopped --init \
+    --label managed-by=airframes-installer --label "airframes-app-id=$a" \
+    -v "$dir:/station:ro" -v /dev/bus/usb:/dev/bus/usb --device-cgroup-rule "c 189:* rwm" \
+    "$image" /bin/bash /station/start >/dev/null || return 1
+  sleep "${AIRFRAMES_APP_SETTLE:-4}"
+  if [ "$("${DOCKER[@]}" inspect -f '{{.State.Status}}' "$name")" != running ]; then
+    warn "Check docker logs $name"; return 1
+  fi
+  ok "${APP_NAME[$a]} running. See docker logs $name"
 }
 
 install_app_native() {
   local a="$1" unit="${APP_UNIT[$1]:-}" p web
   step "Installing ${APP_NAME[$a]} (native)"
+  if [ -n "${APP_REVISION[$a]:-}" ] && [ "${APP_VALUES[$a.RUN]:-manual}" != manual ] &&
+     [ ! -f "$APPS_DIR/$a/start" ] && [ -e "/etc/systemd/system/airframes-$a.service" ]; then
+    warn "Keeping existing airframes-$a.service. Choose manual launch or move that unit aside first."
+    return 1
+  fi
   for p in ${APP_NATIVE_PORTS[$a]:-}; do
     if port_in_use "$p" && ! systemctl is-active --quiet "$unit" 2>/dev/null; then
       warn "Port ${p} is in use by another program, and ${APP_NAME[$a]} needs it."
@@ -5832,17 +6342,21 @@ install_app_native() {
     rtl-433)     native_rtl_433 ;;
     rtl-airband) native_rtl_airband ;;
     satdump)     native_satdump ;;
-    jaero|iridium-*) native_satellite "$a" ;;
+    jaero|iridium-*|aero-cli|sdrreceiver|gr-iridium|hfdl-autopilot) native_tool "$a" ;;
     radiosonde-auto-rx) native_autorx ;;
     *) warn "${APP_NAME[$a]} has no native install."; false ;;
   esac || return 1
   sudo mkdir -p "${APPS_DIR}/${a}" || return 1
   echo native | sudo tee "${APPS_DIR}/${a}/method" >/dev/null || return 1
 
+  if [ -n "${APP_REVISION[$a]:-}" ]; then
+    satellite_native_start "$a" || return 1
+    unit="${APP_UNIT[$a]:-}"
+  fi
   if [ -z "$unit" ]; then
     ok "${APP_NAME[$a]} is installed"
     case "$a" in
-      jaero|iridium-*) substep "${APP_NOTES[$a]}" ;;
+      jaero|iridium-*|aero-cli|sdrreceiver|gr-iridium|hfdl-autopilot) substep "${APP_NOTES[$a]}" ;;
       satdump)
         substep "It is a program you run, not a service. Receive live with, for example:"
         substep "  satdump live meteor_m2-x_lrpt ~/meteor --source rtlsdr --samplerate 1.024e6 --frequency 137.9e6 --gain 40"
@@ -5890,12 +6404,39 @@ app_url() {
 # Take an app away. $2: native or docker
 remove_app() {
   local a="$1" how="$2" unit="${APP_UNIT[$1]:-}"
+  if [ -n "${APP_REVISION[$a]:-}" ]; then
+    if [ "$how" = docker ]; then
+      apps_docker_init
+      if [ -f "$APPS_DIR/$a/start" ]; then satellite_docker_stop "$a" || return 1; fi
+      local image
+      image=$(cat "$APPS_DIR/$a/image") || return 1
+      if [[ "$image" == "airframes-local/$a:"* ]]; then
+        local owner
+        if owner=$("${DOCKER[@]}" image inspect -f '{{index .Config.Labels "managed-by"}}:{{index .Config.Labels "airframes-app-id"}}' "$image" 2>&1); then
+          if [ "$owner" = "airframes-installer:$a" ]; then
+            "${DOCKER[@]}" image rm "$image" >/dev/null || return 1
+          else
+            warn "Keeping image $image because the installer does not own it."
+          fi
+        elif [[ "$owner" != *"No such"* ]]; then
+          warn "$owner"; return 1
+        fi
+      fi
+      sudo rm -rf "${APPS_DIR:?}/$a"
+      return $?
+    fi
+    if [ -f "$APPS_DIR/$a/start" ]; then unit="airframes-$a"; fi
+  fi
   if [ "$how" = native ]; then
     case "$a" in
       tar1090)
         if [ -f /usr/local/share/tar1090/uninstall.sh ]; then sudo bash /usr/local/share/tar1090/uninstall.sh >/dev/null 2>&1 || true; fi ;;
     esac
-    if [ -n "$unit" ]; then sudo systemctl disable --now "$unit" >/dev/null 2>&1 || true; fi
+    if [ -n "$unit" ] && ! sudo systemctl disable --now "$unit" >/dev/null 2>&1; then
+      if [ -n "${APP_REVISION[$a]:-}" ] && systemctl is-active --quiet "$unit"; then
+        warn "Could not stop $unit. Keeping the running client."; return 1
+      fi
+    fi
     case "$unit" in
       airframes-*)
         sudo rm -f "/etc/systemd/system/${unit}.service" "/etc/default/${unit}"
@@ -5909,7 +6450,7 @@ remove_app() {
         if [ -f "${AIRPLANES_LIVE_DIR}/uninstall.sh" ]; then sudo bash "${AIRPLANES_LIVE_DIR}/uninstall.sh" >/dev/null 2>&1 || true; fi
         if airplanes_live_cfg_ours; then sudo rm -f "$AIRPLANES_LIVE_CFG"; fi ;;
       rtl-airband) sudo rm -f /usr/local/bin/rtl_airband ;;
-      jaero|iridium-*) remove_satellite "$a" || return 1 ;;
+      jaero|iridium-*|aero-cli|sdrreceiver|gr-iridium|hfdl-autopilot) remove_tool "$a" || return 1 ;;
       satdump)     sudo rm -rf /usr/bin/satdump /usr/bin/satdump_sdr_server /usr/lib/libsatdump_core.so /usr/lib/satdump /usr/share/satdump ;;
       radiosonde-auto-rx) sudo rm -rf "$AUTORX_DIR" ;;
     esac
@@ -5948,7 +6489,7 @@ install_apps() {
           if ensure_docker; then docker_ok=yes; apps_docker_init; else docker_ok=no; fi
         fi
         image=$(app_image "$a")
-        if [ "$docker_ok" = no ] || ! "${DOCKER[@]}" pull -q "$image" >/dev/null; then
+        if [ "$docker_ok" = no ] || ! prepare_app_image "$a" "$image"; then
           err "${APP_NAME[$a]} couldn't be moved to Docker (Docker or its image isn't available). The ${prev} install is left running."
           APPS_FAILED+=("$a")
           continue
@@ -5980,7 +6521,8 @@ apps_summary() {
   for a in "${APPS_DONE[@]}"; do
     if [ -n "$(app_url "$a")" ]; then
       echo -e "  ${GREEN}●${RESET} ${APP_NAME[$a]}: $(app_url "$a")"
-    elif [ "$(app_how "$a")" = native ] && [ -z "${APP_UNIT[$a]:-}" ]; then
+    elif { [ -n "${APP_REVISION[$a]:-}" ] && [ ! -f "$APPS_DIR/$a/start" ]; } ||
+         { [ "$(app_how "$a")" = native ] && [ -z "${APP_UNIT[$a]:-}" ]; }; then
       # A manually launched program
       echo -e "  ${GREEN}●${RESET} ${APP_NAME[$a]}: installed"
     else
@@ -6010,9 +6552,9 @@ cmd_apps() {
       *)       state="${DIM}-${RESET}" ;;
     esac
     how="native or Docker"; app_has_native "$a" || how="Docker only"
-    if [ -z "${APP_IMAGE[$a]}" ]; then
-      how="native only"
-      app_has_native "$a" || how="needs Debian/Ubuntu/Pi OS with systemd"
+    if [ -z "${APP_IMAGE[$a]}" ]; then how="native ARM64/ARMHF only"; fi
+    if [ -n "${APP_REVISION[$a]:-}" ]; then
+      how="local Docker build"; app_has_native "$a" && how="native or local Docker build"
     fi
     printf '    %-18s %b  %s [%s]\n' "$a" "$state" "$(app_blurb "$a")" "$how"
   done
@@ -6082,8 +6624,9 @@ cmd_detect() {
   local saved="$AF_USERNAME"; AF_USERNAME="${AF_USERNAME:-x}"
   default_jobs
   AF_USERNAME="$saved"
+  reserve_satellites
   for i in "${!XNG_SDRS[@]}"; do
-    sdr="${XNG_SDRS[$i]}"; busy=""
+    sdr="${XNG_SDRS[$i]}"; busy="${APP_SDR_TAKEN[$i]:-}"
     sdr_used_by_adsb "$sdr" && busy="${ADSB_SOFTWARE[0]}"
     echo "sdr=${sdr}|${XNG_JOBS[$i]}|$(sdr_jobs_for "$sdr")|${busy}"
   done
@@ -7447,10 +7990,17 @@ Community apps (name one or more to install them, with or without xng).
   ais-catcher, shipfeeder*                                Maritime
   rtl-airband, rtl-433, radiosonde-auto-rx                Voice and sensors
   satdump                                                 Weather satellites
-  jaero                         Inmarsat Aero desktop decoder (native only)
-  iridium-sniffer               Iridium SDR and IQ decoder (native only)
-  iridium-toolkit               Iridium parser and reassembler (native only)
-  Launch these satellite programs manually after native installation.
+  hfdl-autopilot                Archived dumphfdl wrapper (native ARM64/ARMHF only)
+  jaero, sdrreceiver            Inmarsat Aero desktop tools
+  aero-cli                      Headless Inmarsat Aero receiver and decoder
+  iridium-sniffer, gr-iridium   Iridium receivers
+  iridium-toolkit               Iridium parser and reassembler
+  These six build locally from source with either install method.
+  For iridium-sniffer, gr-iridium or aero-cli, --set APP.RUN=local starts
+  reception at boot. RUN=feed also forwards ACARS and requires APP.STATION.
+  APP.SDR selects an RTL-SDR by serial or index (default: a free one).
+  For aero-cli, set MHZ (receiver frequency), BAND=L or C and RATE=1200,
+  600 or 10500. Manual launch is the default.
   (* only published as a Docker container)
   --app-method METHOD     native, docker or auto. You are asked when you leave
                           it out; with -y it is native, and nothing brings
@@ -7487,7 +8037,10 @@ xng options:
                           airband, ais, adsb, uat, sonde, iridium, std-c,
                           ads-l, vdes, dsc, navtex, sarsat, aprs, meshtastic,
                           meshcore, fanet, pocsag, flex, eot, atcs, itc, time,
-                          and with a HackRF rid-wifi, dji-droneid, drone-link,
+                          ft8, ft4, wspr. Use @MHz with aero-l, aero-c (receiver
+                          IF), dme, vor and ils, e.g. "0=vor@113.2,1=ils@110.3".
+                          HackRF also offers rid-bt (2402), drone-rf (2440),
+                          rid-wifi, dji-droneid, drone-link,
                           fpv, analog-video, ble, ble5, bt-classic; or off
   --airband "MHZ,..."     Airband channels (must be in the Airframes ATC
                           directory near you), or "nearest" (default)
@@ -7727,7 +8280,7 @@ tui_select_apps() {
     labels+=("${APP_NAME[$a]} (${APP_GROUP[$a]}): $(app_blurb "$a")")
   done
   local picked line i
-  picked=$(ui_multichoice "Community apps (JAERO and the Iridium tools are native only)" "${labels[@]}")
+  picked=$(ui_multichoice "Community apps (choose how they run next)" "${labels[@]}")
   SELECTED_APPS=()
   while IFS= read -r line; do
     [ -n "$line" ] || continue

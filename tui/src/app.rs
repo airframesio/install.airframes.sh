@@ -161,6 +161,16 @@ pub fn job_label(job: &str) -> &'static str {
         "uat" => "UAT 978 MHz (US ADS-B)",
         "sonde" => "Weather balloons (radiosondes)",
         "iridium" => "Iridium (needs an L-band antenna)",
+        "aero-l" => "Inmarsat Aero L-band",
+        "aero-c" => "Inmarsat Aero C-band (receiver IF)",
+        "vor" => "VOR navigation",
+        "ils" => "ILS localizer or glideslope",
+        "dme" => "DME navigation",
+        "rid-bt" => "Drone Remote ID over Bluetooth",
+        "drone-rf" => "Drone RF fingerprinting",
+        "ft8" => "FT8 amateur radio",
+        "ft4" => "FT4 amateur radio",
+        "wspr" => "WSPR propagation beacons",
         "std-c" => "Inmarsat STD-C / EGC (L-band)",
         "ads-l" => "ADS-L light aircraft (868 MHz)",
         "vdes" => "VDES ASM maritime data",
@@ -342,8 +352,6 @@ impl App {
                     Some(how) => format!("{state} · {how}"),
                     None => state.to_string(),
                 }
-            } else if a.image.is_empty() {
-                "native only".to_string()
             } else if d.native && !d.app_native.contains(&a.id) {
                 "Docker only".to_string()
             } else {
@@ -443,16 +451,15 @@ impl App {
             // Native or Docker is the user's call, so it is the first thing asked
             f.push(Field::header("How the apps run"));
             if d.native {
-                let native_only = self.sel_apps.iter().filter_map(|id| self.app(id))
-                    .any(|a| a.image.is_empty());
-                let mut methods = vec![opt("native", "Natively, no Docker")];
-                let help = if native_only {
-                    "The selected satellite clients require a native install. Launch them manually after setup."
-                } else {
-                    methods.push(opt("docker", "In Docker containers"));
-                    "Install directly on this machine or run each app in a separate container. The installer can set up Docker for you."
-                };
-                f.push(Field::choice("apps.method", "Run the apps", "native", methods, help));
+                f.push(Field::choice(
+                    "apps.method", "Run the apps", "native",
+                    if self.sel_apps.contains("hfdl-autopilot") {
+                        vec![opt("native", "Native ARM install")]
+                    } else {
+                        vec![opt("native", "Natively, no Docker"), opt("docker", "In Docker containers")]
+                    },
+                    "Install directly on this machine or use containers. Satellite client images build locally from source.",
+                ));
                 let only = self.docker_only_selected();
                 if !only.is_empty() {
                     f.push(Field::choice(
@@ -503,7 +510,7 @@ impl App {
                             }
                         }
                         if !cf.required || opts.is_empty() {
-                            opts.insert(0, opt("", if d.sdrs.is_empty() { "No SDR plugged in yet" } else { "None" }));
+                            opts.insert(0, opt("", if cf.key == "SDR" { "Auto when starting at boot" } else if d.sdrs.is_empty() { "No SDR plugged in yet" } else { "None" }));
                             if !cf.required {
                                 pick.clear();
                             }
@@ -564,7 +571,7 @@ impl App {
                         opts.push(opt(j, job_label(j)));
                     }
                 }
-                let mut help = format!("What xng does with this {} (serial {}). xng picks the channels from its built-in plans.", s.name, s.serial);
+                let mut help = format!("What xng does with this {} (serial {}). For manual tuning, enter the receiver frequency in the next field.", s.name, s.serial);
                 if !s.busy.is_empty() {
                     help.push_str(&format!(" {} is using it now.", s.busy));
                 }
@@ -681,6 +688,9 @@ impl App {
             let (_, app, key) = (parts.next(), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
             let is_sdr = self.app(app).map(|a| a.fields.iter().any(|c| c.key == key && c.kind == "sdr")).unwrap_or(false);
             // An app being left out holds no SDR
+            if key == "SDR" && self.value(&format!("app.{app}.RUN")) == "manual" {
+                continue;
+            }
             if !is_sdr || self.app_runs(app).is_none() {
                 continue;
             }
@@ -742,7 +752,17 @@ impl App {
                 if taken.contains(&i) || v.is_empty() || v == s.default_job || v.starts_with("keep-") {
                     continue;
                 }
-                modes.push(format!("{}={}", self.sdr_key(i), v));
+                let mut job = format!("{}={}", self.sdr_key(i), v);
+                if let Some(at) = self.fields.iter().position(|f| f.id == format!("xng.mhz.{i}")) {
+                    let freq = self.fields[at].value.trim();
+                    if !freq.chars().all(|c| c.is_ascii_digit() || c == '.')
+                        || !matches!(freq.parse::<f64>(), Ok(mhz) if mhz > 0.0 && mhz <= 6000.0) {
+                        return Err((at, "Enter the receiver frequency in MHz.".into()));
+                    }
+                    job.push('@');
+                    job.push_str(freq);
+                }
+                modes.push(job);
             }
             if !modes.is_empty() {
                 a.extend(["--modes".into(), modes.join(",")]);
@@ -799,7 +819,19 @@ impl App {
             }
             a.push(id.clone());
             let Some(app) = self.app(id) else { continue };
+            let run = self.value(&format!("app.{id}.RUN"));
+            if run == "local" || run == "feed" {
+                let field = |key: &str| self.fields.iter().position(|f| f.id == format!("app.{id}.{key}")).unwrap_or(0);
+                if run == "feed" && self.value(&format!("app.{id}.STATION")).is_empty()
+                    && (!self.sel_xng || self.value("xng.station").is_empty()) {
+                    return Err((field("STATION"), "Enter the station ID to feed Airframes.".into()));
+                }
+                if id == "aero-cli" && self.value("app.aero-cli.MHZ").is_empty() {
+                    return Err((field("MHZ"), "Enter the receiver frequency for Aero in MHz.".into()));
+                }
+            }
             for cf in &app.fields {
+                if run == "manual" && cf.key != "RUN" { continue; }
                 let fid = format!("app.{}.{}", id, cf.key);
                 let Some(f) = self.fields.iter().find(|f| f.id == fid) else { continue };
                 let v = f.value.trim();
@@ -832,6 +864,26 @@ impl App {
             }
             let i = opts.iter().position(|(v, _)| *v == f.value).unwrap_or(0) as i32;
             f.value = opts[(i + delta).rem_euclid(opts.len() as i32) as usize].0.clone();
+            if let Some(index) = f.id.strip_prefix("xng.sdr.") {
+                let key = format!("xng.mhz.{index}");
+                let channel = match f.value.as_str() {
+                    "aero-l" => Some(("", "Enter the Aero L-band channel at your site, in MHz.")),
+                    "aero-c" => Some(("", "Enter the frequency at the SDR after downconversion, in MHz.")),
+                    "dme" => Some(("", "Enter the DME carrier in MHz, from 962 to 1213.")),
+                    "vor" => Some(("", "Enter the local VOR frequency in MHz, for example 113.2.")),
+                    "ils" => Some(("", "Enter the ILS localizer or glideslope in MHz, for example 110.3.")),
+                    "rid-bt" => Some(("2402", "Choose 2402, 2426 or 2480 MHz.")),
+                    "drone-rf" => Some(("2440", "Center of the 20 MHz capture.")),
+                    _ => None,
+                };
+                let at = self.fcur + 1;
+                if self.fields.get(at).is_some_and(|f| f.id == key) {
+                    self.fields.remove(at);
+                }
+                if let Some((default, help)) = channel {
+                    self.fields.insert(at, Field::text(&key, "Receiver MHz", default, help, true));
+                }
+            }
         }
     }
 
@@ -1360,7 +1412,7 @@ impl App {
         match &it.kind {
             Kind::Xng => {
                 title = "xng station".to_string();
-                out.push(p("One program for every SDR here. xng decodes ACARS, VDL2, HFDL, AIS, airband voice, ADS-B, UAT, Iridium, radiosondes, paging, rail, LoRa meshes, drones and more: 40 modes in all."));
+                out.push(p("One program for every SDR here. xng decodes ACARS, VDL2, HFDL, AIS, airband voice, ADS-B, UAT, Iridium, radiosondes, paging, rail, LoRa meshes, drones and more: 43 modes in all."));
                 out.push(Line::default());
                 out.push(p("The installer gives each SDR a job, feeds Airframes under one station ID, installs xng as a service and checks that it is decoding. xng's own dashboard (live map, messages, airband audio) runs on port 8080."));
                 out.push(Line::default());
@@ -1400,10 +1452,12 @@ impl App {
                 if !a.ports.is_empty() {
                     out.push(fact("Ports", a.ports.iter().map(|p| p.split(':').next().unwrap_or("").to_string()).collect::<Vec<_>>().join(", ")));
                 }
-                if a.image.is_empty() {
+                if a.image.starts_with("airframes-local/") {
                     out.push(fact("Source commit", a.version.chars().take(12).collect()));
                 } else {
-                    out.push(fact("Image", a.image.rsplit('/').next().unwrap_or(&a.image).to_string()));
+                    if !a.image.is_empty() {
+                        out.push(fact("Image", a.image.rsplit('/').next().unwrap_or(&a.image).to_string()));
+                    }
                     out.push(fact("Version", a.version.chars().take(28).collect()));
                 }
                 for n in &a.notes {
@@ -1412,7 +1466,9 @@ impl App {
                 }
                 out.push(Line::default());
                 out.push(dim(if a.image.is_empty() {
-                    "Native only. Launch manually after setup. No radio is reserved and no feed starts automatically.".to_string()
+                    "Native ARM install only. Start manually on a free radio.".to_string()
+                } else if a.image.starts_with("airframes-local/") {
+                    "Built locally from pinned source. Manual launch by default. Desktop clients need a graphical session.".to_string()
                 } else if !self.det.native {
                     "Runs in a Docker container on this system. The same app Airwaves OS offers.".to_string()
                 } else if self.det.app_native.contains(&a.id) {
@@ -1615,11 +1671,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn satellite_clients_require_native_support_and_mix_with_docker_only_apps() {
+    fn satellite_clients_support_both_methods_and_mix_with_docker_only_apps() {
         let mut app = App::new(Engine::new(Some("../installer".into())).unwrap(), "test");
-        let clients = ["jaero", "iridium-sniffer", "iridium-toolkit"];
+        let clients = ["jaero", "iridium-sniffer", "iridium-toolkit", "aero-cli", "sdrreceiver", "gr-iridium"];
         for id in clients {
-            assert!(!app.items.iter().any(|i| i.kind == Kind::App(id.into())));
+            assert!(app.items.iter().any(|i| i.kind == Kind::App(id.into())));
         }
         let mut det = Detect { native: true, ..Default::default() };
         det.app_native = clients.iter().map(|s| s.to_string()).collect();
@@ -1630,6 +1686,8 @@ mod tests {
             app.toggle();
         }
         app.build_fields();
+        app.cycle(1);
+        assert_eq!(app.value("apps.method"), "docker");
         app.cycle(1);
         assert_eq!(app.value("apps.method"), "native");
         let args = app.build_args().unwrap();
@@ -1643,5 +1701,24 @@ mod tests {
         assert!(args.windows(2).any(|pair| pair == ["--app-method", "auto"]));
         assert!(args.iter().any(|a| a == "acarshub"));
         assert_eq!(app.app_runs("jaero"), Some("native"));
+        app.fields.iter_mut().find(|f| f.id == "app.iridium-sniffer.RUN").unwrap().value = "feed".into();
+        assert!(app.build_args().is_err());
+        app.fields.iter_mut().find(|f| f.id == "app.iridium-sniffer.STATION").unwrap().value = "TEST".into();
+        assert!(app.build_args().unwrap().contains(&"iridium-sniffer.RUN=feed".to_string()));
+    }
+
+    #[test]
+    fn frequency_field_follows_the_selected_radio_job() {
+        let mut app = App::new(Engine::new(Some("../installer".into())).unwrap(), "test");
+        app.set_detect(crate::engine::parse_detect("sdr=rtlsdr|TEST|0|RTL-SDR|acars|acars vor off|\n"));
+        app.sel_xng = true;
+        app.build_fields();
+        app.fcur = app.fields.iter().position(|f| f.id == "xng.sdr.0").unwrap();
+        app.cycle(1);
+        assert!(app.build_args().is_err());
+        app.fields[app.fcur + 1].value = "113.2".into();
+        assert!(app.build_args().unwrap().contains(&"TEST=vor@113.2".to_string()));
+        app.cycle(1);
+        assert!(!app.fields.iter().any(|f| f.id == "xng.mhz.0"));
     }
 }

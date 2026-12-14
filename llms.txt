@@ -12,10 +12,10 @@
 
 ## Signals and decoders
 
-- [xng mode catalog](https://install.airframes.sh/#signals) — The installer offers 33 of the 40 xng modes, depending on your radio. Configure the other seven directly in xng.
+- [xng mode catalog](https://install.airframes.sh/#signals) — The installer offers all 43 xng v0.42.0 modes across compatible radios. Enter a receiver frequency in MHz for Aero, DME, VOR and ILS, for example --modes 0=vor@113.2.
 - [Aircraft](https://install.airframes.sh/#aircraft) — ACARS, VDL Mode 2, HFDL, Mode S, ADS-B, UAT and ADS-L.
 - [ADS-B feeds](https://install.airframes.sh/#adsb) — ADS-B goes to Airplanes.Live and Plane Watch. Airframes does not ingest ADS-B.
-- [Satellites](https://install.airframes.sh/#satellites) — xng supports Inmarsat Aero on C-band and L-band, Inmarsat STD-C/EGC on L-band and Iridium on L-band. Configure Aero channels directly in xng. Native satellite clients include JAERO for Inmarsat Aero on a Linux desktop, iridium-sniffer for SDR or recorded IQ input and iridium-toolkit for frame parsing and ACARS reassembly. Launch them manually after installation. SatDump handles weather satellite imagery.
+- [Satellites](https://install.airframes.sh/#satellites) — xng supports Inmarsat Aero on C-band and L-band, Inmarsat STD-C/EGC on L-band and Iridium on L-band. Choose aero-cli for headless reception or SDRReceiver with JAERO on a desktop. Iridium clients include iridium-sniffer, gr-iridium and iridium-toolkit. All six tools build natively or in Docker. Automatic startup and Airframes forwarding are opt-in for aero-cli, iridium-sniffer and gr-iridium. SatDump handles weather satellite imagery.
 - [Ships](https://install.airframes.sh/#ships) — AIS, VDES, DSC and NAVTEX.
 - [Balloons](https://install.airframes.sh/#balloons) — Radiosonde telemetry with xng or radiosonde_auto_rx.
 - [Airband](https://install.airframes.sh/#airband) — Airband voice, DME, VOR and ILS.
@@ -23,7 +23,7 @@
 - [Rail](https://install.airframes.sh/#rail) — ATCS, ITC and end-of-train telemetry.
 - [Mesh](https://install.airframes.sh/#mesh) — Meshtastic, MeshCore and FANET.
 - [Devices](https://install.airframes.sh/#devices) — Bluetooth LE, Bluetooth 5 and Bluetooth Classic.
-- [Radio](https://install.airframes.sh/#radio) — APRS, POCSAG, FLEX, time signals and Cospas-Sarsat beacons.
+- [Radio](https://install.airframes.sh/#radio) — APRS, FT8, FT4, WSPR, POCSAG, FLEX, time signals and Cospas-Sarsat beacons.
 
 ## Primary references
 

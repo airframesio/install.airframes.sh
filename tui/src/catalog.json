@@ -1072,7 +1072,8 @@
   "id": "jaero",
   "name": "JAERO",
   "version": "1d4e515921244aec1d85a03f5f38b4e7818fdbe6",
-  "image": "",
+  "revision": "1d4e515921244aec1d85a03f5f38b4e7818fdbe6",
+  "image": "airframes-local/jaero:1d4e51592124",
   "description": "Inmarsat Aero ACARS decoder for the Linux desktop.",
   "notes": [
    "Run jaero from a graphical session and select your receiver audio input."
@@ -1091,17 +1092,56 @@
   "id": "iridium-sniffer",
   "name": "iridium-sniffer",
   "version": "404c8ce76cfb54aaa46bc098bbfe32a1849a199d",
-  "image": "",
+  "revision": "404c8ce76cfb54aaa46bc098bbfe32a1849a199d",
+  "image": "airframes-local/iridium-sniffer:404c8ce76cfb",
   "description": "Iridium L-band receiver and ACARS decoder for SDRs or IQ recordings.",
   "notes": [
    "Run iridium-sniffer --help for SDR and recording options."
   ],
   "needs_sdr": false,
-  "sdr_types": [],
+  "sdr_types": [
+   "rtlsdr"
+  ],
   "ports": [],
   "web_port": "",
-  "env": {},
-  "fields": [],
+  "env": {
+   "RUN": "manual",
+   "SDR": "",
+   "STATION": ""
+  },
+  "fields": [
+   {
+    "key": "RUN",
+    "kind": "select",
+    "required": false,
+    "default": "manual",
+    "options": [
+     "manual",
+     "local",
+     "feed"
+    ],
+    "label": "Startup",
+    "help": "Manual installs the tools. Local starts reception at boot. Feed also sends decoded ACARS to Airframes."
+   },
+   {
+    "key": "SDR",
+    "kind": "sdr",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "RTL-SDR for startup",
+    "help": "Leave blank to assign a free RTL-SDR when starting automatically."
+   },
+   {
+    "key": "STATION",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "Station ID for feeding",
+    "help": "Required for feed unless a station ID was provided."
+   }
+  ],
   "command": [],
   "tmpfs": [],
   "group": "Satellites"
@@ -1110,7 +1150,8 @@
   "id": "iridium-toolkit",
   "name": "iridium-toolkit",
   "version": "f32730ffb1efcf0f1a543602dafd38246d356016",
-  "image": "",
+  "revision": "f32730ffb1efcf0f1a543602dafd38246d356016",
+  "image": "airframes-local/iridium-toolkit:f32730ffb1ef",
   "description": "Iridium frame parser and ACARS reassembler for demodulated data.",
   "notes": [
    "Run iridium-parser --help and iridium-toolkit --help for reassembly options."
@@ -1124,5 +1165,197 @@
   "command": [],
   "tmpfs": [],
   "group": "Satellites"
+ },
+ {
+  "id": "aero-cli",
+  "name": "aero-cli",
+  "version": "ec3d4a3a38d40f7a7c75dbd49175095462e97a04",
+  "revision": "ec3d4a3a38d40f7a7c75dbd49175095462e97a04",
+  "image": "airframes-local/aero-cli:ec3d4a3a38d4",
+  "description": "Headless Inmarsat Aero L-band and C-band receiver and ACARS decoder.",
+  "notes": [
+   "Use aero-publish --help and aero-decode --help for manual reception."
+  ],
+  "needs_sdr": false,
+  "sdr_types": [
+   "rtlsdr"
+  ],
+  "ports": [],
+  "web_port": "",
+  "env": {
+   "RUN": "manual",
+   "SDR": "",
+   "STATION": "",
+   "BAND": "L",
+   "MHZ": "",
+   "RATE": "1200"
+  },
+  "fields": [
+   {
+    "key": "RUN",
+    "kind": "select",
+    "required": false,
+    "default": "manual",
+    "options": [
+     "manual",
+     "local",
+     "feed"
+    ],
+    "label": "Startup",
+    "help": "Manual installs the tools. Local starts reception at boot. Feed also sends decoded ACARS to Airframes."
+   },
+   {
+    "key": "SDR",
+    "kind": "sdr",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "RTL-SDR for startup",
+    "help": "Leave blank to assign a free RTL-SDR when starting automatically."
+   },
+   {
+    "key": "STATION",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "Station ID for feeding",
+    "help": "Required for feed unless a station ID was provided."
+   },
+   {
+    "key": "BAND",
+    "kind": "select",
+    "required": false,
+    "default": "L",
+    "options": [
+     "L",
+     "C"
+    ],
+    "label": "Inmarsat band",
+    "help": ""
+   },
+   {
+    "key": "MHZ",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "Receiver MHz",
+    "help": "For automatic startup. Use the downconverted frequency for C-band."
+   },
+   {
+    "key": "RATE",
+    "kind": "select",
+    "required": false,
+    "default": "1200",
+    "options": [
+     "600",
+     "1200",
+     "10500"
+    ],
+    "label": "Bit rate",
+    "help": ""
+   }
+  ],
+  "command": [],
+  "tmpfs": [],
+  "group": "Satellites"
+ },
+ {
+  "id": "sdrreceiver",
+  "name": "SDRReceiver",
+  "version": "9697d369ddaa5601435f5794e7ee67149d959729",
+  "revision": "9697d369ddaa5601435f5794e7ee67149d959729",
+  "image": "airframes-local/sdrreceiver:9697d369ddaa",
+  "description": "Multichannel RTL-SDR desktop receiver for JAERO.",
+  "notes": [
+   "Start sdrreceiver -s <file.ini> from a desktop. Sample configurations are in /opt/airframes/sdrreceiver/sample_ini."
+  ],
+  "needs_sdr": false,
+  "sdr_types": [],
+  "ports": [],
+  "web_port": "",
+  "env": {},
+  "fields": [],
+  "command": [],
+  "tmpfs": [],
+  "group": "Satellites"
+ },
+ {
+  "id": "gr-iridium",
+  "name": "gr-iridium",
+  "version": "a09b2546194a644bc756c6f25589ba8869c45433",
+  "revision": "a09b2546194a644bc756c6f25589ba8869c45433",
+  "image": "airframes-local/gr-iridium:a09b2546194a",
+  "description": "GNU Radio Iridium demodulator with an ACARS pipeline using iridium-toolkit.",
+  "notes": [
+   "Run iridium-extractor --help for receiver options. This build includes a private copy of iridium-toolkit."
+  ],
+  "needs_sdr": false,
+  "sdr_types": [
+   "rtlsdr"
+  ],
+  "ports": [],
+  "web_port": "",
+  "env": {
+   "RUN": "manual",
+   "SDR": "",
+   "STATION": ""
+  },
+  "fields": [
+   {
+    "key": "RUN",
+    "kind": "select",
+    "required": false,
+    "default": "manual",
+    "options": [
+     "manual",
+     "local",
+     "feed"
+    ],
+    "label": "Startup",
+    "help": "Manual installs the tools. Local starts reception at boot. Feed also sends decoded ACARS to Airframes."
+   },
+   {
+    "key": "SDR",
+    "kind": "sdr",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "RTL-SDR for startup",
+    "help": "Leave blank to assign a free RTL-SDR when starting automatically."
+   },
+   {
+    "key": "STATION",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "Station ID for feeding",
+    "help": "Required for feed unless a station ID was provided."
+   }
+  ],
+  "command": [],
+  "tmpfs": [],
+  "group": "Satellites"
+ },
+ {
+  "id": "hfdl-autopilot",
+  "name": "hfdl-autopilot",
+  "version": "0.2.0",
+  "image": "",
+  "description": "Archived ARM-only frequency scheduler for dumphfdl. Requires a separate dumphfdl installation.",
+  "notes": [
+   "Run hfdl-autopilot --help. The bundled station table is /opt/airframes/hfdl-autopilot/systable.json."
+  ],
+  "needs_sdr": false,
+  "sdr_types": [],
+  "ports": [],
+  "web_port": "",
+  "env": {},
+  "fields": [],
+  "command": [],
+  "tmpfs": [],
+  "group": "Optional tools"
  }
 ]

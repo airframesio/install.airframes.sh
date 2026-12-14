@@ -2,10 +2,10 @@ name: Installer check
 
 on:
   pull_request:
-    paths: ['installer', 'tests/**', 'tui/**', 'tools/**', '.github/workflows/installer-check.yml']
+    paths: ['installer', 'index.html', 'llms.txt', 'tests/**', 'tui/**', 'tools/**', '.github/workflows/installer-check.yml']
   push:
     branches: [main]
-    paths: ['installer', 'tests/**', 'tui/**', 'tools/**', '.github/workflows/installer-check.yml']
+    paths: ['installer', 'index.html', 'llms.txt', 'tests/**', 'tui/**', 'tools/**', '.github/workflows/installer-check.yml']
 
 permissions:
   contents: read
@@ -21,6 +21,12 @@ jobs:
 
       - name: ShellCheck (errors)
         run: shellcheck -S error installer
+
+      - name: Satellite and frequency planning (offline)
+        run: bash tests/satellite.sh
+
+      - name: Site metadata and xng mode catalog
+        run: python3 tests/site_metadata_test.py
 
       - name: Smoke test
         shell: bash

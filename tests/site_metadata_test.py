@@ -63,6 +63,17 @@ class DiscoveryTest(unittest.TestCase):
         self.assertEqual(struct.unpack(">II", image[16:24]), (1200, 630))
         self.assertEqual((meta("og:image:width"), meta("og:image:height")), ("1200", "630"))
 
+    def test_mode_catalog_matches_installer(self):
+        installer = (ROOT / "installer").read_text()
+        modes = re.search(r'^XNG_MODES_ALL="([^"]+)"', installer, re.M)[1].split()
+        html = (ROOT / "index.html").read_text()
+        sections = re.findall(r"<dt>In the installer</dt><dd>(.*?)</dd>", html, re.S)
+        listed = re.findall(r"<code>(.*?)</code>", "".join(sections))
+        self.assertCountEqual(listed, modes)
+        self.assertEqual(len(set(modes)), len(modes))
+        self.assertIn(f"{len(modes)} xng modes", self.page.meta("og:description"))
+        self.assertIn(f"all {len(modes)} xng", (ROOT / "llms.txt").read_text())
+
     def test_answers_and_links(self):
         graph = {node["@type"]: node for node in self.page.graph}
         self.assertEqual(graph["SoftwareApplication"]["downloadUrl"], URL + "installer")
