@@ -1,6 +1,6 @@
 [package]
 name = "airframes-installer-tui"
-version = "4.1.1"
+version = "4.2.0"
 edition = "2021"
 description = "Full-screen terminal interface for the Airframes Installer"
 publish = false

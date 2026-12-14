@@ -7,7 +7,7 @@ curl -sSL https://install.airframes.sh/installer | bash
 ```
 
 It sets up an Airframes station (xng), the classic decoders, ADS-B feeding for
-Airframes' partners, and the community apps Airwaves OS offers.
+Airframes' partners, satellite clients and community apps.
 
 ## Three ways to run it
 
@@ -34,13 +34,41 @@ The installer asks how the apps should run and never brings Docker in on its own
 | AIS-Catcher | its own installer, from the package | yes |
 | rtl_airband | built from source, starter config | yes |
 | rtl_433 | the system package | yes |
+| JAERO (`jaero`) | Inmarsat Aero desktop decoder, built from source | no |
+| `iridium-sniffer` | Iridium L-band SDR and IQ decoder, built from source | no |
+| `iridium-toolkit` | Python frame parser and ACARS reassembler | no |
 | SatDump | built from its release source (command-line program, no service) | yes |
 | radiosonde_auto_rx | built from source into `/opt/radiosonde_auto_rx`, own Python environment | yes (its own image) |
 | ACARS Hub, ACARS Router, Ship Feeder | no (published as containers only) | yes |
 
-Native installs run as systemd services and need Debian, Ubuntu or Raspberry Pi OS.
+Native installs need Debian, Ubuntu or Raspberry Pi OS with systemd. Launch the satellite clients manually. Other native apps run as services.
 Unattended: `--app-method native` (the default with `-y`), `docker`, or `auto`
 (native where there is one, Docker for the container-only apps).
+
+### Satellite clients
+
+Choose **Community apps → Satellites** or name the clients on the command line.
+
+```bash
+installer -y jaero
+installer -y iridium-sniffer iridium-toolkit
+installer apps
+```
+
+- For Inmarsat Aero, start `jaero` from a Linux desktop and select the receiver audio input.
+- For Iridium L-band, `iridium-sniffer --help` lists receiver and IQ file options.
+  The CPU build includes HackRF, bladeRF and SoapySDR support. Install the appropriate
+  SoapySDR driver for your hardware if needed. The built-in ACARS decoder works on its own.
+- To process demodulated frames, `iridium-parser` runs the toolkit parser and
+  `iridium-toolkit` runs its reassembler. For example, use
+  `iridium-parser capture.bits | iridium-toolkit -m acars` for a local recording.
+  The optional forwarder is available as `iridium-acars-to-airframes`.
+
+These three clients use pinned upstream commits under `/opt/airframes/<app>`.
+Setup leaves your radios and feeds alone. Use `installer uninstall <app>` to
+remove a client and its launchers. The installer leaves system packages in place.
+
+### Weather balloons
 
 radiosonde_auto_rx is set up from `/etc/radiosonde_auto_rx/station.cfg`, which the installer
 writes. Unless told otherwise it feeds Airframes: over MQTT (`mqtt.airframes.io:8883`, TLS,

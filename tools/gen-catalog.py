@@ -31,7 +31,8 @@ GROUPS = [
     ("ADS-B", ["ultrafeeder", "readsb", "dump978", "tar1090", "plane-watch", "airplanes-live"]),
     ("Datalink", ["acarshub", "acars-router"]),
     ("Maritime", ["ais-catcher", "shipfeeder"]),
-    ("Voice, sensors and satellites", ["rtl-airband", "rtl-433", "satdump", "radiosonde-auto-rx"]),
+    ("Voice and sensors", ["rtl-airband", "rtl-433", "radiosonde-auto-rx"]),
+    ("Satellites", ["satdump", "jaero", "iridium-sniffer", "iridium-toolkit"]),
 ]
 
 
@@ -40,9 +41,29 @@ def field(key, kind, label, default="", required=False, options=(), help=""):
             "options": list(options), "label": label, "help": help}
 
 
+def satellite(app_id, name, revision, description, launch):
+    # An empty image means native only. These clients are launched manually
+    # and never reserve an SDR during station setup.
+    return {
+        "id": app_id, "name": name, "version": revision, "image": "",
+        "description": description, "notes": [launch],
+        "needs_sdr": False, "sdr_types": [], "ports": [], "web_port": "",
+        "env": {}, "fields": [], "command": [], "tmpfs": [],
+    }
+
+
 # Apps the installer offers that the Airwaves OS catalog doesn't have. Their
 # settings go into a config file the installer writes, not the environment.
 EXTRA = {
+    "jaero": satellite("jaero", "JAERO", "1d4e515921244aec1d85a03f5f38b4e7818fdbe6",
+                       "Inmarsat Aero ACARS decoder for the Linux desktop.",
+                       "Run jaero from a graphical session and select your receiver audio input."),
+    "iridium-sniffer": satellite("iridium-sniffer", "iridium-sniffer", "404c8ce76cfb54aaa46bc098bbfe32a1849a199d",
+                                  "Iridium L-band receiver and ACARS decoder for SDRs or IQ recordings.",
+                                  "Run iridium-sniffer --help for SDR and recording options."),
+    "iridium-toolkit": satellite("iridium-toolkit", "iridium-toolkit", "f32730ffb1efcf0f1a543602dafd38246d356016",
+                                  "Iridium frame parser and ACARS reassembler for demodulated data.",
+                                  "Run iridium-parser --help and iridium-toolkit --help for reassembly options."),
     "airplanes-live": {
         "id": "airplanes-live", "name": "Airplanes.Live Feeder", "version": "latest",
         "description": "Feeds ADS-B aircraft data to Airplanes.Live, an Airframes partner, from an ADS-B source "
@@ -192,7 +213,7 @@ def main():
              "CATALOG_APPS=(" + " ".join(a["id"] for a in out_apps) + ")",
              "declare -A APP_NAME=() APP_GROUP=() APP_DESC=() APP_IMAGE=() APP_NEEDS_SDR=() APP_SDR_TYPES=()",
              "declare -A APP_PORTS=() APP_WEB_PORT=() APP_ENV=() APP_FIELDS=() APP_CMD=() APP_TMPFS=() APP_NOTES=()",
-             "declare -A APP_VOLUMES=() APP_NETWORK=()"]
+             "declare -A APP_VOLUMES=() APP_NETWORK=() APP_REVISION=()"]
     for a in out_apps:
         i = a["id"]
         def put(var, val):
@@ -201,6 +222,8 @@ def main():
         put("APP_GROUP", a["group"])
         put("APP_DESC", a["description"])
         put("APP_IMAGE", a["image"])
+        if not a["image"]:
+            put("APP_REVISION", a["version"])
         put("APP_NEEDS_SDR", "true" if a["needs_sdr"] else "false")
         put("APP_SDR_TYPES", " ".join(a["sdr_types"]))
         put("APP_PORTS", " ".join(a["ports"]))

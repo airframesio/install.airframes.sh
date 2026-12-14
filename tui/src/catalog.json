@@ -745,7 +745,7 @@
  },
  {
   "id": "rtl-airband",
-  "group": "Voice, sensors and satellites",
+  "group": "Voice and sensors",
   "name": "rtl_airband",
   "version": "latest-build-772",
   "description": "Multi-channel AM/FM demodulator for airband frequencies. Streams live audio from aviation voice channels (Tower, Ground, Approach) via Icecast.",
@@ -792,7 +792,7 @@
  },
  {
   "id": "rtl-433",
-  "group": "Voice, sensors and satellites",
+  "group": "Voice and sensors",
   "name": "rtl_433",
   "version": "25.12",
   "description": "Generic data receiver for ISM band devices. Decodes weather stations, tire pressure sensors, doorbells, and hundreds of other 433/868/915 MHz devices.",
@@ -827,45 +827,6 @@
   "notes": [
    "Choose the SDR assigned to ISM-band monitoring.",
    "The default command emits JSON logs; use container logs or a downstream collector to consume events."
-  ]
- },
- {
-  "id": "satdump",
-  "group": "Voice, sensors and satellites",
-  "name": "SatDump",
-  "version": "24-108fe5cf0feb3e792fc5c3e951144a422851265a",
-  "description": "Satellite data processing suite. Decodes weather satellite imagery and data from NOAA, Meteor-M, GOES, Himawari, and other satellites.",
-  "image": "ghcr.io/rpatel3001/docker-satdump:24-108fe5cf0feb3e792fc5c3e951144a422851265a",
-  "needs_sdr": true,
-  "sdr_types": [
-   "rtlsdr",
-   "airspy",
-   "hackrf"
-  ],
-  "ports": [
-   "8081:8081/tcp"
-  ],
-  "web_port": "8081",
-  "env": {
-   "TZ": "UTC",
-   "SOAPYSDRDRIVER": "driver=rtlsdr"
-  },
-  "fields": [
-   {
-    "key": "SOAPYSDRDRIVER",
-    "kind": "sdr",
-    "required": true,
-    "default": "driver=rtlsdr",
-    "options": [],
-    "label": "SDR device",
-    "help": "Select which connected SDR this app should use."
-   }
-  ],
-  "command": [],
-  "tmpfs": [],
-  "notes": [
-   "Use the right SDR and antenna for the satellite family you want to receive.",
-   "The web interface is exposed on port 8081 when the image provides it."
   ]
  },
  {
@@ -1066,6 +1027,102 @@
    "Its settings are in /etc/radiosonde_auto_rx/station.cfg.",
    "Use a 400 MHz antenna with a clear view of the sky."
   ],
-  "group": "Voice, sensors and satellites"
+  "group": "Voice and sensors"
+ },
+ {
+  "id": "satdump",
+  "group": "Satellites",
+  "name": "SatDump",
+  "version": "24-108fe5cf0feb3e792fc5c3e951144a422851265a",
+  "description": "Satellite data processing suite. Decodes weather satellite imagery and data from NOAA, Meteor-M, GOES, Himawari, and other satellites.",
+  "image": "ghcr.io/rpatel3001/docker-satdump:24-108fe5cf0feb3e792fc5c3e951144a422851265a",
+  "needs_sdr": true,
+  "sdr_types": [
+   "rtlsdr",
+   "airspy",
+   "hackrf"
+  ],
+  "ports": [
+   "8081:8081/tcp"
+  ],
+  "web_port": "8081",
+  "env": {
+   "TZ": "UTC",
+   "SOAPYSDRDRIVER": "driver=rtlsdr"
+  },
+  "fields": [
+   {
+    "key": "SOAPYSDRDRIVER",
+    "kind": "sdr",
+    "required": true,
+    "default": "driver=rtlsdr",
+    "options": [],
+    "label": "SDR device",
+    "help": "Select which connected SDR this app should use."
+   }
+  ],
+  "command": [],
+  "tmpfs": [],
+  "notes": [
+   "Use the right SDR and antenna for the satellite family you want to receive.",
+   "The web interface is exposed on port 8081 when the image provides it."
+  ]
+ },
+ {
+  "id": "jaero",
+  "name": "JAERO",
+  "version": "1d4e515921244aec1d85a03f5f38b4e7818fdbe6",
+  "image": "",
+  "description": "Inmarsat Aero ACARS decoder for the Linux desktop.",
+  "notes": [
+   "Run jaero from a graphical session and select your receiver audio input."
+  ],
+  "needs_sdr": false,
+  "sdr_types": [],
+  "ports": [],
+  "web_port": "",
+  "env": {},
+  "fields": [],
+  "command": [],
+  "tmpfs": [],
+  "group": "Satellites"
+ },
+ {
+  "id": "iridium-sniffer",
+  "name": "iridium-sniffer",
+  "version": "404c8ce76cfb54aaa46bc098bbfe32a1849a199d",
+  "image": "",
+  "description": "Iridium L-band receiver and ACARS decoder for SDRs or IQ recordings.",
+  "notes": [
+   "Run iridium-sniffer --help for SDR and recording options."
+  ],
+  "needs_sdr": false,
+  "sdr_types": [],
+  "ports": [],
+  "web_port": "",
+  "env": {},
+  "fields": [],
+  "command": [],
+  "tmpfs": [],
+  "group": "Satellites"
+ },
+ {
+  "id": "iridium-toolkit",
+  "name": "iridium-toolkit",
+  "version": "f32730ffb1efcf0f1a543602dafd38246d356016",
+  "image": "",
+  "description": "Iridium frame parser and ACARS reassembler for demodulated data.",
+  "notes": [
+   "Run iridium-parser --help and iridium-toolkit --help for reassembly options."
+  ],
+  "needs_sdr": false,
+  "sdr_types": [],
+  "ports": [],
+  "web_port": "",
+  "env": {},
+  "fields": [],
+  "command": [],
+  "tmpfs": [],
+  "group": "Satellites"
  }
 ]

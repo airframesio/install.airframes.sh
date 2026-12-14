@@ -204,7 +204,8 @@
             <div id="satellites">
               <h3><svg aria-hidden="true"><use href="images/signals.svg#satellites"/></svg>Satellites</h3>
               <p><strong>Inmarsat Aero (C-band and L-band)</strong> carries aircraft communications. <strong>Iridium (L-band)</strong> carries short data messages, including ACARS. Inmarsat STD-C (L-band) broadcasts maritime safety information via EGC.</p>
-              <p>Use xng for all four modes. Choose Iridium or STD-C in the installer, or set the Aero channels directly in xng. For weather satellite imagery, choose SatDump in the community apps.</p>
+              <p>Use xng for all four modes. Choose Iridium or STD-C in the installer, or set the Aero channels directly in xng.</p>
+              <p>For a desktop Aero decoder, choose JAERO. For Iridium, use iridium-sniffer with your SDR or an IQ recording, and iridium-toolkit to process demodulated frames. SatDump handles weather satellite imagery.</p>
               <dl>
                 <dt>In the installer</dt><dd><code>iridium</code> <code>std-c</code></dd>
                 <dt>Directly in xng</dt><dd><code>aero-c</code> <code>aero-l</code></dd>
@@ -301,7 +302,7 @@
               <summary itemprop="name">Do I need Docker for community apps?</summary>
               <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
                 <div itemprop="text">
-                  <p>Most apps, including readsb, tar1090, dump978 and rtl_433, can run natively on Debian, Ubuntu or Raspberry Pi OS with systemd. The installer also offers Docker. ACARS Hub, ACARS Router and Ship Feeder require Docker.</p>
+                  <p>Most apps, including readsb, tar1090, dump978 and rtl_433, can run natively on Debian, Ubuntu or Raspberry Pi OS with systemd. JAERO, iridium-sniffer and iridium-toolkit are native only. ACARS Hub, ACARS Router and Ship Feeder require Docker.</p>
                 </div>
               </div>
             </details>

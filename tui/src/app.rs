@@ -329,6 +329,9 @@ impl App {
         }
         let mut group = String::new();
         for a in &self.catalog {
+            if a.image.is_empty() && !d.app_native.contains(&a.id) {
+                continue;
+            }
             if a.group != group {
                 group = a.group.clone();
                 items.push(Item { kind: Kind::Header, title: format!("APPS · {}", group.to_uppercase()), tag: String::new() });
@@ -339,6 +342,8 @@ impl App {
                     Some(how) => format!("{state} · {how}"),
                     None => state.to_string(),
                 }
+            } else if a.image.is_empty() {
+                "native only".to_string()
             } else if d.native && !d.app_native.contains(&a.id) {
                 "Docker only".to_string()
             } else {
@@ -438,13 +443,16 @@ impl App {
             // Native or Docker is the user's call, so it is the first thing asked
             f.push(Field::header("How the apps run"));
             if d.native {
-                f.push(Field::choice(
-                    "apps.method",
-                    "Run the apps",
-                    "native",
-                    vec![opt("native", "Natively, no Docker"), opt("docker", "In Docker containers")],
-                    "Natively, each app is installed straight onto this machine and runs as a system service: nothing to do with Docker. In Docker, each app runs in its own container, kept apart from the rest of the system; the installer sets Docker up if it isn't here.",
-                ));
+                let native_only = self.sel_apps.iter().filter_map(|id| self.app(id))
+                    .any(|a| a.image.is_empty());
+                let mut methods = vec![opt("native", "Natively, no Docker")];
+                let help = if native_only {
+                    "The selected satellite clients require a native install. Launch them manually after setup."
+                } else {
+                    methods.push(opt("docker", "In Docker containers"));
+                    "Install directly on this machine or run each app in a separate container. The installer can set up Docker for you."
+                };
+                f.push(Field::choice("apps.method", "Run the apps", "native", methods, help));
                 let only = self.docker_only_selected();
                 if !only.is_empty() {
                     f.push(Field::choice(
@@ -993,7 +1001,7 @@ impl App {
             KeyCode::Char(' ') | KeyCode::Char('x') => self.toggle(),
             KeyCode::Char('d') | KeyCode::Delete | KeyCode::Backspace => {
                 if let Kind::App(id) = self.items[self.cursor].kind.clone() {
-                    if !self.items[self.cursor].tag.is_empty() {
+                    if self.det.app_how.contains_key(&id) {
                         let name = self.app(&id).map(|a| a.name.clone()).unwrap_or_default();
                         self.confirm = Some(Confirm {
                             text: format!("Remove {name} and its settings?"),
@@ -1201,7 +1209,7 @@ impl App {
                 spans.extend(key("space", "tick"));
                 let n = self.selected_count();
                 spans.extend(key("enter", &if n > 0 { format!("continue with {n}") } else { "choose".to_string() }));
-                if matches!(self.items[self.cursor].kind, Kind::App(_)) && !self.items[self.cursor].tag.is_empty() {
+                if matches!(&self.items[self.cursor].kind, Kind::App(id) if self.det.app_how.contains_key(id)) {
                     spans.extend(key("d", "remove"));
                 }
                 spans.extend(key("q", "quit"));
@@ -1392,17 +1400,23 @@ impl App {
                 if !a.ports.is_empty() {
                     out.push(fact("Ports", a.ports.iter().map(|p| p.split(':').next().unwrap_or("").to_string()).collect::<Vec<_>>().join(", ")));
                 }
-                out.push(fact("Image", a.image.rsplit('/').next().unwrap_or(&a.image).to_string()));
-                out.push(fact("Version", a.version.chars().take(28).collect()));
+                if a.image.is_empty() {
+                    out.push(fact("Source commit", a.version.chars().take(12).collect()));
+                } else {
+                    out.push(fact("Image", a.image.rsplit('/').next().unwrap_or(&a.image).to_string()));
+                    out.push(fact("Version", a.version.chars().take(28).collect()));
+                }
                 for n in &a.notes {
                     out.push(Line::default());
                     out.push(dim(n.clone()));
                 }
                 out.push(Line::default());
-                out.push(dim(if !self.det.native {
+                out.push(dim(if a.image.is_empty() {
+                    "Native only. Launch manually after setup. No radio is reserved and no feed starts automatically.".to_string()
+                } else if !self.det.native {
                     "Runs in a Docker container on this system. The same app Airwaves OS offers.".to_string()
                 } else if self.det.app_native.contains(&a.id) {
-                    "Runs natively as a service on this machine, or in a Docker container: you choose on the next screen. The same app Airwaves OS offers.".to_string()
+                    "Choose native installation or a Docker container on the next screen.".to_string()
                 } else {
                     "Only published as a Docker container; there is no native install. The same app Airwaves OS offers.".to_string()
                 }));
@@ -1593,5 +1607,41 @@ impl App {
             let r = Rect { x: right.x + right.width.saturating_sub(note.len() as u16 + 2), y: right.y + right.height - 1, width: note.len() as u16, height: 1 };
             f.render_widget(Paragraph::new(Span::styled(note, Style::default().fg(theme::navy()).bg(theme::amber()))), r);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn satellite_clients_require_native_support_and_mix_with_docker_only_apps() {
+        let mut app = App::new(Engine::new(Some("../installer".into())).unwrap(), "test");
+        let clients = ["jaero", "iridium-sniffer", "iridium-toolkit"];
+        for id in clients {
+            assert!(!app.items.iter().any(|i| i.kind == Kind::App(id.into())));
+        }
+        let mut det = Detect { native: true, ..Default::default() };
+        det.app_native = clients.iter().map(|s| s.to_string()).collect();
+        app.set_detect(det);
+        app.sel_xng = false;
+        for id in clients {
+            app.cursor = app.items.iter().position(|i| i.kind == Kind::App(id.into())).unwrap();
+            app.toggle();
+        }
+        app.build_fields();
+        app.cycle(1);
+        assert_eq!(app.value("apps.method"), "native");
+        let args = app.build_args().unwrap();
+        for id in clients {
+            assert!(args.iter().any(|a| a == id));
+        }
+        app.sel_apps.insert("acarshub".into());
+        app.build_fields();
+        app.fields.iter_mut().find(|f| f.id == "apps.dockeronly").unwrap().value = "docker".into();
+        let args = app.build_args().unwrap();
+        assert!(args.windows(2).any(|pair| pair == ["--app-method", "auto"]));
+        assert!(args.iter().any(|a| a == "acarshub"));
+        assert_eq!(app.app_runs("jaero"), Some("native"));
     }
 }

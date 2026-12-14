@@ -15,7 +15,7 @@
 - [xng mode catalog](https://install.airframes.sh/#signals) — The installer offers 33 of the 40 xng modes, depending on your radio. Configure the other seven directly in xng.
 - [Aircraft](https://install.airframes.sh/#aircraft) — ACARS, VDL Mode 2, HFDL, Mode S, ADS-B, UAT and ADS-L.
 - [ADS-B feeds](https://install.airframes.sh/#adsb) — ADS-B goes to Airplanes.Live and Plane Watch. Airframes does not ingest ADS-B.
-- [Satellites](https://install.airframes.sh/#satellites) — xng supports Inmarsat Aero on C-band and L-band, Inmarsat STD-C/EGC on L-band and Iridium on L-band. Configure Aero channels directly in xng. SatDump is a separate community app for weather satellite imagery.
+- [Satellites](https://install.airframes.sh/#satellites) — xng supports Inmarsat Aero on C-band and L-band, Inmarsat STD-C/EGC on L-band and Iridium on L-band. Configure Aero channels directly in xng. Native satellite clients include JAERO for Inmarsat Aero on a Linux desktop, iridium-sniffer for SDR or recorded IQ input and iridium-toolkit for frame parsing and ACARS reassembly. Launch them manually after installation. SatDump handles weather satellite imagery.
 - [Ships](https://install.airframes.sh/#ships) — AIS, VDES, DSC and NAVTEX.
 - [Balloons](https://install.airframes.sh/#balloons) — Radiosonde telemetry with xng or radiosonde_auto_rx.
 - [Airband](https://install.airframes.sh/#airband) — Airband voice, DME, VOR and ILS.

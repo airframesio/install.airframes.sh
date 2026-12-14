@@ -445,8 +445,10 @@ Y
     check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
     check "report sent" '[ "$(wc -l < $R)" = 1 ]'
     check "success" 'grep -q "\"outcome\":\"success\"" $R && grep -q "\"failed_step\":\"\"" $R'
-    check "versions" 'grep -q "\"installer_version\":\"4.1.1\"" $R && grep -q "\"xng_version\":\"0.23.1\"" $R'
-    check "system" 'grep -q "\"os\":\"linux\",\"distro\":\"debian\",\"arch\":\"amd64\"" $R'
+    check "versions" 'grep -q "\"installer_version\":\"4.2.0\"" $R && grep -q "\"xng_version\":\"0.23.1\"" $R'
+    expected_arch=$(dpkg --print-architecture)
+    case "$expected_arch" in armhf|armel) expected_arch=armv7 ;; i386) expected_arch=386 ;; esac
+    check "system" 'grep -q "\"os\":\"linux\",\"distro\":\"debian\",\"arch\":\"$expected_arch\"" $R'
     check "sdrs and modes" 'grep -q "\"sdrs\":\[\"rtlsdr\",\"rtlsdr\"\],\"modes\":\[\"acars\",\"vdl2\"\]" $R'
     id=$(sed -n 's/^station-id *= *"\(.*\)"/\1/p' $TOML)
     check "no station id, serial or host" '! grep -q -e "$id" -e 00000001 -e "$(hostname)" $R'
@@ -640,6 +642,70 @@ Y
     check "native app removed" 'echo "$out" | grep -q "AIS-Catcher removed" && [ ! -e $E/ais-catcher ] && grep -q "disable --now ais-catcher" /tmp/fake/systemctl.log'
     out=$(UPSTREAM_FAILS=1 run -y tar1090); echo "$out"
     check "a failed upstream script is reported" 'echo "$out" | grep -q "^EXIT=1" && echo "$out" | grep -q "upstream script broke" && echo "$out" | grep -q "tar1090: not installed"'
+    ;;
+  apps-satellite)
+    apps=(jaero iridium-sniffer iridium-toolkit)
+    out=$(run apps); echo "$out"
+    for a in "${apps[@]}"; do
+      check "$a is native only" 'echo "$out" | grep -q " $a .*native only"'
+    done
+    out=$(run -y --app-method docker acarshub jaero); echo "$out"
+    check "reject Docker before any pulls" 'echo "$out" | grep -q "^EXIT=1" && echo "$out" | grep -q "JAERO is native only" && ! grep -q "^pull " /tmp/fake/docker.log'
+    # Fake just the source checkout and build tools. Exercise real staging,
+    # command links, permissions, method selection and removal.
+    cat >/usr/local/bin/git <<'G'
+#!/bin/bash
+case "$1" in
+  init) mkdir -p "$3" ;;
+  -C)
+    case "$3" in
+      fetch) [[ "${!#}" =~ ^[0-9a-f]{40}$ ]] && [ -z "${FAIL_SOURCE:-}" ] ;;
+      checkout)
+        mkdir -p "$2/iridiumtk" "$2/JAERO"
+        touch "$2/JAERO/JAERO.pro"
+        for f in iridium-parser reassembler iridium-acars-to-airframes; do
+          printf '#!/usr/bin/python3\nprint("toolkit")\n' > "$2/$f.py"
+          chmod +x "$2/$f.py"
+        done ;;
+    esac ;;
+esac
+G
+    cat >/usr/local/bin/cmake <<'C'
+#!/bin/bash
+mkdir -p build deps/lib
+touch deps/lib/fake.so
+printf '#!/bin/sh\necho sniffer\n' >build/iridium-sniffer
+C
+    cat >/usr/local/bin/make <<'M'
+#!/bin/bash
+printf '#!/bin/sh\necho jaero\n' >JAERO
+M
+    chmod +x /usr/local/bin/{git,cmake,make}
+    ln -s /bin/true /usr/local/bin/qmake
+    ln -s /bin/true /usr/local/bin/g++
+    [ -x /usr/bin/python3 ] || ln -s "$(command -v python3)" /usr/bin/python3
+    out=$(AIRFRAMES_NO_TTY= TERM=xterm python3 -I $T/answer.py 'Select \[1-4=4' 'Select: =15' 'Proceed with installation=y' 'Send it=n' -- bash $INSTALLER --plain; echo "EXIT=$?"); echo "$out"
+    check "plain menu installs JAERO without offering Docker" 'echo "$out" | grep -q "^EXIT=0" && [ "$(jaero)" = jaero ] && ! echo "$out" | grep -q "How should the apps run"'
+    out=$(run -y --app-method auto "${apps[@]}" acarshub); echo "$out"
+    check "native clients plus Docker viewer" 'echo "$out" | grep -q "^EXIT=0" && grep -q "^run .*airframes-acarshub " /tmp/fake/docker.log'
+    out=$(run detect); echo "$out"
+    for a in "${apps[@]}"; do
+      check "$a installed without a service" 'echo "$out" | grep -qx "app=$a|installed|native|yes" && [ -x "/usr/local/bin/$a" ]'
+    done
+    check "toolkit launchers" '[ "$(iridium-parser)" = toolkit ] && [ "$(iridium-acars-to-airframes)" = toolkit ]'
+    out=$(FAIL_SOURCE=1 run -y iridium-sniffer); echo "$out"
+    check "source failure preserves working client" 'echo "$out" | grep -q "^EXIT=1" && [ "$(iridium-sniffer)" = sniffer ]'
+    ln -sfn /bin/true /usr/local/bin/iridium-parser
+    out=$(run -y uninstall "${apps[@]}"); echo "$out"
+    check "only owned files removed" '[ "$(readlink /usr/local/bin/iridium-parser)" = /bin/true ] && [ ! -L /usr/local/bin/iridium-acars-to-airframes ]'
+    for a in "${apps[@]}"; do
+      check "$a removed" '[ ! -L "/usr/local/bin/$a" ] && [ ! -e "/opt/airframes/$a" ] && [ ! -e "/opt/airframes/config/apps/$a" ]'
+    done
+    out=$(run -y iridium-toolkit); echo "$out"
+    check "existing launcher protected" 'echo "$out" | grep -q "^EXIT=1" && [ "$(readlink /usr/local/bin/iridium-parser)" = /bin/true ]'
+    rmdir /run/systemd/system
+    out=$(run -y --app-method auto iridium-toolkit); echo "$out"
+    check "auto never invents a Docker image" 'echo "$out" | grep -q "^EXIT=1" && echo "$out" | grep -q "needs Debian"'
     ;;
   apps-ask)
     # On a terminal the question is asked: native, and the container-only app left out
