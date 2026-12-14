@@ -522,6 +522,16 @@ Y
     check "xng uses neither" '[ -e $TOML ] && ! grep -q "^\[\[session\]\]" $TOML'
     check "plan says who has them" 'echo "$out" | grep -q "RTL-SDR 00000002: used by AIS-Catcher"'
     ;;
+  apps-clash)
+    # Two apps can't be given the same SDR, and a named SDR isn't handed out twice
+    out=$(run -y --app-method docker ais-catcher rtl-433 --set ais-catcher.AIS_SERIAL=00000001 --set rtl-433.RTL_433_SERIAL=00000001); echo "$out"
+    check "same SDR for two apps refused" 'echo "$out" | grep -q "^EXIT=1" && echo "$out" | grep -q "were both given the SDR 00000001" && ! grep -q "^run " /tmp/fake/docker.log 2>/dev/null'
+    out=$(run -y --app-method docker ais-catcher rtl-433 --set rtl-433.RTL_433_SERIAL=00000002); echo "$out"
+    check "the named SDR is kept for its app" 'echo "$out" | grep -q "^EXIT=0" && grep "name airframes-ais-catcher" /tmp/fake/docker.log | grep -q -- "-d 00000001 -N 8100$" && grep "name airframes-rtl-433" /tmp/fake/docker.log | grep -q -- "-d :00000002 -F json$"'
+    # xng's dashboard steps aside for an app that needs 8080
+    out=$(run -y --app-method docker xng --no-sign-in ultrafeeder --lat 38.68 --lon -120.99); echo "$out"
+    check "xng leaves 8080 to Ultrafeeder" 'echo "$out" | grep -q "^EXIT=0" && grep -q "8081" $TOML && grep -q "^run -d --name airframes-ultrafeeder .*-p 8080:80/tcp" /tmp/fake/docker.log'
+    ;;
   apps-xng)
     # One SDR for the app, the other stays with xng
     out=$(run -y --app-method docker xng --no-sign-in dump978); echo "$out"

@@ -3099,11 +3099,11 @@ setup_xng_station() {
     sudo docker stop xng-station >/dev/null 2>&1 || true
   fi
   # PiAware's SkyAware and others use 8080; take the next free port
-  if ! XNG_HTTP_PORT=$(free_port 8080); then
+  if ! XNG_HTTP_PORT=$(xng_free_port 8080); then
     XNG_HTTP_PORT=8080
     warn "Ports 8080-8089 are all taken; xng decodes anyway, but its dashboard won't start"
   fi
-  if ! XNG_METRICS_PORT=$(free_port 9090); then
+  if ! XNG_METRICS_PORT=$(xng_free_port 9090); then
     XNG_METRICS_PORT=9090
     warn "Ports 9090-9099 are all taken; xng's metrics won't start"
   fi
@@ -3309,6 +3309,30 @@ free_port() {
   local p="$1" n
   for n in 0 1 2 3 4 5 6 7 8 9; do
     if ! port_in_use "$((p + n))"; then echo "$((p + n))"; return 0; fi
+  done
+  return 1
+}
+
+# A host port an app picked in this run is about to take
+app_port_planned() {
+  local a p
+  for a in "${SELECTED_APPS[@]}"; do
+    if [ "${APP_HOW[$a]:-}" = native ]; then
+      for p in ${APP_NATIVE_PORTS[$a]:-}; do [ "$p" = "$1" ] && return 0; done
+    else
+      for p in ${APP_PORTS[$a]:-}; do [ "${p%%:*}" = "$1" ] && return 0; done
+    fi
+  done
+  return 1
+}
+
+# free_port, leaving alone what the apps in this run need
+xng_free_port() {
+  local p
+  for p in $(seq "$1" "$(($1 + 9))"); do
+    app_port_planned "$p" && continue
+    port_in_use "$p" && continue
+    echo "$p"; return 0
   done
   return 1
 }
@@ -4637,6 +4661,21 @@ plan_apps() {
   [ ${#SELECTED_APPS[@]} -gt 0 ] || return 0
   detect_xng_sdrs
   local line kind required default options label v idx
+  # SDRs named with --set are spoken for before any is handed out automatically
+  for a in "${SELECTED_APPS[@]}"; do
+    while IFS='|' read -r key kind required default options label; do
+      [ "$kind" = "sdr" ] || continue
+      v="${APP_SET[$a.$key]:-}"
+      [ -n "$v" ] || continue
+      idx=$(app_find_sdr "$v")
+      [ -n "$idx" ] || continue
+      if [ -n "${APP_SDR_TAKEN[$idx]:-}" ] && [ "${APP_SDR_TAKEN[$idx]}" != "$a" ]; then
+        err "${APP_NAME[$a]} and ${APP_NAME[${APP_SDR_TAKEN[$idx]}]} were both given the SDR ${v}. Each needs one of its own."
+        exit 1
+      fi
+      APP_SDR_TAKEN[$idx]="$a"
+    done <<< "${APP_FIELDS[$a]}"
+  done
   for a in "${SELECTED_APPS[@]}"; do
     while IFS='|' read -r key kind required default options label; do
       [ -n "$key" ] || continue
@@ -4755,12 +4794,11 @@ install_app() {
     printf '%s=%s\n' "$key" "${v//$'\n'/ }" >> "$envfile"
   done <<< "${APP_ENV[$a]}"
   sudo install -m 600 "$envfile" "${dir}/env"
-  rm -f "$envfile"
 
   local -a run=(run -d --name "$name" --restart unless-stopped
                 --network "$APPS_NETWORK" --add-host host.docker.internal:host-gateway
                 --label managed-by=airframes-installer --label "airframes-app-id=${a}"
-                --env-file "${dir}/env")
+                --env-file "$envfile")
   for p in ${APP_PORTS[$a]}; do run+=(-p "$p"); done
   if [ "${APP_NEEDS_SDR[$a]}" = true ]; then
     run+=(-v /dev/bus/usb:/dev/bus/usb --device-cgroup-rule "c 189:* rwm")
@@ -4776,7 +4814,8 @@ install_app() {
   done <<< "${APP_CMD[$a]}"
 
   substep "Pulling ${image}"
-  if ! "${DOCKER[@]}" pull -q "$image" >/dev/null; then
+  if [ "${APP_PULLED[$a]:-}" != yes ] && ! "${DOCKER[@]}" pull -q "$image" >/dev/null; then
+    rm -f "$envfile"
     warn "Couldn't download ${image}. Check the network and run this again."
     return 1
   fi
@@ -4784,9 +4823,11 @@ install_app() {
     "${DOCKER[@]}" network create "$APPS_NETWORK" >/dev/null
   "${DOCKER[@]}" rm -f "$name" >/dev/null 2>&1 || true
   if ! "${DOCKER[@]}" "${run[@]}" >/dev/null; then
+    rm -f "$envfile"
     warn "${APP_NAME[$a]} couldn't be started."
     return 1
   fi
+  rm -f "$envfile"
 
   # Give it a moment, then make sure it stayed up
   sleep "${AIRFRAMES_APP_SETTLE:-4}"
@@ -4821,6 +4862,7 @@ declare -A APP_UNIT=([ultrafeeder]=readsb [readsb]=readsb [dump978]=airframes-du
 declare -A APP_NATIVE_WEB=([ultrafeeder]=/tar1090 [readsb]=/tar1090 [tar1090]=/tar1090 [ais-catcher]=:8100)
 declare -A APP_NATIVE_PORTS=([ultrafeeder]=30005 [readsb]=30005 [dump978]=30978 [ais-catcher]=8100)
 declare -A APP_HOW=()   # native or docker, for each app picked in this run
+declare -A APP_PULLED=() # images already downloaded in this run
 declare -A APP_R=()     # the settings of the app being installed
 
 TAR1090_INSTALL_URL="https://raw.githubusercontent.com/wiedehopf/tar1090/master/install.sh"
@@ -4960,10 +5002,10 @@ native_unit() {
     printf '[Service]\nExecStart=%s\nRestart=always\nRestartSec=15\nDynamicUser=yes\nSupplementaryGroups=plugdev\nNoNewPrivileges=true\n' "$cmd"
     if [ $# -gt 0 ]; then printf '%s\n' "$@"; fi
     printf '\n[Install]\nWantedBy=multi-user.target\n'
-  } | sudo tee "/etc/systemd/system/${unit}.service" >/dev/null
+  } | sudo tee "/etc/systemd/system/${unit}.service" >/dev/null || { warn "Couldn't write the ${unit} service."; return 1; }
   [ -f "$SDR_UDEV_RULE" ] || install_sdr_udev_rule
-  sudo systemctl daemon-reload
-  sudo systemctl enable "$unit" >/dev/null 2>&1 || true
+  sudo systemctl daemon-reload || { warn "systemd didn't take the new ${unit} service."; return 1; }
+  sudo systemctl enable "$unit" >/dev/null 2>&1 || { warn "The ${unit} service couldn't be set to start at boot."; return 1; }
   sudo systemctl restart "$unit"
 }
 
@@ -5216,7 +5258,11 @@ remove_app() {
     esac
   else
     apps_docker_init
-    "${DOCKER[@]}" rm -f "$(app_container "$a")" >/dev/null 2>&1 || true
+    if ! "${DOCKER[@]}" rm -f "$(app_container "$a")" >/dev/null 2>&1 &&
+       "${DOCKER[@]}" inspect "$(app_container "$a")" >/dev/null 2>&1; then
+      warn "Docker wouldn't remove ${APP_NAME[$a]}'s container; it is left as it is."
+      return 1
+    fi
   fi
   sudo rm -rf "${APPS_DIR:?}/${a}"
 }
@@ -5230,8 +5276,20 @@ install_apps() {
     # Changing how an app runs: the old one goes first
     prev=$(app_installed_how "$a")
     if [ -n "$prev" ] && [ "$prev" != "${APP_HOW[$a]}" ]; then
+      if [ "${APP_HOW[$a]}" = docker ]; then
+        # Docker and the image first, so a failure leaves the working install alone
+        if [ -z "$docker_ok" ]; then
+          if ensure_docker; then docker_ok=yes; apps_docker_init; else docker_ok=no; fi
+        fi
+        if [ "$docker_ok" = no ] || ! "${DOCKER[@]}" pull -q "${APP_IMAGE[$a]}" >/dev/null; then
+          err "${APP_NAME[$a]} couldn't be moved to Docker (Docker or its image isn't available). The ${prev} install is left running."
+          APPS_FAILED+=("$a")
+          continue
+        fi
+        APP_PULLED[$a]=yes
+      fi
       substep "${APP_NAME[$a]} was installed with ${prev}; replacing it"
-      remove_app "$a" "$prev"
+      if ! remove_app "$a" "$prev"; then APPS_FAILED+=("$a"); continue; fi
     fi
     if [ "${APP_HOW[$a]}" = native ]; then
       if install_app_native "$a"; then APPS_DONE+=("$a"); else APPS_FAILED+=("$a"); fi
@@ -5290,7 +5348,7 @@ cmd_apps() {
 
 # installer uninstall <app> ...
 cmd_remove_apps() {
-  local a how
+  local a how failed=0
   for a in "${SELECTED_APPS[@]}"; do
     how=$(app_installed_how "$a")
     if [ -z "$how" ] && [ ! -d "${APPS_DIR}/${a}" ]; then
@@ -5298,7 +5356,7 @@ cmd_remove_apps() {
       continue
     fi
     if [ "$AUTO_YES" = false ] && ! ui_confirm "Remove ${APP_NAME[$a]}?" "yes"; then continue; fi
-    remove_app "$a" "${how:-docker}"
+    if ! remove_app "$a" "${how:-docker}"; then failed=1; continue; fi
     ok "${APP_NAME[$a]} removed"
     if [ "$how" = native ]; then
       case "$a" in
@@ -5306,6 +5364,7 @@ cmd_remove_apps() {
       esac
     fi
   done
+  return "$failed"
 }
 
 # Lines for the status report

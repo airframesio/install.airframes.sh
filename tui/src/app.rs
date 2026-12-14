@@ -662,7 +662,8 @@ impl App {
             let mut parts = f.id.splitn(3, '.');
             let (_, app, key) = (parts.next(), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
             let is_sdr = self.app(app).map(|a| a.fields.iter().any(|c| c.key == key && c.kind == "sdr")).unwrap_or(false);
-            if !is_sdr {
+            // An app being left out holds no SDR
+            if !is_sdr || self.app_runs(app).is_none() {
                 continue;
             }
             if let Some(i) = (0..self.det.sdrs.len()).find(|i| self.sdr_key(*i) == f.value) {
@@ -751,6 +752,15 @@ impl App {
             let station = self.value("dec.station");
             if !station.is_empty() && !self.sel_xng {
                 a.extend(["--station-id".into(), station]);
+            }
+        }
+        // Two apps can't share one SDR
+        let held = self.app_sdr_indexes();
+        for (n, (i, name)) in held.iter().enumerate() {
+            if let Some((_, other)) = held[..n].iter().find(|(j, _)| j == i) {
+                let key = self.sdr_key(*i);
+                let at = self.fields.iter().rposition(|f| f.id.starts_with("app.") && f.value == key).unwrap_or(0);
+                return Err((at, format!("{other} and {name} are both set to the same SDR. Give each one of its own.")));
             }
         }
         if !self.sel_apps.is_empty() {
