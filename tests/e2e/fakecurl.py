@@ -75,7 +75,7 @@ if url and url.endswith("/auto_rx/station.cfg.example") and out:
            "[habitat]\nuploader_callsign = CHANGEME\n[sondehub]\nsondehub_enabled = True\n"
            "[oziplotter]\npayload_summary_host = <broadcast>\npayload_summary_port = 55673\n")
     if "/v1.9.0/" not in url:
-        cfg += ("[mqtt]\nmqtt_enabled = False\nmqtt_hostname = localhost\nmqtt_port = 1883\n"
+        cfg += ("[mqtt]\nmqtt_enabled = False\nmqtt_hostname = localhost\nmqtt_port = 1883\nmqtt_use_ssl = False\n"
                 "mqtt_username = autorx\nmqtt_password = autorx\nmqtt_topic_prefix = sonde/\n")
     open(out, "w").write(cfg); sys.exit(0)
 if url and url.startswith("https://raw.githubusercontent.com/") and out:

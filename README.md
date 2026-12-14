@@ -42,13 +42,15 @@ Unattended: `--app-method native` (the default with `-y`), `docker`, or `auto`
 (native where there is one, Docker for the container-only apps).
 
 radiosonde_auto_rx is set up from `/etc/radiosonde_auto_rx/station.cfg`, which the installer
-writes. MQTT is the feed to prefer: it carries every decoded frame in full, where the UDP
-summary carries only part. The installer asks for a broker, and with one it installs the
-build that has MQTT (1.9.1 beta, a fixed commit of the project's testing branch; the `testing`
-image in Docker). Without a broker it installs release 1.9.0, which has no MQTT.
+writes. Unless told otherwise it feeds Airframes: over MQTT (`mqtt.airframes.io:8883`, TLS,
+topic `ingest/sonde/<station>/<serial>`, an Airframes API key as the login or anonymous), which
+carries every decoded frame in full, and with the UDP summary to `feed.airframes.io:5573`.
+MQTT needs the build that has it (1.9.1 beta: a fixed commit of the project's testing branch,
+the `testing` image in Docker). `MQTT_HOST=off` installs release 1.9.0 and feeds by UDP only;
+`MQTT_HOST=<broker>` publishes to a broker of your own instead; `AIRFRAMES=false` feeds nobody.
 
 ```bash
-installer -y radiosonde-auto-rx --set radiosonde-auto-rx.MQTT_HOST=broker.lan
+installer -y radiosonde-auto-rx --set radiosonde-auto-rx.SONDE_CALLSIGN=XX-KSEA-SONDE
 installer -y tar1090 rtl-433                       # native
 installer -y --app-method docker acarshub tar1090  # containers
 installer apps                                     # what is installed, and how

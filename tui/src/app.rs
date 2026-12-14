@@ -847,7 +847,7 @@ impl App {
         self.steps.clear();
         self.exit = None;
         // A status report isn't an install: it leaves the result alone
-        self.run_counts = !args.iter().any(|a| a == "status");
+        self.run_counts = args.first().map(|a| a != "status").unwrap_or(true);
         self.log_up = 0;
         self.log_path.clear();
         self.run_title = title.to_string();
@@ -1476,7 +1476,7 @@ impl App {
                         spans.push(Span::styled(if many && here { " ›" } else { "" }, Style::default().fg(theme::dim())));
                     } else {
                         let v = fd.shown();
-                        let secret = fd.id.ends_with("pwkey") || fd.id.ends_with("API_KEY");
+                        let secret = fd.id.ends_with("pwkey") || fd.id.ends_with("API_KEY") || fd.id.ends_with("PASSWORD");
                         let (text, st) = if v.is_empty() {
                             (if fd.required { "needed".to_string() } else { "–".to_string() }, Style::default().fg(if fd.required { theme::amber() } else { theme::faint() }))
                         } else if secret {

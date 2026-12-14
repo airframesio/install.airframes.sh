@@ -524,20 +524,33 @@ Y
     ;;
   apps-sonde)
     # radiosonde_auto_rx in Docker: a settings file, the host's network, and
-    # the MQTT build only when a broker is named
+    # Airframes fed over MQTT (the build that has it) plus the UDP summary
     C=/etc/radiosonde_auto_rx/station.cfg; L=/tmp/fake/docker.log; E=/opt/airframes/config/apps
-    out=$(run -y --app-method docker radiosonde-auto-rx --lat 38.68 --lon -120.99); echo "$out"
+    last() { grep "name airframes-radiosonde-auto-rx" $L | tail -1; }
+    out=$(run -y --app-method docker radiosonde-auto-rx --set radiosonde-auto-rx.LAT=38.68 --set radiosonde-auto-rx.LONG=-120.99 --set radiosonde-auto-rx.ALT=400ft --set radiosonde-auto-rx.SONDE_CALLSIGN=XX-KSEA-SONDE); echo "$out"
     check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
-    check "the release image, on the host network" 'grep "name airframes-radiosonde-auto-rx" $L | grep -- "--network host" | grep -q "ghcr.io/projecthorus/radiosonde_auto_rx:v1.9.0$"'
-    check "settings and logs mounted" 'grep "name airframes-radiosonde-auto-rx" $L | grep -- "-v $C:/opt/auto_rx/station.cfg:ro" | grep -q -- "-v $E/radiosonde-auto-rx/log:/opt/auto_rx/log"'
-    check "settings written, private" 'grep -qx "device_idx = 00000001" $C && grep -qx "station_lat = 38.68" $C && [ "$(stat -c %a $C)" = 600 ]'
-    check "says MQTT is the fuller feed" 'echo "$out" | grep -q "MQTT carries the whole frame"'
-    out=$(run -y --app-method docker radiosonde-auto-rx --set radiosonde-auto-rx.MQTT_HOST=broker.lan --set radiosonde-auto-rx.MQTT_USER=feed --set radiosonde-auto-rx.MQTT_PASSWORD=pw --set radiosonde-auto-rx.SONDE_CALLSIGN=KE4ABC); echo "$out"
-    check "MQTT: the build that has it" 'echo "$out" | grep -q "^EXIT=0" && grep "name airframes-radiosonde-auto-rx" $L | tail -1 | grep -q "radiosonde_auto_rx:testing$"'
-    check "MQTT settings written" 'grep -qx "mqtt_enabled = True" $C && grep -qx "mqtt_hostname = broker.lan" $C && grep -qx "mqtt_username = feed" $C && grep -qx "mqtt_password = pw" $C && grep -qx "uploader_callsign = KE4ABC" $C'
-    sed -i 1d $C; echo "# mine" >> $C
+    check "altitude in plain metres" 'grep -qx "station_alt = 121.9" $C'
+    check "the MQTT build, on the host network" 'last | grep -- "--network host" | grep -q "ghcr.io/projecthorus/radiosonde_auto_rx:testing$"'
+    check "settings and logs mounted" 'last | grep -- "-v $C:/opt/auto_rx/station.cfg:ro" | grep -q -- "-v $E/radiosonde-auto-rx/log:/opt/auto_rx/log"'
+    check "settings written, private" 'grep -qx "device_idx = 00000001" $C && grep -qx "station_lat = 38.68" $C && grep -qx "uploader_callsign = XX-KSEA-SONDE" $C && [ "$(stat -c %a $C)" = 600 ]'
+    check "Airframes over MQTT, anonymous, TLS" 'grep -qx "mqtt_enabled = True" $C && grep -qx "mqtt_hostname = mqtt.airframes.io" $C && grep -qx "mqtt_port = 8883" $C && grep -qx "mqtt_use_ssl = True" $C && grep -qx "mqtt_topic_prefix = ingest/sonde/XX-KSEA-SONDE/" $C && grep -qx "mqtt_username = none" $C'
+    check "and the UDP summary" 'grep -qx "payload_summary_host = feed.airframes.io" $C && grep -qx "payload_summary_port = 5573" $C'
+    out=$(run -y --app-method docker radiosonde-auto-rx --set radiosonde-auto-rx.SONDE_CALLSIGN=XX-KSEA-SONDE --set radiosonde-auto-rx.AIRFRAMES_API_KEY=key123); echo "$out"
+    check "an API key signs in" 'grep -qx "mqtt_username = key123" $C && grep -qx "mqtt_password = key123" $C'
+    out=$(run -y --app-method docker radiosonde-auto-rx --set radiosonde-auto-rx.SONDE_CALLSIGN=XX-KSEA-SONDE); echo "$out"
+    check "the key is kept on the next run" 'grep -qx "mqtt_username = key123" $C && grep -qx "mqtt_hostname = mqtt.airframes.io" $C'
+    out=$(run -y --app-method docker radiosonde-auto-rx --set radiosonde-auto-rx.MQTT_HOST=broker.lan --set radiosonde-auto-rx.MQTT_USER=feed --set radiosonde-auto-rx.MQTT_PASSWORD=pw); echo "$out"
+    check "a broker of your own takes the MQTT place" 'grep -qx "mqtt_hostname = broker.lan" $C && grep -qx "mqtt_port = 1883" $C && grep -qx "mqtt_username = feed" $C && grep -qx "mqtt_password = pw" $C && grep -qx "payload_summary_host = feed.airframes.io" $C'
     out=$(run -y --app-method docker radiosonde-auto-rx); echo "$out"
-    check "hand-written settings kept" 'echo "$out" | grep -q "Kept the settings already in" && grep -qx "# mine" $C && grep -qx "mqtt_hostname = broker.lan" $C && grep "name airframes-radiosonde-auto-rx" $L | tail -1 | grep -q "radiosonde_auto_rx:testing$"'
+    check "and is kept on the next run" 'grep -qx "mqtt_hostname = broker.lan" $C && grep -qx "mqtt_password = pw" $C && last | grep -q "radiosonde_auto_rx:testing$"'
+    out=$(run -y --app-method docker radiosonde-auto-rx --set radiosonde-auto-rx.MQTT_HOST=off); echo "$out"
+    check "MQTT_HOST=off: the release, UDP only" '! grep -q "^mqtt_" $C && last | grep -q "radiosonde_auto_rx:v1.9.0$" && grep -qx "payload_summary_host = feed.airframes.io" $C'
+    out=$(run -y --app-method docker radiosonde-auto-rx --set radiosonde-auto-rx.AIRFRAMES=false --set radiosonde-auto-rx.MQTT_HOST=off); echo "$out"
+    check "Airframes off" 'grep -qx "payload_summary_host = <broadcast>" $C && grep -qx "payload_summary_port = 55673" $C && ! grep -q airframes.io $C'
+    out=$(run -y --app-method docker radiosonde-auto-rx --set radiosonde-auto-rx.MQTT_HOST=broker.lan); echo "$out"
+    sed -i 1d $C; echo "# mine" >> $C
+    out=$(run -y --app-method docker radiosonde-auto-rx --set radiosonde-auto-rx.MQTT_HOST=off); echo "$out"
+    check "hand-written settings kept, with the build they need" 'echo "$out" | grep -q "Kept the settings already in" && grep -qx "# mine" $C && grep -qx "mqtt_hostname = broker.lan" $C && last | grep -q "radiosonde_auto_rx:testing$"'
     out=$(run -y uninstall radiosonde-auto-rx); echo "$out"
     check "removed, own settings left" 'echo "$out" | grep -q "radiosonde_auto_rx removed" && [ ! -e $E/radiosonde-auto-rx ] && [ -e $C ]'
     ;;

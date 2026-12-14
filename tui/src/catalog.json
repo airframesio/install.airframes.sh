@@ -786,6 +786,8 @@
   "env": {
    "SONDE_SERIAL": "",
    "SONDE_CALLSIGN": "",
+   "AIRFRAMES": "true",
+   "AIRFRAMES_API_KEY": "",
    "LAT": "",
    "LONG": "",
    "ALT": "",
@@ -794,6 +796,7 @@
    "MQTT_PORT": "1883",
    "MQTT_USER": "",
    "MQTT_PASSWORD": "",
+   "MQTT_TLS": "false",
    "MQTT_TOPIC": "sonde/",
    "UDP_HOST": "",
    "UDP_PORT": "55673"
@@ -814,7 +817,55 @@
     "required": false,
     "default": "",
     "options": [],
-    "label": "Callsign or station name",
+    "label": "Station ident (callsign)",
+    "help": "Credits your reception on Airframes and SondeHub, for example XX-KSEA-SONDE."
+   },
+   {
+    "key": "AIRFRAMES",
+    "kind": "select",
+    "required": false,
+    "default": "true",
+    "options": [
+     "true",
+     "false"
+    ],
+    "label": "Feed Airframes",
+    "help": "Over MQTT (mqtt.airframes.io, TLS), which carries every frame in full, and the UDP summary to feed.airframes.io."
+   },
+   {
+    "key": "AIRFRAMES_API_KEY",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "Airframes API key (optional)",
+    "help": "Publishes for your own stations. Blank feeds anonymously."
+   },
+   {
+    "key": "LAT",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "Latitude",
+    "help": ""
+   },
+   {
+    "key": "LONG",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "Longitude",
+    "help": ""
+   },
+   {
+    "key": "ALT",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "Antenna altitude",
     "help": ""
    },
    {
@@ -835,8 +886,8 @@
     "required": false,
     "default": "",
     "options": [],
-    "label": "MQTT broker (recommended: more data than UDP)",
-    "help": "Every decoded frame is published in full to sonde/<serial> on this broker. The UDP summary carries only part of it. Blank for no MQTT."
+    "label": "Own MQTT broker (instead of Airframes')",
+    "help": "Every decoded frame is published in full to sonde/<serial> on this broker. The UDP summary carries only part of it. Blank for no MQTT; off turns it off again."
    },
    {
     "key": "MQTT_PORT",
@@ -866,6 +917,18 @@
     "help": ""
    },
    {
+    "key": "MQTT_TLS",
+    "kind": "select",
+    "required": false,
+    "default": "false",
+    "options": [
+     "false",
+     "true"
+    ],
+    "label": "MQTT over TLS",
+    "help": ""
+   },
+   {
     "key": "MQTT_TOPIC",
     "kind": "text",
     "required": false,
@@ -880,7 +943,7 @@
     "required": false,
     "default": "",
     "options": [],
-    "label": "UDP summary to (blank: broadcast)",
+    "label": "UDP summary to (blank: automatic)",
     "help": ""
    },
    {
