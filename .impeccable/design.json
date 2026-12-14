@@ -1,0 +1,301 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-14T10:51:05Z",
+  "title": "Design System — Airframes Installer",
+  "extensions": {
+    "colorMeta": {
+      "mint": {
+        "displayName": "Mint",
+        "role": "primary",
+        "tonalRamp": [
+          "oklch(15% 0.1338 175.9)",
+          "oklch(26% 0.1338 175.9)",
+          "oklch(38% 0.1338 175.9)",
+          "oklch(49% 0.1338 175.9)",
+          "oklch(61% 0.1338 175.9)",
+          "oklch(72% 0.1338 175.9)",
+          "oklch(84% 0.1338 175.9)",
+          "oklch(95% 0.1338 175.9)"
+        ]
+      },
+      "mint-hover": {
+        "displayName": "Mint Hover",
+        "role": "primary",
+        "tonalRamp": [
+          "oklch(15% 0.1020 177.1)",
+          "oklch(26% 0.1020 177.1)",
+          "oklch(38% 0.1020 177.1)",
+          "oklch(49% 0.1020 177.1)",
+          "oklch(61% 0.1020 177.1)",
+          "oklch(72% 0.1020 177.1)",
+          "oklch(84% 0.1020 177.1)",
+          "oklch(95% 0.1020 177.1)"
+        ]
+      },
+      "ink": {
+        "displayName": "Ink",
+        "role": "primary",
+        "tonalRamp": [
+          "oklch(15% 0.0383 186.3)",
+          "oklch(26% 0.0383 186.3)",
+          "oklch(38% 0.0383 186.3)",
+          "oklch(49% 0.0383 186.3)",
+          "oklch(61% 0.0383 186.3)",
+          "oklch(72% 0.0383 186.3)",
+          "oklch(84% 0.0383 186.3)",
+          "oklch(95% 0.0383 186.3)"
+        ]
+      },
+      "selected": {
+        "displayName": "Selected",
+        "role": "primary",
+        "tonalRamp": [
+          "oklch(15% 0.0357 216.9)",
+          "oklch(26% 0.0357 216.9)",
+          "oklch(38% 0.0357 216.9)",
+          "oklch(49% 0.0357 216.9)",
+          "oklch(61% 0.0357 216.9)",
+          "oklch(72% 0.0357 216.9)",
+          "oklch(84% 0.0357 216.9)",
+          "oklch(95% 0.0357 216.9)"
+        ]
+      },
+      "feedback": {
+        "displayName": "Feedback",
+        "role": "secondary",
+        "tonalRamp": [
+          "oklch(15% 0.0943 71.8)",
+          "oklch(26% 0.0943 71.8)",
+          "oklch(38% 0.0943 71.8)",
+          "oklch(49% 0.0943 71.8)",
+          "oklch(61% 0.0943 71.8)",
+          "oklch(72% 0.0943 71.8)",
+          "oklch(84% 0.0943 71.8)",
+          "oklch(95% 0.0943 71.8)"
+        ]
+      },
+      "night": {
+        "displayName": "Night",
+        "role": "neutral",
+        "tonalRamp": [
+          "oklch(15% 0.0372 265.5)",
+          "oklch(26% 0.0372 265.5)",
+          "oklch(38% 0.0372 265.5)",
+          "oklch(49% 0.0372 265.5)",
+          "oklch(61% 0.0372 265.5)",
+          "oklch(72% 0.0372 265.5)",
+          "oklch(84% 0.0372 265.5)",
+          "oklch(95% 0.0372 265.5)"
+        ]
+      },
+      "command": {
+        "displayName": "Command",
+        "role": "neutral",
+        "tonalRamp": [
+          "oklch(15% 0.0345 261.9)",
+          "oklch(26% 0.0345 261.9)",
+          "oklch(38% 0.0345 261.9)",
+          "oklch(49% 0.0345 261.9)",
+          "oklch(61% 0.0345 261.9)",
+          "oklch(72% 0.0345 261.9)",
+          "oklch(84% 0.0345 261.9)",
+          "oklch(95% 0.0345 261.9)"
+        ]
+      },
+      "inset": {
+        "displayName": "Inset",
+        "role": "neutral",
+        "tonalRamp": [
+          "oklch(15% 0.0479 263.6)",
+          "oklch(26% 0.0479 263.6)",
+          "oklch(38% 0.0479 263.6)",
+          "oklch(49% 0.0479 263.6)",
+          "oklch(61% 0.0479 263.6)",
+          "oklch(72% 0.0479 263.6)",
+          "oklch(84% 0.0479 263.6)",
+          "oklch(95% 0.0479 263.6)"
+        ]
+      },
+      "edge": {
+        "displayName": "Edge",
+        "role": "neutral",
+        "tonalRamp": [
+          "oklch(15% 0.0510 261.0)",
+          "oklch(26% 0.0510 261.0)",
+          "oklch(38% 0.0510 261.0)",
+          "oklch(49% 0.0510 261.0)",
+          "oklch(61% 0.0510 261.0)",
+          "oklch(72% 0.0510 261.0)",
+          "oklch(84% 0.0510 261.0)",
+          "oklch(95% 0.0510 261.0)"
+        ]
+      },
+      "white": {
+        "displayName": "White",
+        "role": "neutral",
+        "tonalRamp": [
+          "oklch(15% 0.0099 267.4)",
+          "oklch(26% 0.0099 267.4)",
+          "oklch(38% 0.0099 267.4)",
+          "oklch(49% 0.0099 267.4)",
+          "oklch(61% 0.0099 267.4)",
+          "oklch(72% 0.0099 267.4)",
+          "oklch(84% 0.0099 267.4)",
+          "oklch(95% 0.0099 267.4)"
+        ]
+      },
+      "soft": {
+        "displayName": "Soft",
+        "role": "neutral",
+        "tonalRamp": [
+          "oklch(15% 0.0338 261.0)",
+          "oklch(26% 0.0338 261.0)",
+          "oklch(38% 0.0338 261.0)",
+          "oklch(49% 0.0338 261.0)",
+          "oklch(61% 0.0338 261.0)",
+          "oklch(72% 0.0338 261.0)",
+          "oklch(84% 0.0338 261.0)",
+          "oklch(95% 0.0338 261.0)"
+        ]
+      },
+      "muted": {
+        "displayName": "Muted",
+        "role": "neutral",
+        "tonalRamp": [
+          "oklch(15% 0.0433 259.6)",
+          "oklch(26% 0.0433 259.6)",
+          "oklch(38% 0.0433 259.6)",
+          "oklch(49% 0.0433 259.6)",
+          "oklch(61% 0.0433 259.6)",
+          "oklch(72% 0.0433 259.6)",
+          "oklch(84% 0.0433 259.6)",
+          "oklch(95% 0.0433 259.6)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Page headline"
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Section headings"
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Instructions"
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Mode tabs"
+      },
+      "command": {
+        "displayName": "Command",
+        "purpose": "Shell commands"
+      }
+    },
+    "motion": [
+      {
+        "name": "Controls",
+        "value": ".18s",
+        "purpose": "Color changes when motion is allowed."
+      },
+      {
+        "name": "Signal icon",
+        "value": ".3s cubic-bezier(.2,.8,.2,1)",
+        "purpose": "Lift 4px on hover when motion is allowed."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "min-width",
+        "value": "1700px"
+      },
+      {
+        "name": "max-width",
+        "value": "1200px"
+      },
+      {
+        "name": "max-width",
+        "value": "960px"
+      },
+      {
+        "name": "max-width",
+        "value": "910px"
+      },
+      {
+        "name": "max-width",
+        "value": "620px"
+      },
+      {
+        "name": "max-width",
+        "value": "475px"
+      },
+      {
+        "name": "max-width",
+        "value": "380px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Copy",
+      "kind": "button",
+      "refersTo": "copy",
+      "description": "Copies the adjacent command.",
+      "html": "<button class=\"ds-copy\"><svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><rect x=\"8\" y=\"8\" width=\"13\" height=\"13\" rx=\"2.5\"/><path d=\"M15.5 5v-.5A1.5 1.5 0 0 0 14 3H5a2 2 0 0 0-2 2v9a1.5 1.5 0 0 0 1.5 1.5H5\"/></svg>Copy</button>",
+      "css": ".ds-copy{display:inline-flex;align-items:center;justify-content:center;gap:.55em;cursor:pointer;border:0;border-radius:8px;background:var(--mint,#5df0d0);color:#032421;min-height:44px;width:6.25rem;font:750 .94rem/1.6 \"DM Sans\",sans-serif}.ds-copy svg{width:1.25em;height:1.25em;stroke:currentColor;stroke-width:2.2;stroke-linejoin:round;stroke-linecap:round;fill:none}.ds-copy:hover{background:#99ffe7}.ds-copy:active{transform:translateY(1px)}.ds-copy:focus-visible{outline:3px solid var(--mint,#5df0d0);outline-offset:4px}@media(prefers-reduced-motion:no-preference){.ds-copy{transition:background-color .18s}}"
+    },
+    {
+      "name": "Installer modes",
+      "kind": "custom",
+      "refersTo": "mode",
+      "description": "Underline the current mode.",
+      "html": "<div class=\"ds-modes\" role=\"tablist\" aria-label=\"Installer commands\"><button role=\"tab\" aria-selected=\"true\"><svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"m4 5 7 7-7 7m9 0h8\"/></svg>Interactive</button><button role=\"tab\" aria-selected=\"false\"><svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M14 2 3 14h8l-1 8 11-12h-8z\"/></svg>Automatic</button><button role=\"tab\" aria-selected=\"false\"><svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M3 6h.5M3 12h.5M3 18h.5M8 6h13M8 12h13M8 18h13\"/></svg>Plain text</button><button role=\"tab\" aria-selected=\"false\"><svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M1 12h5l4-10 4 20 4-10h5\"/></svg>Status</button></div>",
+      "css": ".ds-modes{display:flex;background:#101d37;border-radius:14px 14px 0 0;border-bottom:1px solid #293954}.ds-modes button{position:relative;display:flex;flex:1;align-items:center;justify-content:center;gap:.55em;cursor:pointer;background:none;border:0;padding:0;color:var(--muted,#a0b1cc);font:600 .95rem/1.6 \"DM Sans\",sans-serif;min-height:52px}.ds-modes svg{width:1.25em;height:1.25em;stroke:currentColor;stroke-width:1.9;stroke-linejoin:round;stroke-linecap:round;fill:none}.ds-modes button:hover{color:white}.ds-modes [aria-selected=true]{color:var(--mint,#5df0d0)}.ds-modes [aria-selected=true]:after{content:\"\";position:absolute;inset:auto 12% -1px;height:2px;background:currentColor}.ds-modes button:focus-visible{outline:3px solid var(--mint,#5df0d0);outline-offset:-4px}@media(prefers-reduced-motion:no-preference){.ds-modes button{transition:color .18s}}@media(max-width:620px){.ds-modes button{flex-direction:column;gap:.2rem;font-size:clamp(.74rem,3.35vw,.94rem);min-height:64px}}"
+    },
+    {
+      "name": "Signal tab",
+      "kind": "button",
+      "refersTo": "signal-selected",
+      "description": "Selected aircraft signal.",
+      "html": "<button class=\"ds-signal\" role=\"tab\" aria-selected=\"true\"><svg aria-hidden=\"true\" viewBox=\"0 0 32 32\"> <path fill=\"#7ca3f8\" d=\"M1 12h4v1h2v1h2v1h2v4H5v-2H4v-2H3v-1H1zM8 6h5v1h3v1h3v1h4v5h-6v-1h-2v-2h-2V9h-2V8H8z\"/> <path fill=\"#e2f6ff\" d=\"M1 19h4v-1h4v-1h2v-1h2v-1h2v-1h2v-1h2v-1h2v-1h2v-1h2V9h4v1h2v3h-2v1h-2v1h-2v1h-2v1h-2v1h-2v1h-2v1h-2v1H6v-1H1z\"/> <path fill=\"#87b9f8\" d=\"M5 21h10v-1h3v-1h2v-1h2v-1h2v-1h2v-1h2v-1h2v-1h1v2h-2v1h-2v1h-2v1h-2v1h-2v1h-2v1h-2v1h-3v1H8v-1H5z\"/> <path fill=\"#5288ee\" d=\"M13 19h5v2h-1v2h-2v2h-2v2h-2v1H7v-2h2v-2h2v-3h2zM21 20h3v2h-3zM2 12h3v1h1v2H4v-1H2z\"/> <path fill=\"#b4d8ff\" d=\"M13 18h6v1h-2v2h-2v2h-2v2h-2v2H8v-1h1v-2h1v-2h1v-2h2z\"/> <path fill=\"#25477b\" d=\"M26 11h4v1h-4zm-3 2h1v1h-1zm-3 1h1v1h-1zm-3 2h1v1h-1zm-3 1h1v1h-1z\"/> </svg>Aircraft</button>",
+      "css": ".ds-signal{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.55em;min-height:119px;cursor:pointer;padding:1.2rem .3rem;border:1px solid #283854;border-radius:12px;background:var(--inset,#0f1a31);color:#dae5f8;font:640 1.12rem/1.35 var(--display,\"Space Grotesk\",sans-serif)}.ds-signal[aria-selected=true]{background:#0c282f;color:var(--mint,#5df0d0);border-color:#4ad8bc}.ds-signal:hover{border-color:var(--mint,#5df0d0)}.ds-signal:focus-visible{outline:3px solid var(--mint,#5df0d0);outline-offset:-4px}.ds-signal svg{width:3.5rem;height:3.5rem;shape-rendering:crispEdges}@media(prefers-reduced-motion:no-preference){.ds-signal{transition:border-color .18s}.ds-signal svg{transition:transform .3s cubic-bezier(.2,.8,.2,1)}.ds-signal:hover svg{transform:translateY(-4px)}}"
+    },
+    {
+      "name": "Station guide",
+      "kind": "custom",
+      "refersTo": "guide",
+      "description": "Expand a question to read its answer.",
+      "html": "<details class=\"ds-guide\"><summary>Does the installer send a report?</summary><p>Only if you opt in.</p></details>",
+      "css": ".ds-guide{font:1rem/1.6 \"DM Sans\",sans-serif;background:var(--night,#080f20);color:var(--soft,#c3d0e6);border-bottom:1px solid var(--edge,#23324c);padding:1.2rem 0}.ds-guide summary{display:flex;align-items:center;justify-content:space-between;gap:1rem;cursor:pointer;color:var(--white,#f5f8ff);font-size:1.1rem;font-weight:600;min-height:2.1rem}.ds-guide summary:after{content:\"\";width:.45rem;height:.45rem;margin-right:.4rem;flex:none;border:solid var(--muted,#a0b1cc);border-width:0 2px 2px 0;transform:rotate(45deg)}.ds-guide[open] summary:after{transform:rotate(225deg)}.ds-guide summary:hover,.ds-guide[open] summary{color:var(--mint,#5df0d0)}.ds-guide summary:focus-visible{outline:3px solid var(--mint,#5df0d0);outline-offset:4px}.ds-guide p{margin:.9rem 0 0}"
+    },
+    {
+      "name": "Footer links",
+      "kind": "nav",
+      "refersTo": "footer-link",
+      "description": "Airframes destinations.",
+      "html": "<nav class=\"ds-nav\" aria-label=\"Airframes links\"> <a href=\"https://app.airframes.io/about\">About</a> <a href=\"https://community.airframes.io\">Community</a> <a href=\"https://docs.airframes.io\">Docs</a> <a href=\"https://discord.gg/airframes\">Discord</a> <a href=\"https://x.com/airframesio\">X</a> <a href=\"https://shop.airframes.io\">Shop</a> </nav>",
+      "css": ".ds-nav{display:flex;align-items:center;flex-wrap:wrap;gap:clamp(1.4rem,2.6vw,2.35rem);background:var(--night,#080f20)}.ds-nav a{display:inline-flex;align-items:center;min-height:44px;color:var(--muted,#a0b1cc);text-decoration:none;font:500 .95rem/1.6 \"DM Sans\",sans-serif}.ds-nav a:hover{color:var(--mint,#5df0d0)}.ds-nav a:focus-visible{outline:3px solid var(--mint,#5df0d0);outline-offset:4px}@media(prefers-reduced-motion:no-preference){.ds-nav a{transition:color .18s}}"
+    }
+  ],
+  "narrative": {
+    "northStar": "A radio operator’s pixel-art QSL postcard",
+    "overview": "A lit cabin, a mast and a passing jet place the receiver in the mountains at dusk. The Airframes wordmark anchors the scene.\n\nThe illustration carries the playful detail. Quiet navy surfaces keep the command easy to read and select.",
+    "keyCharacteristics": [
+      "Pixel art for the station and signal types",
+      "Mint controls against deep navy",
+      "Selectable commands with a separate prompt"
+    ],
+    "rules": [],
+    "dos": [
+      "Do keep commands and signal descriptions readable without JavaScript.",
+      "Do preserve keyboard navigation and visible focus in both tab groups."
+    ],
+    "donts": [
+      "Don't include the decorative dollar sign in copied text.",
+      "Don't crop the aircraft or mast out of the mobile landscape."
+    ]
+  }
+}
