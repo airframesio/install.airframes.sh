@@ -1,1 +1,3 @@
 .crush/
+tui/target/
+__pycache__/

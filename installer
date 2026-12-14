@@ -785,7 +785,15 @@ detect_existing_setup() {
         *acarshub*|*acarsdec*|*dumpvdl2*|*dumphfdl*|*vdlm2dec*|*acars_router*|*ais-catcher*|*aiscatcher*|*shipfeeder*)
           ACARS_SOFTWARE+=("docker:${line%% *}") ;;
       esac
-    done < <(timeout 5 docker ps --format '{{.Names}} {{.Image}}' 2>/dev/null || true)
+    done < <(timeout 5 docker ps --format '{{.Names}} {{.Image}}' 2>/dev/null |
+             grep -v -E '^airframes-(tar1090|plane-watch|acarshub|acars-router|shipfeeder) ' || true)
+    # The tar1090 app runs a readsb of its own that only relays (no SDR); it
+    # shows up as a process on this host, and isn't an ADS-B decoder here.
+    if [ "$(app_state tar1090)" = running ] && ! systemctl is-active --quiet readsb 2>/dev/null; then
+      local -a kept=()
+      for name in "${ADSB_SOFTWARE[@]}"; do [ "$name" = readsb ] || kept+=("$name"); done
+      ADSB_SOFTWARE=("${kept[@]}")
+    fi
   fi
 
   detect_rtlsdr_serials
@@ -6463,6 +6471,8 @@ parse_args() {
 # ===========================================================================
 
 show_banner() {
+  # The TUI has its own
+  [ -n "${AIRFRAMES_ENGINE:-}" ] && return 0
   echo -e "${CYAN}"
   cat << 'BANNER'
 
