@@ -73,6 +73,12 @@
             <button class="copy-btn" data-copy="curl -sSL https://install.airframes.sh/installer | bash -s -- status">Copy</button>
           </div>
 
+          <p class="install-step">On a terminal it opens full screen: tick what you want, set it up on one page and watch it install. Prefer plain questions? Add <code>--plain</code>. Beyond xng it also installs community apps such as tar1090, readsb, AIS-Catcher, rtl_433, dump978 and ACARS Hub, and it asks whether you want them <strong>native</strong> (services on your machine, no Docker) or in <strong>Docker</strong> containers.</p>
+          <div class="code-block">
+            <code>curl -sSL https://install.airframes.sh/installer <span class="nowrap">| bash -s -- --plain</span></code>
+            <button class="copy-btn" data-copy="curl -sSL https://install.airframes.sh/installer | bash -s -- --plain">Copy</button>
+          </div>
+
           <p class="install-step">At the end, the installer asks whether to send Airframes an anonymous report (installer version, system, SDR types, modes, and the step that failed if one did). The answer defaults to no; <code>--no-report</code> skips the question. <a href="https://docs.airframes.io/docs/feeding/how">What's in it</a>.</p>
 
           <div class="install-callout">

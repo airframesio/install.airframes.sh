@@ -60,6 +60,30 @@ if url and "github.com/airframesio/xng/releases/download" in url:
     src = os.environ.get("XNG_TARBALL", "/tmp/fake/xng.tgz")
     if not os.path.exists(src): sys.stderr.write("curl: (22) 404\n"); sys.exit(22)
     shutil.copy(src, out); sys.exit(0)
+if url and "github.com/airframesio/install.airframes.sh/releases/download/installer-v" in url:
+    # TUI_BIN_SRC: the TUI binary to serve; TUI_SUMS=bad lists a wrong hash
+    src = os.environ.get("TUI_BIN_SRC", "")
+    if not src or not os.path.exists(src): sys.stderr.write("curl: (22) 404\n"); sys.exit(22)
+    if url.endswith("/SHA256SUMS"):
+        import hashlib
+        h = hashlib.sha256(open(src, "rb").read()).hexdigest() if os.environ.get("TUI_SUMS") != "bad" else "0" * 64
+        open(out, "w").write("%s  airframes-installer-tui-linux-amd64\n" % h); sys.exit(0)
+    shutil.copy(src, out); sys.exit(0)
+if url and url.startswith("https://raw.githubusercontent.com/") and out:
+    # Upstream install scripts for the native apps: a stand-in that records
+    # how it was run and leaves behind the files the installer goes on to edit
+    open(out, "w").write("""#!/bin/bash
+echo "%s $*" >> /tmp/fake/upstream.log
+case "%s" in
+  *readsb-install.sh)
+    printf 'RECEIVER_OPTIONS="--device 0 --device-type rtlsdr --gain auto --ppm 0"\nDECODER_OPTIONS="--max-range 450"\nNET_OPTIONS="--net --net-bo-port 30005"\n' > /etc/default/readsb
+    printf '#!/bin/sh\necho "$@" > /tmp/fake/readsb-location\n' > /usr/local/bin/readsb-set-location; chmod +x /usr/local/bin/readsb-set-location ;;
+  *aiscatcher-install)
+    mkdir -p /etc/AIS-catcher; printf '# AIS-catcher configuration\n\n' > /etc/AIS-catcher/config.cmd ;;
+esac
+[ -z "$UPSTREAM_FAILS" ] || { echo "upstream script broke"; exit 1; }
+""" % (url, url))
+    sys.exit(0)
 api = "https://api.airframes.io"
 if url and url.startswith(api):
     path = url[len(api):]

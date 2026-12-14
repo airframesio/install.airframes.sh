@@ -2,10 +2,10 @@ name: Installer check
 
 on:
   pull_request:
-    paths: ['installer', 'tests/**', '.github/workflows/installer-check.yml']
+    paths: ['installer', 'tests/**', 'tui/**', 'tools/**', '.github/workflows/installer-check.yml']
   push:
     branches: [main]
-    paths: ['installer', 'tests/**', '.github/workflows/installer-check.yml']
+    paths: ['installer', 'tests/**', 'tui/**', 'tools/**', '.github/workflows/installer-check.yml']
 
 permissions:
   contents: read
@@ -42,10 +42,32 @@ jobs:
           # Unknown arguments must fail
           if ./installer --no-such-flag >/dev/null 2>&1; then exit 1; fi
 
+  tui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Versions match
+        run: |
+          v=$(sed -n 's/^VERSION="\(.*\)"$/\1/p' installer | head -1)
+          t=$(sed -n 's/^version = "\(.*\)"$/\1/p' tui/Cargo.toml | head -1)
+          [ "$v" = "$t" ] || { echo "installer is $v, tui/Cargo.toml is $t"; exit 1; }
+
+      - name: Test
+        working-directory: tui
+        run: cargo test --locked
+
   e2e:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Build the TUI the scenarios drive (static)
+        working-directory: tui
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          pip install --quiet ziglang cargo-zigbuild
+          cargo zigbuild --release --locked --target x86_64-unknown-linux-musl
 
       - name: End-to-end scenarios (containers, stubbed API)
         run: tests/e2e/run.sh

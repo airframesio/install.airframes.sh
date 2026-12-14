@@ -1,0 +1,1584 @@
+//! Screens and state: the home list, the settings form and the live install.
+
+use crate::ansi;
+use crate::catalog;
+use crate::engine::{self, Detect, Engine, Run};
+use crate::intro;
+use crate::theme;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
+use ratatui::Frame;
+use std::collections::BTreeSet;
+use std::time::Instant;
+
+const DECODERS: [(&str, &str, &str); 4] = [
+    ("acarsdec", "acarsdec", "VHF ACARS decoder, fed to Airframes. Built for this machine or installed from a ready-made binary."),
+    ("dumpvdl2", "dumpvdl2", "VDL Mode 2 decoder, fed to Airframes."),
+    ("dumphfdl", "dumphfdl", "HF Data Link decoder, fed to Airframes. Needs an HF-capable SDR and antenna."),
+    ("vdlm2dec", "vdlm2dec", "VDL Mode 2 decoder, an alternative to dumpvdl2."),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Screen {
+    Home,
+    Config,
+    Run,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Action {
+    Status,
+    Update,
+    Fix,
+    SignIn,
+    AutoUpdate(bool),
+    RestoreDecoders,
+    Uninstall,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Header,
+    Xng,
+    Adsb,
+    Decoder(String),
+    App(String),
+    Action(Action),
+}
+
+#[derive(Clone, Debug)]
+pub struct Item {
+    pub kind: Kind,
+    pub title: String,
+    pub tag: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FKind {
+    Header,
+    Text,
+    Choice(Vec<(String, String)>),
+    Button,
+}
+
+#[derive(Clone, Debug)]
+pub struct Field {
+    pub id: String,
+    pub label: String,
+    pub value: String,
+    pub kind: FKind,
+    pub help: String,
+    pub required: bool,
+}
+
+impl Field {
+    fn header(label: &str) -> Field {
+        Field { id: String::new(), label: label.into(), value: String::new(), kind: FKind::Header, help: String::new(), required: false }
+    }
+    fn text(id: &str, label: &str, value: &str, help: &str, required: bool) -> Field {
+        Field { id: id.into(), label: label.into(), value: value.into(), kind: FKind::Text, help: help.into(), required }
+    }
+    fn choice(id: &str, label: &str, value: &str, options: Vec<(String, String)>, help: &str) -> Field {
+        Field { id: id.into(), label: label.into(), value: value.into(), kind: FKind::Choice(options), help: help.into(), required: false }
+    }
+    fn shown(&self) -> String {
+        match &self.kind {
+            FKind::Choice(opts) => opts.iter().find(|(v, _)| *v == self.value).map(|(_, l)| l.clone()).unwrap_or_else(|| self.value.clone()),
+            _ => self.value.clone(),
+        }
+    }
+}
+
+pub enum ConfirmAction {
+    Run { title: String, args: Vec<String>, sudo: bool },
+    Kill,
+}
+
+pub struct Confirm {
+    pub text: String,
+    pub action: ConfirmAction,
+}
+
+pub struct Pending {
+    pub title: String,
+    pub args: Vec<String>,
+}
+
+pub struct App {
+    pub engine: Engine,
+    pub catalog: Vec<catalog::App>,
+    pub det: Detect,
+    pub version: String,
+    pub screen: Screen,
+    pub started: Instant,
+    pub quit: bool,
+    pub message: String,
+    pub confirm: Option<Confirm>,
+    /// A run waiting for administrator rights (asked outside the TUI)
+    pub pending_sudo: Option<Pending>,
+
+    pub items: Vec<Item>,
+    pub cursor: usize,
+    scroll: usize,
+    pub sel_xng: bool,
+    pub sel_adsb: bool,
+    pub sel_dec: BTreeSet<String>,
+    pub sel_apps: BTreeSet<String>,
+
+    pub fields: Vec<Field>,
+    pub fcur: usize,
+    fscroll: usize,
+    pub editing: Option<String>,
+
+    run: Option<Run>,
+    pub run_title: String,
+    pub log: Vec<Line<'static>>,
+    raw: Vec<String>,
+    pub steps: Vec<String>,
+    pub exit: Option<i32>,
+    log_up: usize,
+    log_width: usize,
+    run_started: Instant,
+    run_secs: u64,
+    pub log_path: String,
+    last_keepalive: Instant,
+}
+
+pub fn job_label(job: &str) -> &'static str {
+    match job {
+        "acars" => "ACARS (VHF), fed to Airframes",
+        "vdl2" => "VDL Mode 2, fed to Airframes",
+        "hfdl" => "HFDL (HF), fed to Airframes",
+        "airband" => "Airband voice, fed to Airframes ATC",
+        "ais" => "AIS ships, fed to Airframes",
+        "adsb" => "ADS-B 1090 MHz",
+        "uat" => "UAT 978 MHz (US ADS-B)",
+        "sonde" => "Weather balloons (radiosondes)",
+        "iridium" => "Iridium (needs an L-band antenna)",
+        "std-c" => "Inmarsat STD-C / EGC (L-band)",
+        "ads-l" => "ADS-L light aircraft (868 MHz)",
+        "vdes" => "VDES ASM maritime data",
+        "dsc" => "DSC maritime calling (HF)",
+        "navtex" => "NAVTEX maritime broadcasts",
+        "sarsat" => "COSPAS-SARSAT beacons (406 MHz)",
+        "aprs" => "APRS amateur packet",
+        "meshtastic" => "Meshtastic LoRa mesh",
+        "meshcore" => "MeshCore LoRa mesh",
+        "fanet" => "FANET paragliders and weather",
+        "pocsag" => "POCSAG paging",
+        "flex" => "FLEX paging",
+        "eot" => "Rail end-of-train telemetry",
+        "atcs" => "Rail ATCS control traffic",
+        "itc" => "Rail ITC train control (220 MHz)",
+        "time" => "Time stations (WWV, DCF77, ...)",
+        "rid-wifi" => "Drone Remote ID over Wi-Fi",
+        "dji-droneid" => "DJI DroneID",
+        "drone-link" => "Drone control and video links",
+        "fpv" => "Analog FPV video (5.8 GHz)",
+        "analog-video" => "Analog video, PAL/NTSC",
+        "ble" => "Bluetooth LE advertising",
+        "ble5" => "Bluetooth 5 long range",
+        "bt-classic" => "Bluetooth Classic devices",
+        "keep-adsb" => "Leave it to the ADS-B decoder using it",
+        "keep-old" => "Leave it to the decoder set up before",
+        "off" => "Don't use it",
+        _ => "",
+    }
+}
+
+/// Settings the installer fills in from the receiver position.
+fn is_position_key(key: &str) -> bool {
+    matches!(key, "READSB_LAT" | "READSB_LON" | "LAT" | "LONG" | "ADSB_LAT" | "ADSB_LON" | "ALT")
+}
+
+/// Settings the installer works out itself unless a value is given.
+fn is_auto_key(key: &str) -> bool {
+    matches!(key, "BEASTHOST" | "ADSB_URL")
+}
+
+/// What a text setting starts as in the form.
+fn field_default(cf: &catalog::Field) -> String {
+    if is_auto_key(&cf.key) {
+        String::new()
+    } else if cf.kind == "select" && cf.default.is_empty() {
+        cf.options.first().cloned().unwrap_or_default()
+    } else {
+        cf.default.clone()
+    }
+}
+
+/// Breaks a styled line into rows of at most `width` cells; continuation
+/// rows are indented to sit under the text.
+fn wrap(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
+    use ratatui::text::Span as S;
+    let total: usize = line.spans.iter().map(|s| s.content.chars().count()).sum();
+    if total <= width {
+        return vec![line];
+    }
+    let mut rows: Vec<Line<'static>> = Vec::new();
+    let mut cur: Vec<S<'static>> = Vec::new();
+    let mut used = 0usize;
+    for span in line.spans {
+        let mut text = String::new();
+        for ch in span.content.chars() {
+            if used == width {
+                if !text.is_empty() {
+                    cur.push(S::styled(std::mem::take(&mut text), span.style));
+                }
+                rows.push(Line::from(std::mem::take(&mut cur)));
+                cur.push(S::raw("    "));
+                used = 4;
+            }
+            text.push(ch);
+            used += 1;
+        }
+        if !text.is_empty() {
+            cur.push(S::styled(text, span.style));
+        }
+    }
+    if !cur.is_empty() {
+        rows.push(Line::from(cur));
+    }
+    rows
+}
+
+fn opt(v: &str, l: &str) -> (String, String) {
+    (v.to_string(), l.to_string())
+}
+
+impl App {
+    pub fn new(engine: Engine, version: &str) -> App {
+        let now = Instant::now();
+        let mut app = App {
+            engine,
+            catalog: catalog::load(),
+            det: Detect::default(),
+            version: version.to_string(),
+            screen: Screen::Home,
+            started: now,
+            quit: false,
+            message: String::new(),
+            confirm: None,
+            pending_sudo: None,
+            items: Vec::new(),
+            cursor: 0,
+            scroll: 0,
+            sel_xng: false,
+            sel_adsb: false,
+            sel_dec: BTreeSet::new(),
+            sel_apps: BTreeSet::new(),
+            fields: Vec::new(),
+            fcur: 0,
+            fscroll: 0,
+            editing: None,
+            run: None,
+            run_title: String::new(),
+            log: Vec::new(),
+            raw: Vec::new(),
+            steps: Vec::new(),
+            exit: None,
+            log_up: 0,
+            log_width: 96,
+            run_started: now,
+            run_secs: 0,
+            log_path: String::new(),
+            last_keepalive: now,
+        };
+        app.build_items();
+        app
+    }
+
+    pub fn set_detect(&mut self, det: Detect) {
+        self.det = det;
+        let first = self.items.is_empty() || self.items.iter().all(|i| i.kind != Kind::Xng || self.cursor == 0);
+        self.build_items();
+        if first {
+            // A new machine: the station is the suggestion
+            self.sel_xng = self.det.xng.is_empty() && self.sel_dec.is_empty() && self.sel_apps.is_empty() && !self.sel_adsb;
+            self.cursor = self.items.iter().position(|i| i.kind == Kind::Xng).unwrap_or(0);
+        }
+        self.cursor = self.cursor.min(self.items.len().saturating_sub(1));
+    }
+
+    fn app(&self, id: &str) -> Option<&catalog::App> {
+        self.catalog.iter().find(|a| a.id == id)
+    }
+
+    fn build_items(&mut self) {
+        let d = &self.det;
+        let mut items = vec![Item { kind: Kind::Header, title: "AIRFRAMES STATION".into(), tag: String::new() }];
+        let xng_tag = if d.xng.is_empty() {
+            "recommended".to_string()
+        } else {
+            format!("installed {} · {}", d.xng_version, d.xng_state)
+        };
+        items.push(Item { kind: Kind::Xng, title: "xng station".into(), tag: xng_tag });
+        items.push(Item { kind: Kind::Adsb, title: "ADS-B for Airframes' partners".into(), tag: String::new() });
+        items.push(Item { kind: Kind::Header, title: "CLASSIC DECODERS".into(), tag: String::new() });
+        for (id, name, _) in DECODERS {
+            let running = d.decoders.iter().any(|x| x.contains(id));
+            items.push(Item { kind: Kind::Decoder(id.into()), title: name.into(), tag: if running { "running".into() } else { String::new() } });
+        }
+        let mut group = String::new();
+        for a in &self.catalog {
+            if a.group != group {
+                group = a.group.clone();
+                items.push(Item { kind: Kind::Header, title: format!("APPS · {}", group.to_uppercase()), tag: String::new() });
+            }
+            let state = d.apps.get(&a.id).map(String::as_str).unwrap_or("none");
+            let tag = if state != "none" {
+                match d.app_how.get(&a.id) {
+                    Some(how) => format!("{state} · {how}"),
+                    None => state.to_string(),
+                }
+            } else if d.native && !d.app_native.contains(&a.id) {
+                "Docker only".to_string()
+            } else {
+                String::new()
+            };
+            items.push(Item { kind: Kind::App(a.id.clone()), title: a.name.clone(), tag });
+        }
+        items.push(Item { kind: Kind::Header, title: "THIS STATION".into(), tag: String::new() });
+        let act = |a: Action, t: &str| Item { kind: Kind::Action(a), title: t.into(), tag: String::new() };
+        items.push(act(Action::Status, "Status report"));
+        if !d.xng.is_empty() {
+            items.push(act(Action::Update, "Update xng"));
+            items.push(act(Action::Fix, "Find and fix problems"));
+            items.push(act(Action::SignIn, "Sign in to Airframes"));
+            items.push(act(Action::AutoUpdate(!d.auto_update), if d.auto_update { "Turn weekly updates off" } else { "Turn weekly updates on" }));
+            items.push(act(Action::RestoreDecoders, "Switch back to the old decoders"));
+            items.push(act(Action::Uninstall, "Remove the xng station"));
+        }
+        self.items = items;
+    }
+
+    pub fn selected_count(&self) -> usize {
+        self.sel_xng as usize + self.sel_adsb as usize + self.sel_dec.len() + self.sel_apps.len()
+    }
+
+    fn is_selected(&self, k: &Kind) -> bool {
+        match k {
+            Kind::Xng => self.sel_xng,
+            Kind::Adsb => self.sel_adsb,
+            Kind::Decoder(id) => self.sel_dec.contains(id),
+            Kind::App(id) => self.sel_apps.contains(id),
+            _ => false,
+        }
+    }
+
+    fn toggle(&mut self) {
+        let kind = self.items[self.cursor].kind.clone();
+        self.message.clear();
+        match kind {
+            Kind::Xng => {
+                self.sel_xng = !self.sel_xng;
+                if self.sel_xng && !self.sel_dec.is_empty() {
+                    self.sel_dec.clear();
+                    self.message = "xng decodes ACARS, VDL2 and HFDL itself, so the separate decoders were unticked.".into();
+                }
+            }
+            Kind::Adsb => self.sel_adsb = !self.sel_adsb,
+            Kind::Decoder(id) => {
+                if !self.sel_dec.remove(&id) {
+                    self.sel_dec.insert(id);
+                    if self.sel_xng {
+                        self.sel_xng = false;
+                        self.message = "The separate decoders and xng want the same SDRs, so xng was unticked.".into();
+                    }
+                }
+            }
+            Kind::App(id) => {
+                if !self.sel_apps.remove(&id) {
+                    self.sel_apps.insert(id);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn step_cursor(&mut self, delta: i32) {
+        let n = self.items.len() as i32;
+        let mut c = self.cursor as i32;
+        for _ in 0..n {
+            c = (c + delta).rem_euclid(n);
+            if self.items[c as usize].kind != Kind::Header {
+                break;
+            }
+        }
+        self.cursor = c as usize;
+    }
+
+    // ---- settings form --------------------------------------------------
+
+    fn sdr_key(&self, i: usize) -> String {
+        let s = &self.det.sdrs[i];
+        let unique = self.det.sdrs.iter().filter(|o| o.serial == s.serial).count() == 1;
+        if s.serial != "unknown" && !s.serial.is_empty() && unique {
+            s.serial.clone()
+        } else {
+            i.to_string()
+        }
+    }
+
+    pub fn build_fields(&mut self) {
+        let d = self.det.clone();
+        let mut f: Vec<Field> = Vec::new();
+        let yes_no = |y: &str, n: &str| vec![opt("yes", y), opt("no", n)];
+        let mut taken: Vec<usize> = Vec::new();
+
+        if !self.sel_apps.is_empty() {
+            // Native or Docker is the user's call, so it is the first thing asked
+            f.push(Field::header("How the apps run"));
+            if d.native {
+                f.push(Field::choice(
+                    "apps.method",
+                    "Run the apps",
+                    "native",
+                    vec![opt("native", "Natively, no Docker"), opt("docker", "In Docker containers")],
+                    "Natively, each app is installed straight onto this machine and runs as a system service: nothing to do with Docker. In Docker, each app runs in its own container, kept apart from the rest of the system; the installer sets Docker up if it isn't here.",
+                ));
+                let only = self.docker_only_selected();
+                if !only.is_empty() {
+                    f.push(Field::choice(
+                        "apps.dockeronly",
+                        "Docker-only apps",
+                        "skip",
+                        vec![opt("skip", "Leave them out"), opt("docker", "Install them with Docker")],
+                        &format!("{} only come as Docker containers; their makers publish no native install. This only matters when the apps run natively: leave them out, or let just these use Docker.", only.join(", ")),
+                    ));
+                }
+            } else {
+                f.push(Field::choice(
+                    "apps.method",
+                    "Run the apps",
+                    "docker",
+                    vec![opt("docker", "In Docker containers")],
+                    "Native app installs need Debian, Ubuntu or Raspberry Pi OS with systemd. On this system the apps run in Docker containers; the installer sets Docker up if it isn't here.",
+                ));
+            }
+        }
+        // Apps first, so their SDRs are known when xng's are listed
+        let mut app_fields: Vec<Field> = Vec::new();
+        let mut wants_position = self.sel_xng || self.sel_adsb;
+        for id in self.sel_apps.clone() {
+            let Some(a) = self.app(&id).cloned() else { continue };
+            app_fields.push(Field::header(&a.name));
+            for cf in &a.fields {
+                if is_position_key(&cf.key) {
+                    wants_position = true;
+                    continue;
+                }
+                let fid = format!("app.{}.{}", a.id, cf.key);
+                match cf.kind.as_str() {
+                    "sdr" => {
+                        let mut opts: Vec<(String, String)> = Vec::new();
+                        let mut pick = String::new();
+                        for (i, s) in d.sdrs.iter().enumerate() {
+                            if !a.sdr_types.contains(&s.kind) {
+                                continue;
+                            }
+                            let mut label = format!("{} {}", s.name, s.serial);
+                            if !s.busy.is_empty() {
+                                label.push_str(&format!(" (used by {})", s.busy));
+                            }
+                            opts.push((self.sdr_key(i), label));
+                            if s.busy.is_empty() && !taken.contains(&i) {
+                                pick = self.sdr_key(i);
+                            }
+                        }
+                        if !cf.required || opts.is_empty() {
+                            opts.insert(0, opt("", if d.sdrs.is_empty() { "No SDR plugged in yet" } else { "None" }));
+                            if !cf.required {
+                                pick.clear();
+                            }
+                        }
+                        if let Some(i) = (0..d.sdrs.len()).find(|i| self.sdr_key(*i) == pick && !pick.is_empty()) {
+                            taken.push(i);
+                        }
+                        app_fields.push(Field::choice(&fid, &cf.label, &pick, opts, &cf.help));
+                    }
+                    "select" if !cf.options.is_empty() => {
+                        let opts = cf.options.iter().map(|o| opt(o, o)).collect();
+                        app_fields.push(Field::choice(&fid, &cf.label, &field_default(cf), opts, &cf.help));
+                    }
+                    _ => {
+                        let mut help = cf.help.clone();
+                        if is_auto_key(&cf.key) {
+                            help.push_str(" Leave it blank and the installer points it at the ADS-B decoder on this machine (xng, readsb or Ultrafeeder).");
+                        }
+                        app_fields.push(Field::text(&fid, &cf.label, &field_default(cf), &help, cf.required))
+                    }
+                }
+            }
+        }
+
+        if self.sel_xng {
+            f.push(Field::header("Airframes station (xng)"));
+            if d.signin.is_empty() {
+                f.push(Field::choice(
+                    "xng.signin",
+                    "Sign in to Airframes",
+                    "yes",
+                    yes_no("Yes (code on the website)", "Not now"),
+                    "Signing in puts the station on your Airframes account right away and lets airband audio feed Airframes ATC. The install shows a link and a short code to enter on the website. Without it your feed still counts, and you can claim the station later.",
+                ));
+            } else {
+                f.push(Field::choice(
+                    "xng.signin",
+                    "Airframes account",
+                    "keep",
+                    vec![opt("keep", &format!("Signed in as {}", d.signin)), opt("yes", "Sign in again")],
+                    "This machine is already signed in from an earlier run.",
+                ));
+            }
+            f.push(Field::text(
+                "xng.station",
+                "Station ID",
+                &d.station,
+                &format!("Names your feed on Airframes; xng adds the mode, so ACARS feeds as <ID>-ACARS. Letters, digits, - and _. Leave it blank and the installer suggests one from your account and this machine's name ({}).", d.hostname.to_uppercase()),
+                false,
+            ));
+            if d.sdrs.is_empty() {
+                f.push(Field::choice("", "SDRs", "", vec![opt("", "None plugged in yet")], "xng is set up anyway. Plug an SDR in and run the installer again to choose its job."));
+            }
+            for (i, s) in d.sdrs.iter().enumerate() {
+                let mut opts = vec![opt(&s.default_job, job_label(&s.default_job))];
+                for j in &s.jobs {
+                    if *j != s.default_job {
+                        opts.push(opt(j, job_label(j)));
+                    }
+                }
+                let mut help = format!("What xng does with this {} (serial {}). xng picks the channels from its built-in plans.", s.name, s.serial);
+                if !s.busy.is_empty() {
+                    help.push_str(&format!(" {} is using it now.", s.busy));
+                }
+                f.push(Field::choice(&format!("xng.sdr.{i}"), &format!("{} {}", s.name, s.serial), &s.default_job, opts, &help));
+            }
+            f.push(Field::choice(
+                "xng.autoupdate",
+                "Weekly updates",
+                if d.xng.is_empty() || d.auto_update { "yes" } else { "no" },
+                yes_no("Update xng automatically", "I'll update it myself"),
+                "A systemd timer moves xng to the newest release once a week and keeps your configuration.",
+            ));
+            if !d.decoders.is_empty() {
+                f.push(Field::choice(
+                    "xng.takeover",
+                    "Decoders already here",
+                    "yes",
+                    yes_no("xng takes over from them", "Leave them running"),
+                    &format!("Found: {}. xng can take over their SDRs, station names, gain and frequencies, and stop them without removing them. You can switch back at any time.", d.decoders.join(", ")),
+                ));
+            }
+        }
+
+        if wants_position {
+            f.push(Field::header("Receiver position"));
+            let need = self.sel_adsb;
+            f.push(Field::text("lat", "Latitude", "", "Decimal degrees, for example 38.6800. Puts the station on the map (rounded), finds airband channels near you and centers maps.", need));
+            f.push(Field::text("lon", "Longitude", "", "Decimal degrees, for example -120.9900. West is negative.", need));
+            if self.sel_adsb {
+                f.push(Field::text("alt", "Antenna altitude", "", "Above sea level, for example 120m or 394ft. MLAT needs it.", true));
+            }
+        }
+
+        if self.sel_adsb {
+            f.push(Field::header("ADS-B for Airframes' partners"));
+            f.push(Field::text("adsb.name", "Name on the MLAT map", &d.hostname, "Shown on Airplanes.Live's MLAT map.", false));
+            f.push(Field::text("adsb.pwkey", "Plane Watch API key", "", "Optional. Make a feeder at atc.plane.watch to get one; blank feeds Airplanes.Live only.", false));
+        }
+
+        if !self.sel_dec.is_empty() {
+            f.push(Field::header("Classic decoders"));
+            f.push(Field::choice(
+                "dec.method",
+                "Install from",
+                "binary",
+                vec![opt("binary", "Ready-made binaries"), opt("source", "Source, compiled here"), opt("docker", "Docker containers")],
+                "Binaries are quickest. Compiling takes a while on a small machine.",
+            ));
+            let region = if d.region.is_empty() { "north_america".to_string() } else { d.region.clone() };
+            f.push(Field::choice(
+                "dec.region",
+                "Region",
+                &region,
+                vec![opt("north_america", "North America"), opt("europe", "Europe"), opt("asia_pacific", "Asia Pacific")],
+                "Picks the frequencies to listen on.",
+            ));
+            f.push(Field::choice("dec.sdr", "SDR type", "rtlsdr", vec![opt("rtlsdr", "RTL-SDR"), opt("airspy", "Airspy"), opt("sdrplay", "SDRplay")], ""));
+            f.push(Field::text("dec.station", "Station ID", "", "From your station page on airframes.io. Blank feeds without one.", false));
+        }
+
+        f.extend(app_fields);
+
+        f.push(Field::header("Finish"));
+        f.push(Field::choice(
+            "report",
+            "Install report",
+            "no",
+            vec![opt("no", "Don't send"), opt("yes", "Send it")],
+            "Helps fix installs that fail. It holds the installer version, OS, architecture, SDR types, modes and the step that failed; nothing that identifies you or the station.",
+        ));
+        f.push(Field { id: "install".into(), label: "Install now".into(), value: String::new(), kind: FKind::Button, help: "Starts the install. You can watch every step, and nothing is removed.".into(), required: false });
+
+        self.fields = f;
+        self.fcur = self.fields.iter().position(|x| x.kind != FKind::Header).unwrap_or(0);
+        self.fscroll = 0;
+        self.editing = None;
+    }
+
+    /// Names of the ticked apps that have no native install here
+    fn docker_only_selected(&self) -> Vec<String> {
+        self.sel_apps.iter().filter(|id| !self.det.app_native.contains(id)).filter_map(|id| self.app(id).map(|a| a.name.clone())).collect()
+    }
+
+    /// native or docker for a ticked app, or None when it is being left out
+    fn app_runs(&self, id: &str) -> Option<&'static str> {
+        if self.value("apps.method") == "docker" || !self.det.native {
+            Some("docker")
+        } else if self.det.app_native.iter().any(|a| a == id) {
+            Some("native")
+        } else if self.value("apps.dockeronly") == "docker" {
+            Some("docker")
+        } else {
+            None
+        }
+    }
+
+    fn value(&self, id: &str) -> String {
+        self.fields.iter().find(|f| f.id == id).map(|f| f.value.trim().to_string()).unwrap_or_default()
+    }
+
+    /// The SDR an app setting holds, as an index into the detected SDRs.
+    fn app_sdr_indexes(&self) -> Vec<(usize, String)> {
+        let mut out = Vec::new();
+        for f in &self.fields {
+            if !f.id.starts_with("app.") || f.value.is_empty() {
+                continue;
+            }
+            let mut parts = f.id.splitn(3, '.');
+            let (_, app, key) = (parts.next(), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+            let is_sdr = self.app(app).map(|a| a.fields.iter().any(|c| c.key == key && c.kind == "sdr")).unwrap_or(false);
+            // An app being left out holds no SDR
+            if !is_sdr || self.app_runs(app).is_none() {
+                continue;
+            }
+            if let Some(i) = (0..self.det.sdrs.len()).find(|i| self.sdr_key(*i) == f.value) {
+                let name = self.app(app).map(|a| a.name.clone()).unwrap_or_default();
+                out.push((i, name));
+            }
+        }
+        out
+    }
+
+    /// The installer's arguments for what was chosen, or the field to fix.
+    pub fn build_args(&self) -> Result<Vec<String>, (usize, String)> {
+        for (i, f) in self.fields.iter().enumerate() {
+            if f.required && f.kind == FKind::Text && f.value.trim().is_empty() {
+                return Err((i, format!("{} is needed.", f.label)));
+            }
+        }
+        let coord = |id: &str, max: f64| -> Result<String, (usize, String)> {
+            let v = self.value(id);
+            if v.is_empty() {
+                return Ok(v);
+            }
+            match v.parse::<f64>() {
+                Ok(x) if x.abs() <= max => Ok(v),
+                _ => Err((self.fields.iter().position(|f| f.id == id).unwrap_or(0), format!("That isn't a {}: use decimal degrees.", if max > 90.0 { "longitude" } else { "latitude" }))),
+            }
+        };
+        let (lat, lon) = (coord("lat", 90.0)?, coord("lon", 180.0)?);
+        if lat.is_empty() != lon.is_empty() {
+            let i = self.fields.iter().position(|f| f.id == if lat.is_empty() { "lat" } else { "lon" }).unwrap_or(0);
+            return Err((i, "Give both latitude and longitude, or neither.".into()));
+        }
+
+        let mut a: Vec<String> = vec!["-y".into()];
+        a.push(if self.value("report") == "yes" { "--report".into() } else { "--no-report".into() });
+        if !lat.is_empty() {
+            a.extend(["--lat".into(), lat, "--lon".into(), lon]);
+        }
+        if self.sel_xng {
+            a.push("xng".into());
+            match self.value("xng.signin").as_str() {
+                "yes" => a.push("--sign-in".into()),
+                "no" => a.push("--no-sign-in".into()),
+                _ => {}
+            }
+            let station = self.value("xng.station");
+            if !station.is_empty() {
+                if !station.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') || station.len() > 40 {
+                    let i = self.fields.iter().position(|f| f.id == "xng.station").unwrap_or(0);
+                    return Err((i, "A station ID uses letters, digits, - and _ only (40 at most).".into()));
+                }
+                a.extend(["--station-id".into(), station]);
+            }
+            let taken: Vec<usize> = self.app_sdr_indexes().into_iter().map(|(i, _)| i).collect();
+            let mut modes = Vec::new();
+            for (i, s) in self.det.sdrs.iter().enumerate() {
+                let v = self.value(&format!("xng.sdr.{i}"));
+                if taken.contains(&i) || v.is_empty() || v == s.default_job || v.starts_with("keep-") {
+                    continue;
+                }
+                modes.push(format!("{}={}", self.sdr_key(i), v));
+            }
+            if !modes.is_empty() {
+                a.extend(["--modes".into(), modes.join(",")]);
+            }
+            a.push(if self.value("xng.autoupdate") == "no" { "--no-auto-update".into() } else { "--auto-update".into() });
+            if self.value("xng.takeover") == "no" {
+                a.push("--keep-old-decoders".into());
+            }
+        }
+        if self.sel_adsb {
+            a.push("adsb".into());
+            a.extend(["--alt".into(), self.value("alt")]);
+            let name = self.value("adsb.name");
+            if !name.is_empty() {
+                a.extend(["--mlat-name".into(), name]);
+            }
+            let key = self.value("adsb.pwkey");
+            if !key.is_empty() {
+                a.extend(["--planewatch-key".into(), key]);
+            }
+        }
+        if !self.sel_dec.is_empty() {
+            a.extend(self.sel_dec.iter().cloned());
+            a.extend(["--method".into(), self.value("dec.method"), "--region".into(), self.value("dec.region"), "--sdr".into(), self.value("dec.sdr")]);
+            let station = self.value("dec.station");
+            if !station.is_empty() && !self.sel_xng {
+                a.extend(["--station-id".into(), station]);
+            }
+        }
+        // Two apps can't share one SDR
+        let held = self.app_sdr_indexes();
+        for (n, (i, name)) in held.iter().enumerate() {
+            if let Some((_, other)) = held[..n].iter().find(|(j, _)| j == i) {
+                let key = self.sdr_key(*i);
+                let at = self.fields.iter().rposition(|f| f.id.starts_with("app.") && f.value == key).unwrap_or(0);
+                return Err((at, format!("{other} and {name} are both set to the same SDR. Give each one of its own.")));
+            }
+        }
+        if !self.sel_apps.is_empty() {
+            let method = if self.value("apps.method") == "docker" || !self.det.native {
+                "docker"
+            } else if self.value("apps.dockeronly") == "docker" {
+                "auto"
+            } else {
+                "native"
+            };
+            a.extend(["--app-method".into(), method.into()]);
+            if !self.sel_xng && !self.sel_adsb && self.sel_dec.is_empty() && self.sel_apps.iter().all(|id| self.app_runs(id).is_none()) {
+                let at = self.fields.iter().position(|f| f.id == "apps.dockeronly").unwrap_or(0);
+                return Err((at, "Everything ticked only comes as a Docker container. Choose Docker here, or go back and tick something else.".into()));
+            }
+        }
+        for id in &self.sel_apps {
+            if self.app_runs(id).is_none() {
+                continue;
+            }
+            a.push(id.clone());
+            let Some(app) = self.app(id) else { continue };
+            for cf in &app.fields {
+                let fid = format!("app.{}.{}", id, cf.key);
+                let Some(f) = self.fields.iter().find(|f| f.id == fid) else { continue };
+                let v = f.value.trim();
+                if v.is_empty() || (v == field_default(cf) && cf.kind != "sdr") {
+                    continue;
+                }
+                a.extend(["--set".into(), format!("{}.{}={}", id, cf.key, v)]);
+            }
+        }
+        Ok(a)
+    }
+
+    fn step_field(&mut self, delta: i32) {
+        let n = self.fields.len() as i32;
+        let mut c = self.fcur as i32;
+        for _ in 0..n {
+            c = (c + delta).rem_euclid(n);
+            if self.fields[c as usize].kind != FKind::Header {
+                break;
+            }
+        }
+        self.fcur = c as usize;
+    }
+
+    fn cycle(&mut self, delta: i32) {
+        let f = &mut self.fields[self.fcur];
+        if let FKind::Choice(opts) = &f.kind {
+            if opts.is_empty() {
+                return;
+            }
+            let i = opts.iter().position(|(v, _)| *v == f.value).unwrap_or(0) as i32;
+            f.value = opts[(i + delta).rem_euclid(opts.len() as i32) as usize].0.clone();
+        }
+    }
+
+    // ---- running the installer -----------------------------------------
+
+    fn request_run(&mut self, title: &str, args: Vec<String>, sudo: bool) {
+        if sudo && !engine::sudo_ready() {
+            if !engine::has_sudo() {
+                self.message = "This needs administrator rights, and sudo isn't installed. Run the installer as root.".into();
+                return;
+            }
+            self.pending_sudo = Some(Pending { title: title.into(), args });
+            return;
+        }
+        self.start_run(title, args);
+    }
+
+    pub fn start_run(&mut self, title: &str, args: Vec<String>) {
+        self.log.clear();
+        self.raw.clear();
+        self.steps.clear();
+        self.exit = None;
+        self.log_up = 0;
+        self.log_path.clear();
+        self.run_title = title.to_string();
+        self.run_started = Instant::now();
+        self.last_keepalive = Instant::now();
+        self.message.clear();
+        match self.engine.run(&args, self.log_width.clamp(40, 200) as u16) {
+            Ok(r) => {
+                self.run = Some(r);
+                self.screen = Screen::Run;
+            }
+            Err(e) => self.message = format!("The installer couldn't be started: {e}"),
+        }
+    }
+
+    /// Takes in new output; called on every tick.
+    pub fn tick(&mut self) {
+        let Some(run) = self.run.as_mut() else { return };
+        let mut got = Vec::new();
+        let mut closed = false;
+        loop {
+            match run.lines.try_recv() {
+                Ok(l) => got.push(l),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    closed = true;
+                    break;
+                }
+            }
+        }
+        for l in got {
+            let plain = ansi::strip(&l);
+            if let Some(step) = plain.strip_prefix("==> ") {
+                self.steps.push(step.trim().to_string());
+            }
+            self.raw.push(plain);
+            for row in wrap(ansi::parse(&l), self.log_width.max(20)) {
+                self.log.push(row);
+                if self.log_up > 0 {
+                    self.log_up += 1;
+                }
+            }
+        }
+        if closed {
+            let code = self.run.as_mut().and_then(|r| r.child.wait().ok()).and_then(|s| s.code()).unwrap_or(1);
+            self.run = None;
+            self.exit = Some(code);
+            self.run_secs = self.run_started.elapsed().as_secs();
+            self.save_log();
+        } else if self.last_keepalive.elapsed().as_secs() >= 60 {
+            self.last_keepalive = Instant::now();
+            std::thread::spawn(engine::sudo_keepalive);
+        }
+    }
+
+    fn save_log(&mut self) {
+        use std::os::unix::fs::OpenOptionsExt;
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let path = std::env::temp_dir().join(format!("airframes-installer-{secs}-{}.log", std::process::id()));
+        let text = self.raw.join("\n") + "\n";
+        if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path) {
+            if std::io::Write::write_all(&mut f, text.as_bytes()).is_ok() {
+                self.log_path = path.display().to_string();
+            }
+        }
+    }
+
+    pub fn running(&self) -> bool {
+        self.run.is_some()
+    }
+
+    fn kill(&mut self) {
+        if let Some(r) = self.run.as_mut() {
+            let _ = r.child.kill();
+        }
+    }
+
+    fn do_action(&mut self, a: Action) {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<String>>();
+        match a {
+            Action::Status => self.request_run("Status report", s(&["status"]), false),
+            Action::Update => self.request_run("Updating xng", s(&["-y", "--no-report", "update"]), true),
+            Action::Fix => self.request_run("Finding and fixing problems", s(&["-y", "--no-report", "fix"]), true),
+            Action::SignIn => self.request_run("Signing in to Airframes", s(&["--no-report", "sign-in"]), true),
+            Action::AutoUpdate(on) => self.request_run("Weekly updates", s(&["auto-update", if on { "on" } else { "off" }]), true),
+            Action::RestoreDecoders => {
+                self.confirm = Some(Confirm {
+                    text: "Stop xng and start the decoders it took over again?".into(),
+                    action: ConfirmAction::Run { title: "Switching back to the old decoders".into(), args: s(&["-y", "--no-report", "restore-decoders"]), sudo: true },
+                })
+            }
+            Action::Uninstall => {
+                self.confirm = Some(Confirm {
+                    text: "Remove the xng station? Its configuration and sign-in stay, so setting it up again is quick.".into(),
+                    action: ConfirmAction::Run { title: "Removing the xng station".into(), args: s(&["-y", "--no-report", "uninstall"]), sudo: true },
+                })
+            }
+        }
+    }
+
+    // ---- keys -----------------------------------------------------------
+
+    pub fn key(&mut self, k: KeyEvent) {
+        let ctrl_c = k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c');
+        if let Some(c) = self.confirm.take() {
+            match k.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => match c.action {
+                    ConfirmAction::Run { title, args, sudo } => self.request_run(&title, args, sudo),
+                    ConfirmAction::Kill => self.kill(),
+                },
+                _ => {}
+            }
+            return;
+        }
+        match self.screen {
+            Screen::Home => self.key_home(k, ctrl_c),
+            Screen::Config => self.key_config(k, ctrl_c),
+            Screen::Run => self.key_run(k, ctrl_c),
+        }
+    }
+
+    fn key_home(&mut self, k: KeyEvent, ctrl_c: bool) {
+        if ctrl_c {
+            self.quit = true;
+            return;
+        }
+        match k.code {
+            KeyCode::Char('q') | KeyCode::Esc => self.quit = true,
+            KeyCode::Up | KeyCode::Char('k') => self.step_cursor(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.step_cursor(1),
+            KeyCode::PageUp => (0..8).for_each(|_| self.step_cursor(-1)),
+            KeyCode::PageDown => (0..8).for_each(|_| self.step_cursor(1)),
+            KeyCode::Home => {
+                self.cursor = 0;
+                self.step_cursor(1)
+            }
+            KeyCode::End => {
+                self.cursor = self.items.len() - 1;
+            }
+            KeyCode::Char(' ') | KeyCode::Char('x') => self.toggle(),
+            KeyCode::Char('d') | KeyCode::Delete | KeyCode::Backspace => {
+                if let Kind::App(id) = self.items[self.cursor].kind.clone() {
+                    if !self.items[self.cursor].tag.is_empty() {
+                        let name = self.app(&id).map(|a| a.name.clone()).unwrap_or_default();
+                        self.confirm = Some(Confirm {
+                            text: format!("Remove {name} and its settings?"),
+                            action: ConfirmAction::Run { title: format!("Removing {name}"), args: vec!["-y".into(), "uninstall".into(), id], sudo: true },
+                        });
+                    }
+                }
+            }
+            KeyCode::Enter | KeyCode::Right => {
+                if let Kind::Action(a) = self.items[self.cursor].kind.clone() {
+                    self.do_action(a);
+                    return;
+                }
+                if self.selected_count() == 0 {
+                    self.toggle();
+                }
+                if self.selected_count() > 0 {
+                    self.build_fields();
+                    self.message.clear();
+                    self.screen = Screen::Config;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn key_config(&mut self, k: KeyEvent, ctrl_c: bool) {
+        if let Some(mut buf) = self.editing.take() {
+            match k.code {
+                KeyCode::Enter | KeyCode::Down | KeyCode::Tab => {
+                    self.fields[self.fcur].value = buf.trim().to_string();
+                    self.step_field(1);
+                }
+                KeyCode::Up => {
+                    self.fields[self.fcur].value = buf.trim().to_string();
+                    self.step_field(-1);
+                }
+                KeyCode::Esc => {}
+                KeyCode::Backspace => {
+                    buf.pop();
+                    self.editing = Some(buf);
+                }
+                KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => {
+                    buf.push(c);
+                    self.editing = Some(buf);
+                }
+                KeyCode::Char('u') => self.editing = Some(String::new()),
+                _ => self.editing = Some(buf),
+            }
+            return;
+        }
+        if ctrl_c {
+            self.quit = true;
+            return;
+        }
+        self.message.clear();
+        let kind = self.fields[self.fcur].kind.clone();
+        match k.code {
+            KeyCode::Esc | KeyCode::Char('q') => self.screen = Screen::Home,
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => self.step_field(-1),
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => self.step_field(1),
+            KeyCode::Left | KeyCode::Char('h') => self.cycle(-1),
+            KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ') if kind != FKind::Text && kind != FKind::Button => self.cycle(1),
+            KeyCode::Char('i') if kind != FKind::Text => self.install(),
+            KeyCode::End => self.fcur = self.fields.len() - 1,
+            KeyCode::Home => {
+                self.fcur = 0;
+                self.step_field(1)
+            }
+            KeyCode::Enter => match kind {
+                FKind::Text => self.editing = Some(self.fields[self.fcur].value.clone()),
+                FKind::Choice(_) => self.cycle(1),
+                FKind::Button => self.install(),
+                FKind::Header => {}
+            },
+            KeyCode::Char(c) if kind == FKind::Text && !c.is_control() => {
+                // Typing on a text field starts editing it
+                self.editing = Some(c.to_string());
+            }
+            KeyCode::Backspace if kind == FKind::Text => self.editing = Some(String::new()),
+            _ => {}
+        }
+    }
+
+    fn install(&mut self) {
+        match self.build_args() {
+            Ok(args) => self.request_run("Installing", args, true),
+            Err((i, msg)) => {
+                self.fcur = i;
+                self.message = msg;
+            }
+        }
+    }
+
+    fn key_run(&mut self, k: KeyEvent, ctrl_c: bool) {
+        match k.code {
+            KeyCode::Up | KeyCode::Char('k') => self.log_up = (self.log_up + 1).min(self.log.len()),
+            KeyCode::Down | KeyCode::Char('j') => self.log_up = self.log_up.saturating_sub(1),
+            KeyCode::PageUp => self.log_up = (self.log_up + 15).min(self.log.len()),
+            KeyCode::PageDown => self.log_up = self.log_up.saturating_sub(15),
+            KeyCode::End | KeyCode::Char('G') => self.log_up = 0,
+            KeyCode::Home | KeyCode::Char('g') => self.log_up = self.log.len(),
+            _ => {}
+        }
+        if self.running() {
+            if ctrl_c || k.code == KeyCode::Char('q') {
+                self.confirm = Some(Confirm { text: "Stop the installer where it is? What is already installed stays.".into(), action: ConfirmAction::Kill });
+            }
+            return;
+        }
+        match k.code {
+            KeyCode::Char('q') => self.quit = true,
+            _ if ctrl_c => self.quit = true,
+            KeyCode::Enter | KeyCode::Esc => {
+                // Back to the start with a fresh look at the machine
+                let det = self.engine.detect();
+                self.sel_xng = false;
+                self.sel_adsb = false;
+                self.sel_dec.clear();
+                self.sel_apps.clear();
+                self.det = det;
+                self.build_items();
+                self.cursor = self.items.iter().position(|i| i.kind == Kind::Action(Action::Status)).unwrap_or(1);
+                self.screen = Screen::Home;
+            }
+            _ => {}
+        }
+    }
+
+    // ---- drawing ---------------------------------------------------------
+
+    pub fn draw(&mut self, f: &mut Frame) {
+        let area = f.area();
+        if area.width < 60 || area.height < 16 {
+            let p = Paragraph::new("The window is too small for the installer.\nMake it at least 60 by 16, or run it with --plain.")
+                .alignment(Alignment::Center)
+                .style(Style::default().fg(theme::amber()));
+            f.render_widget(p, area);
+            return;
+        }
+        let [head, body, foot] = Layout::vertical([Constraint::Length(3), Constraint::Min(5), Constraint::Length(2)]).areas(area);
+        self.draw_header(f, head);
+        match self.screen {
+            Screen::Home => self.draw_home(f, body),
+            Screen::Config => self.draw_config(f, body),
+            Screen::Run => self.draw_run(f, body),
+        }
+        self.draw_footer(f, foot);
+        if let Some(c) = &self.confirm {
+            let w = (c.text.len() as u16 + 8).clamp(40, area.width - 4);
+            let inner = w.saturating_sub(4).max(1);
+            let h = (c.text.len() as u16).div_ceil(inner) + 4;
+            let r = Rect { x: (area.width - w) / 2, y: (area.height.saturating_sub(h)) / 2, width: w, height: h.min(area.height) };
+            f.render_widget(Clear, r);
+            let block = Block::default().borders(Borders::ALL).border_type(BorderType::Rounded).border_style(Style::default().fg(theme::amber())).style(Style::default().bg(theme::navy()));
+            let text = vec![
+                Line::from(Span::styled(c.text.clone(), Style::default().fg(theme::text()))),
+                Line::default(),
+                Line::from(vec![
+                    Span::styled(" y ", Style::default().fg(theme::navy()).bg(theme::amber()).add_modifier(Modifier::BOLD)),
+                    Span::styled(" yes    ", Style::default().fg(theme::text())),
+                    Span::styled(" n ", Style::default().fg(theme::navy()).bg(theme::dim()).add_modifier(Modifier::BOLD)),
+                    Span::styled(" no", Style::default().fg(theme::text())),
+                ]),
+            ];
+            f.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }).block(block.padding(ratatui::widgets::Padding::horizontal(1))), r);
+        }
+    }
+
+    fn draw_header(&self, f: &mut Frame, area: Rect) {
+        let t = self.started.elapsed().as_secs_f32();
+        let crumb = match self.screen {
+            Screen::Home => "Choose what to set up",
+            Screen::Config => "Settings",
+            Screen::Run => self.run_title.as_str(),
+        };
+        let left = Line::from(vec![
+            Span::styled(" ✈ ", Style::default().fg(theme::cyan())),
+            Span::styled("AIRFRAMES", Style::default().fg(theme::amber()).add_modifier(Modifier::BOLD)),
+            Span::styled(" INSTALLER ", Style::default().fg(theme::text()).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("v{}", self.version), Style::default().fg(theme::dim())),
+            Span::styled("  ›  ", Style::default().fg(theme::faint())),
+            Span::styled(crumb.to_string(), Style::default().fg(theme::cyan())),
+        ]);
+        f.render_widget(Paragraph::new(left), Rect { height: 1, ..area });
+        let d = &self.det;
+        if !d.os.is_empty() && area.width > 90 {
+            let right = format!("{} {} · {} ", d.distro, d.arch, d.hostname);
+            f.render_widget(Paragraph::new(Span::styled(right, Style::default().fg(theme::dim()))).alignment(Alignment::Right), Rect { height: 1, ..area });
+        }
+        intro::spectrum(f.buffer_mut(), Rect { y: area.y + 1, height: 1, ..area }, t);
+    }
+
+    fn draw_footer(&self, f: &mut Frame, area: Rect) {
+        let key = |k: &str, what: &str| {
+            vec![
+                Span::styled(format!(" {k} "), Style::default().fg(theme::navy()).bg(theme::faint()).add_modifier(Modifier::BOLD)),
+                Span::styled(format!(" {what}   "), Style::default().fg(theme::dim())),
+            ]
+        };
+        let mut spans: Vec<Span> = Vec::new();
+        match self.screen {
+            Screen::Home => {
+                spans.extend(key("↑↓", "move"));
+                spans.extend(key("space", "tick"));
+                let n = self.selected_count();
+                spans.extend(key("enter", &if n > 0 { format!("continue with {n}") } else { "choose".to_string() }));
+                if matches!(self.items[self.cursor].kind, Kind::App(_)) && !self.items[self.cursor].tag.is_empty() {
+                    spans.extend(key("d", "remove"));
+                }
+                spans.extend(key("q", "quit"));
+            }
+            Screen::Config => {
+                if self.editing.is_some() {
+                    spans.extend(key("enter", "keep"));
+                    spans.extend(key("esc", "cancel"));
+                } else {
+                    spans.extend(key("↑↓", "move"));
+                    match self.fields[self.fcur].kind {
+                        FKind::Text => {
+                            spans.extend(key("type", "to change"));
+                            spans.extend(key("end", "go to Install"));
+                        }
+                        FKind::Button => spans.extend(key("enter", "install")),
+                        _ => {
+                            spans.extend(key("←→", "change"));
+                            spans.extend(key("i", "install"));
+                        }
+                    }
+                    spans.extend(key("esc", "back"));
+                }
+            }
+            Screen::Run => {
+                spans.extend(key("↑↓", "scroll"));
+                if self.running() {
+                    spans.extend(key("q", "stop"));
+                } else {
+                    spans.extend(key("enter", "back to the start"));
+                    spans.extend(key("q", "quit"));
+                }
+            }
+        }
+        let msg = Line::from(Span::styled(format!(" {}", self.message), Style::default().fg(theme::amber())));
+        f.render_widget(Paragraph::new(vec![msg, Line::from(spans)]), area);
+    }
+
+    fn panel(title: &str) -> Block<'static> {
+        Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme::faint()))
+            .title(Span::styled(format!(" {title} "), Style::default().fg(theme::amber()).add_modifier(Modifier::BOLD)))
+            .padding(ratatui::widgets::Padding::horizontal(1))
+    }
+
+    fn draw_home(&mut self, f: &mut Frame, area: Rect) {
+        let [left, right] = Layout::horizontal([Constraint::Percentage(48), Constraint::Percentage(52)]).areas(area);
+        let block = Self::panel("Set up");
+        let inner = block.inner(left);
+        f.render_widget(block, left);
+        let rows = inner.height as usize;
+        if self.cursor < self.scroll + 1 {
+            self.scroll = self.cursor.saturating_sub(1);
+        }
+        if self.cursor >= self.scroll + rows {
+            self.scroll = self.cursor + 1 - rows;
+        }
+        let mut lines: Vec<Line> = Vec::new();
+        for (i, it) in self.items.iter().enumerate().skip(self.scroll).take(rows) {
+            let here = i == self.cursor;
+            if it.kind == Kind::Header {
+                lines.push(Line::from(Span::styled(it.title.clone(), Style::default().fg(theme::dim()).add_modifier(Modifier::BOLD))));
+                continue;
+            }
+            let sel = self.is_selected(&it.kind);
+            let mark = match (&it.kind, sel) {
+                (Kind::Action(_), _) => " ▸ ",
+                (_, true) => "[✓]",
+                (_, false) => "[ ]",
+            };
+            let base = if here { Style::default().fg(theme::navy()).bg(theme::amber()).add_modifier(Modifier::BOLD) } else { Style::default().fg(theme::text()) };
+            let mark_style = if here {
+                base
+            } else if sel {
+                Style::default().fg(theme::green()).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme::dim())
+            };
+            let tag_style = if here {
+                base
+            } else if it.tag.contains("running") || it.tag.contains("active") {
+                Style::default().fg(theme::green())
+            } else if it.tag == "recommended" {
+                Style::default().fg(theme::cyan())
+            } else {
+                Style::default().fg(theme::amber())
+            };
+            let w = inner.width as usize;
+            let title: String = it.title.chars().take(w.saturating_sub(6 + it.tag.chars().count() + 1)).collect();
+            let pad = w.saturating_sub(5 + title.chars().count() + it.tag.chars().count());
+            lines.push(Line::from(vec![
+                Span::styled(if here { "❯" } else { " " }, base),
+                Span::styled(mark, mark_style),
+                Span::styled(format!(" {title}"), base),
+                Span::styled(" ".repeat(pad), base),
+                Span::styled(it.tag.clone(), tag_style),
+            ]));
+        }
+        f.render_widget(Paragraph::new(lines), inner);
+
+        let [detail, machine] = Layout::vertical([Constraint::Min(6), Constraint::Length((self.det.sdrs.len() as u16 + 6).min(area.height / 2))]).areas(right);
+        let (title, body) = self.detail();
+        f.render_widget(Paragraph::new(body).wrap(Wrap { trim: true }).block(Self::panel(&title)), detail);
+        f.render_widget(Paragraph::new(self.machine()).wrap(Wrap { trim: false }).block(Self::panel("This machine")), machine);
+    }
+
+    fn machine(&self) -> Vec<Line<'static>> {
+        let d = &self.det;
+        let label = |s: &str| Span::styled(format!("{s:<9}"), Style::default().fg(theme::dim()));
+        let val = |s: String| Span::styled(s, Style::default().fg(theme::text()));
+        let mut lines = vec![Line::from(vec![label("System"), val(format!("{} {} ({})", d.os, d.arch, d.distro))])];
+        if d.sdrs.is_empty() {
+            lines.push(Line::from(vec![label("SDRs"), Span::styled("none found on USB", Style::default().fg(theme::amber()))]));
+        }
+        for (i, s) in d.sdrs.iter().enumerate() {
+            let mut spans = vec![label(if i == 0 { "SDRs" } else { "" }), Span::styled("● ", Style::default().fg(theme::green())), val(format!("{} {}", s.name, s.serial))];
+            if !s.busy.is_empty() {
+                spans.push(Span::styled(format!("  in use by {}", s.busy), Style::default().fg(theme::amber())));
+            }
+            lines.push(Line::from(spans));
+        }
+        let xng = if d.xng.is_empty() { "not installed".to_string() } else { format!("{} ({}), {}", d.xng_version, d.xng, d.xng_state) };
+        lines.push(Line::from(vec![label("xng"), val(xng)]));
+        if !d.station.is_empty() {
+            lines.push(Line::from(vec![label("Station"), val(d.station.clone())]));
+        }
+        if !d.signin.is_empty() {
+            lines.push(Line::from(vec![label("Account"), val(d.signin.clone())]));
+        }
+        let mut found: Vec<String> = d.adsb.clone();
+        found.extend(d.decoders.clone());
+        if !found.is_empty() {
+            lines.push(Line::from(vec![label("Running"), val(found.join(", "))]));
+        }
+        lines.push(Line::from(vec![label("Docker"), val(if d.docker { "installed".into() } else { "not installed (only needed if you choose it)".into() })]));
+        lines
+    }
+
+    fn detail(&self) -> (String, Vec<Line<'static>>) {
+        let it = &self.items[self.cursor];
+        let p = |s: &str| Line::from(Span::styled(s.to_string(), Style::default().fg(theme::text())));
+        let dim = |s: String| Line::from(Span::styled(s, Style::default().fg(theme::dim())));
+        let fact = |k: &str, v: String| Line::from(vec![Span::styled(format!("{k:<10}"), Style::default().fg(theme::dim())), Span::styled(v, Style::default().fg(theme::cyan()))]);
+        let mut out: Vec<Line> = Vec::new();
+        let title;
+        match &it.kind {
+            Kind::Xng => {
+                title = "xng station".to_string();
+                out.push(p("One program for every SDR here. xng decodes ACARS, VDL2, HFDL, AIS, airband voice, ADS-B, UAT, Iridium, radiosondes, paging, rail, LoRa meshes, drones and more: 40 modes in all."));
+                out.push(Line::default());
+                out.push(p("The installer gives each SDR a job, feeds Airframes under one station ID, installs xng as a service and checks that it is decoding. xng's own dashboard (live map, messages, airband audio) runs on port 8080."));
+                out.push(Line::default());
+                out.push(fact("Feeds", "Airframes (ACARS, VDL2, HFDL, AIS, airband, ...)".into()));
+                out.push(fact("Installs", "native package, or Docker where there is none".into()));
+                if !self.det.xng.is_empty() {
+                    out.push(Line::default());
+                    out.push(dim("It is already installed here. Ticking it sets the station up again with new choices; your sign-in is kept.".into()));
+                }
+            }
+            Kind::Adsb => {
+                title = "ADS-B for partners".to_string();
+                out.push(p("Airframes doesn't ingest ADS-B itself. This feeds your 1090 MHz data to its partners Airplanes.Live and Plane Watch, with MLAT."));
+                out.push(Line::default());
+                out.push(p("It uses the ADS-B decoder already running here (xng, readsb, PiAware, ...) or installs readsb when there is none."));
+                out.push(Line::default());
+                out.push(fact("Needs", "antenna position and altitude".into()));
+            }
+            Kind::Decoder(id) => {
+                let d = DECODERS.iter().find(|d| d.0 == id).unwrap();
+                title = d.1.to_string();
+                out.push(p(d.2));
+                out.push(Line::default());
+                out.push(dim("The separate decoders are for people who want them. xng does the same jobs in one program, so they can't be ticked together with it.".into()));
+            }
+            Kind::App(id) => {
+                let a = self.app(id).unwrap();
+                title = a.name.clone();
+                out.push(p(&a.description));
+                out.push(Line::default());
+                if !a.web_port.is_empty() {
+                    out.push(fact("Web page", format!("port {}", a.web_port)));
+                }
+                if a.needs_sdr {
+                    out.push(fact("Needs", format!("an SDR of its own ({})", a.sdr_types.join(", "))));
+                }
+                if !a.ports.is_empty() {
+                    out.push(fact("Ports", a.ports.iter().map(|p| p.split(':').next().unwrap_or("").to_string()).collect::<Vec<_>>().join(", ")));
+                }
+                out.push(fact("Image", a.image.rsplit('/').next().unwrap_or(&a.image).to_string()));
+                out.push(fact("Version", a.version.chars().take(28).collect()));
+                for n in &a.notes {
+                    out.push(Line::default());
+                    out.push(dim(n.clone()));
+                }
+                out.push(Line::default());
+                out.push(dim(if !self.det.native {
+                    "Runs in a Docker container on this system. The same app Airwaves OS offers.".to_string()
+                } else if self.det.app_native.contains(&a.id) {
+                    "Runs natively as a service on this machine, or in a Docker container: you choose on the next screen. The same app Airwaves OS offers.".to_string()
+                } else {
+                    "Only published as a Docker container; there is no native install. The same app Airwaves OS offers.".to_string()
+                }));
+            }
+            Kind::Action(a) => {
+                let (t, text) = match a {
+                    Action::Status => ("Status report", "Checks the station and prints a report you can paste when asking for help. It holds no passwords or tokens, and changes nothing."),
+                    Action::Update => ("Update xng", "Moves xng to the latest release and keeps its configuration."),
+                    Action::Fix => ("Find and fix problems", "Looks for the common ones and repairs them: xng stopped or failed, SDR permissions, the TV tuner driver holding an SDR, a wrong clock, an SDR whose serial changed, the weekly update."),
+                    Action::SignIn => ("Sign in", "Signs in to Airframes with a code on the website and puts this station on your account."),
+                    Action::AutoUpdate(true) => ("Weekly updates", "Turns on the weekly timer that updates xng."),
+                    Action::AutoUpdate(false) => ("Weekly updates", "Turns off the weekly timer that updates xng."),
+                    Action::RestoreDecoders => ("Switch back", "Stops xng and starts the decoders it took over again (acarsdec, dumpvdl2, dumphfdl, vdlm2dec, AIS-catcher)."),
+                    Action::Uninstall => ("Remove xng", "Stops xng and removes it. The configuration and sign-in stay, so setting it up again is quick."),
+                };
+                title = t.to_string();
+                out.push(p(text));
+            }
+            Kind::Header => title = String::new(),
+        }
+        (title, out)
+    }
+
+    fn draw_config(&mut self, f: &mut Frame, area: Rect) {
+        let [left, right] = Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)]).areas(area);
+        let block = Self::panel("Settings");
+        let inner = block.inner(left);
+        f.render_widget(block, left);
+        let rows = inner.height as usize;
+        if self.fcur < self.fscroll + 1 {
+            self.fscroll = self.fcur.saturating_sub(1);
+        }
+        if self.fcur >= self.fscroll + rows {
+            self.fscroll = self.fcur + 1 - rows;
+        }
+        let taken = self.app_sdr_indexes();
+        let w = inner.width as usize;
+        let label_w = (w * 40 / 100).clamp(16, 30);
+        let mut lines: Vec<Line> = Vec::new();
+        let mut cursor_at: Option<(u16, u16)> = None;
+        for (i, fd) in self.fields.iter().enumerate().skip(self.fscroll).take(rows) {
+            let here = i == self.fcur;
+            match &fd.kind {
+                FKind::Header => {
+                    lines.push(Line::from(Span::styled(fd.label.to_uppercase(), Style::default().fg(theme::dim()).add_modifier(Modifier::BOLD))));
+                }
+                FKind::Button => {
+                    let st = if here { Style::default().fg(theme::navy()).bg(theme::green()).add_modifier(Modifier::BOLD) } else { Style::default().fg(theme::green()).add_modifier(Modifier::BOLD) };
+                    lines.push(Line::from(vec![Span::raw(if here { "❯ " } else { "  " }), Span::styled(format!("  ▶  {}  ", fd.label), st)]));
+                }
+                _ => {
+                    let label: String = fd.label.chars().take(label_w - 1).collect();
+                    let lab_style = if here { Style::default().fg(theme::amber()).add_modifier(Modifier::BOLD) } else { Style::default().fg(theme::text()) };
+                    let mut spans = vec![Span::styled(if here { "❯ " } else { "  " }, Style::default().fg(theme::amber())), Span::styled(format!("{label:<label_w$}"), lab_style)];
+                    let room = w.saturating_sub(label_w + 6);
+                    // An SDR given to an app is no longer xng's to use
+                    let app_owner = fd.id.strip_prefix("xng.sdr.").and_then(|n| n.parse::<usize>().ok()).and_then(|n| taken.iter().find(|(i, _)| *i == n)).map(|(_, name)| name.clone());
+                    if let Some(owner) = app_owner {
+                        spans.push(Span::styled(format!("  used by {owner}"), Style::default().fg(theme::dim())));
+                    } else if here && self.editing.is_some() {
+                        let buf = self.editing.clone().unwrap_or_default();
+                        let shown: String = buf.chars().rev().take(room).collect::<Vec<_>>().into_iter().rev().collect();
+                        cursor_at = Some((inner.x + 2 + label_w as u16 + shown.chars().count() as u16, inner.y + lines.len() as u16));
+                        spans.push(Span::styled(format!("{shown:<room$}"), Style::default().fg(theme::text()).bg(theme::faint())));
+                    } else if let FKind::Choice(opts) = &fd.kind {
+                        let many = opts.len() > 1;
+                        let v: String = fd.shown().chars().take(room).collect();
+                        let st = if here { Style::default().fg(theme::cyan()).add_modifier(Modifier::BOLD) } else { Style::default().fg(theme::cyan()) };
+                        spans.push(Span::styled(if many && here { "‹ " } else { "  " }, Style::default().fg(theme::dim())));
+                        spans.push(Span::styled(v, st));
+                        spans.push(Span::styled(if many && here { " ›" } else { "" }, Style::default().fg(theme::dim())));
+                    } else {
+                        let v = fd.shown();
+                        let secret = fd.id.ends_with("pwkey") || fd.id.ends_with("API_KEY");
+                        let (text, st) = if v.is_empty() {
+                            (if fd.required { "needed".to_string() } else { "–".to_string() }, Style::default().fg(if fd.required { theme::amber() } else { theme::faint() }))
+                        } else if secret {
+                            ("•".repeat(v.chars().count().min(room)), Style::default().fg(theme::text()))
+                        } else {
+                            (v.chars().take(room).collect(), Style::default().fg(theme::text()))
+                        };
+                        spans.push(Span::raw("  "));
+                        spans.push(Span::styled(text, st));
+                    }
+                    lines.push(Line::from(spans));
+                }
+            }
+        }
+        f.render_widget(Paragraph::new(lines), inner);
+        if let Some((x, y)) = cursor_at {
+            f.set_cursor_position((x.min(inner.x + inner.width - 1), y));
+        }
+
+        let fd = &self.fields[self.fcur];
+        let mut help: Vec<Line> = vec![Line::from(Span::styled(fd.help.clone(), Style::default().fg(theme::text())))];
+        if let FKind::Choice(opts) = &fd.kind {
+            if opts.len() > 1 {
+                help.push(Line::default());
+                // Keep the chosen option in view when the list is long
+                let room = (right.height.saturating_sub(self.selected_count() as u16 + 9) as usize).max(3);
+                let at = opts.iter().position(|(v, _)| *v == fd.value).unwrap_or(0);
+                let from = if opts.len() > room { at.saturating_sub(room / 2).min(opts.len() - room) } else { 0 };
+                for (v, l) in opts.iter().skip(from).take(room) {
+                    let on = *v == fd.value;
+                    help.push(Line::from(Span::styled(format!("{} {}", if on { "●" } else { "○" }, l), Style::default().fg(if on { theme::cyan() } else { theme::dim() }))));
+                }
+            }
+        }
+        let [help_area, sum_area] = Layout::vertical([Constraint::Min(5), Constraint::Length(self.selected_count() as u16 + 2)]).areas(right);
+        f.render_widget(Paragraph::new(help).wrap(Wrap { trim: true }).block(Self::panel(&fd.label.clone())), help_area);
+        let mut sum: Vec<Line> = Vec::new();
+        let dot = |s: String| Line::from(vec![Span::styled("● ", Style::default().fg(theme::green())), Span::styled(s, Style::default().fg(theme::text()))]);
+        if self.sel_xng {
+            sum.push(dot("xng station".into()));
+        }
+        if self.sel_adsb {
+            sum.push(dot("ADS-B for partners".into()));
+        }
+        for d in &self.sel_dec {
+            sum.push(dot(d.clone()));
+        }
+        for a in &self.sel_apps {
+            let name = self.app(a).map(|a| a.name.clone()).unwrap_or_default();
+            sum.push(dot(match self.app_runs(a) {
+                Some("native") => format!("{name} · native"),
+                Some(_) => format!("{name} · Docker"),
+                None => format!("{name} · left out"),
+            }));
+        }
+        f.render_widget(Paragraph::new(sum).block(Self::panel("Installing")), sum_area);
+    }
+
+    fn draw_run(&mut self, f: &mut Frame, area: Rect) {
+        let wide = area.width >= 100;
+        let [left, right] = Layout::horizontal([Constraint::Length(if wide { 36 } else { 0 }), Constraint::Min(20)]).areas(area);
+        let secs = if self.running() { self.run_started.elapsed().as_secs() } else { self.run_secs };
+        let spin = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'][(self.started.elapsed().as_millis() / 90 % 10) as usize];
+        if wide {
+            let mut lines: Vec<Line> = Vec::new();
+            let n = self.steps.len();
+            let rows = left.height.saturating_sub(5) as usize;
+            for (i, s) in self.steps.iter().enumerate().skip(n.saturating_sub(rows)) {
+                let last = i + 1 == n;
+                let (mark, st) = if last && self.running() {
+                    (spin.to_string(), Style::default().fg(theme::amber()).add_modifier(Modifier::BOLD))
+                } else if last && self.exit.unwrap_or(0) != 0 {
+                    ("✗".to_string(), Style::default().fg(theme::red()).add_modifier(Modifier::BOLD))
+                } else {
+                    ("✓".to_string(), Style::default().fg(theme::green()))
+                };
+                let text: String = s.chars().take(left.width.saturating_sub(7) as usize).collect();
+                lines.push(Line::from(vec![Span::styled(format!("{mark} "), st), Span::styled(text, if last { Style::default().fg(theme::text()) } else { Style::default().fg(theme::dim()) })]));
+            }
+            if lines.is_empty() {
+                lines.push(Line::from(Span::styled(format!("{spin} Starting"), Style::default().fg(theme::amber()))));
+            }
+            lines.push(Line::default());
+            lines.push(Line::from(Span::styled(format!("{}:{:02} elapsed", secs / 60, secs % 60), Style::default().fg(theme::dim()))));
+            f.render_widget(Paragraph::new(lines).block(Self::panel("Steps")), left);
+        }
+        let (title, color) = match self.exit {
+            None => (format!("{spin} {}", self.run_title), theme::amber()),
+            Some(0) => ("✓ Finished".to_string(), theme::green()),
+            Some(c) => (format!("✗ Stopped with an error (exit {c})"), theme::red()),
+        };
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(if self.exit.is_some() { color } else { theme::faint() }))
+            .title(Span::styled(format!(" {title} "), Style::default().fg(color).add_modifier(Modifier::BOLD)))
+            .padding(ratatui::widgets::Padding::horizontal(1));
+        let inner = block.inner(right);
+        f.render_widget(block, right);
+        self.log_width = inner.width as usize;
+        let mut rows = inner.height as usize;
+        let mut tail: Vec<Line> = Vec::new();
+        if self.exit.is_some() && !self.log_path.is_empty() {
+            tail.push(Line::from(Span::styled(format!("Everything above is saved in {}", self.log_path), Style::default().fg(theme::dim()))));
+            rows = rows.saturating_sub(1);
+        }
+        let end = self.log.len().saturating_sub(self.log_up);
+        let start = end.saturating_sub(rows);
+        let mut lines: Vec<Line> = self.log[start..end].to_vec();
+        lines.extend(tail);
+        f.render_widget(Paragraph::new(lines), inner);
+        if self.log_up > 0 {
+            let note = format!(" {} more below ", self.log_up);
+            let r = Rect { x: right.x + right.width.saturating_sub(note.len() as u16 + 2), y: right.y + right.height - 1, width: note.len() as u16, height: 1 };
+            f.render_widget(Paragraph::new(Span::styled(note, Style::default().fg(theme::navy()).bg(theme::amber()))), r);
+        }
+    }
+}

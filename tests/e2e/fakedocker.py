@@ -59,4 +59,27 @@ if cmd == "rm":
     sys.exit(0)
 if os.environ.get("DOCKER_FAILS") and cmd == "compose" and ("pull" in args or "up" in args):
     sys.exit(1)
+if cmd in ("info", "network"):
+    sys.exit(0)
+if cmd == "pull":
+    sys.exit(1 if os.environ.get("DOCKER_PULL_FAILS") else 0)
+if cmd == "logs":
+    print("fake log line"); sys.exit(0)
+if cmd == "run":
+    # docker run -d --name N [options] IMAGE [command...]; options that take a value
+    takes = {"--name", "--restart", "--network", "--add-host", "--label", "--env-file", "-p", "-v",
+             "--device-cgroup-rule", "--tmpfs", "-e"}
+    name = image = None; cmdline = []; i = 1
+    while i < len(args):
+        a = args[i]
+        if image is not None: cmdline.append(a)
+        elif a in takes:
+            if a == "--name": name = args[i + 1]
+            i += 1
+        elif not a.startswith("-"): image = a
+        i += 1
+    save({"Name": "/" + name, "Config": {"Image": image, "Env": [], "Cmd": cmdline, "Entrypoint": None},
+          "State": {"Running": os.environ.get("DOCKER_RUN_STOPS") is None},
+          "HostConfig": {"RestartPolicy": {"Name": "unless-stopped"}}})
+    print("0123456789ab"); sys.exit(0)
 sys.stderr.write("[stub] docker %s\n" % " ".join(args))
