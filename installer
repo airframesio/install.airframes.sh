@@ -44,7 +44,7 @@ fi
 # Section 2: Constants & version
 # ===========================================================================
 
-VERSION="4.1.0"
+VERSION="4.1.1"
 API_BASE="https://app.airframes.io/api/v1"
 AIRFRAMES_FEED_HOST="feed.airframes.io"
 # Private per-run build directory. A fixed path under /tmp let any other local
@@ -5799,6 +5799,9 @@ apps_summary() {
   for a in "${APPS_DONE[@]}"; do
     if [ -n "$(app_url "$a")" ]; then
       echo -e "  ${GREEN}●${RESET} ${APP_NAME[$a]}: $(app_url "$a")"
+    elif [ "$(app_how "$a")" = native ] && [ -z "${APP_UNIT[$a]:-}" ]; then
+      # A program to run, not a service (SatDump)
+      echo -e "  ${GREEN}●${RESET} ${APP_NAME[$a]}: installed"
     else
       echo -e "  ${GREEN}●${RESET} ${APP_NAME[$a]}: running"
     fi
