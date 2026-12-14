@@ -32,7 +32,7 @@ GROUPS = [
     ("Datalink", ["acarshub", "acars-router"]),
     ("Maritime", ["ais-catcher", "shipfeeder"]),
     ("Voice and sensors", ["rtl-airband", "rtl-433", "radiosonde-auto-rx"]),
-    ("Satellites", ["satdump", "jaero", "iridium-sniffer", "iridium-toolkit", "aero-cli", "sdrreceiver", "gr-iridium"]),
+    ("Satellites", ["satdump", "jaero", "iridium-sniffer", "iridium-toolkit", "aero-cli", "sdrreceiver", "gr-iridium", "inmarsat-sniffer"]),
     ("Optional tools", ["hfdl-autopilot"]),
 ]
 
@@ -45,13 +45,23 @@ def field(key, kind, label, default="", required=False, options=(), help=""):
 def satellite(app_id, name, revision, description, launch):
     # Local Docker builds use the same pinned trees and launchers as native.
     fields = []
-    if app_id in ("iridium-sniffer", "gr-iridium", "aero-cli"):
+    wideband = app_id in ("inmarsat-sniffer", "iridium-sniffer")
+    if wideband or app_id in ("gr-iridium", "aero-cli"):
         fields = [
             field("RUN", "select", "Startup", "manual", options=["manual", "local", "feed"],
                   help="Manual installs the tools. Local starts reception at boot. Feed also sends decoded ACARS to Airframes."),
-            field("SDR", "sdr", "RTL-SDR for startup", help="Leave blank to assign a free RTL-SDR when starting automatically."),
+            field("SDR", "sdr", "Radio for startup",
+                  help="Choose an RTL-SDR or HackRF, or leave blank to assign a free one." if wideband else
+                       "Leave blank to assign a free RTL-SDR when starting automatically."),
             field("STATION", "text", "Station ID for feeding", help="Required for feed unless a station ID was provided."),
         ]
+        if app_id == "inmarsat-sniffer":
+            fields.extend([
+                field("SAT", "select", "Inmarsat satellite", "choose", options=["choose", "4F3", "3F5", "AF1", "F1"],
+                      help="Match the antenna pointing. 4F3 at 98W, 3F5 at 54W, AF1 at 25E, F1 at 83.5E."),
+                field("MODE", "select", "Signals", "aero", options=["aero", "stdc", "full"],
+                      help="Aero supports feeding. Experimental STD-C is local only. Full receives both on a HackRF. F1 is Aero only."),
+            ])
         if app_id == "aero-cli":
             fields.extend([
                 field("BAND", "select", "Inmarsat band", "L", options=["L", "C"]),
@@ -62,7 +72,7 @@ def satellite(app_id, name, revision, description, launch):
         "id": app_id, "name": name, "version": revision, "revision": revision,
         "image": f"airframes-local/{app_id}:{revision[:12]}",
         "description": description, "notes": [launch],
-        "needs_sdr": False, "sdr_types": ["rtlsdr"] if fields else [], "ports": [], "web_port": "",
+        "needs_sdr": False, "sdr_types": ["rtlsdr", "hackrf"] if wideband else (["rtlsdr"] if fields else []), "ports": [], "web_port": "",
         "env": {f["key"]: f["default"] for f in fields}, "fields": fields, "command": [], "tmpfs": [],
     }
 
@@ -89,6 +99,9 @@ EXTRA = {
     "jaero": satellite("jaero", "JAERO", "1d4e515921244aec1d85a03f5f38b4e7818fdbe6",
                        "Inmarsat Aero ACARS decoder for the Linux desktop.",
                        "Run jaero from a graphical session and select your receiver audio input."),
+    "inmarsat-sniffer": satellite("inmarsat-sniffer", "inmarsat-sniffer", "38b642286d9031ae6d38244ea9f00b1ab20d88e8",
+                                   "Multichannel Inmarsat L-band Aero and experimental STD-C/EGC receiver.",
+                                   "Run inmarsat-sniffer --list-satellites to see the available channel plans."),
     "iridium-sniffer": satellite("iridium-sniffer", "iridium-sniffer", "404c8ce76cfb54aaa46bc098bbfe32a1849a199d",
                                   "Iridium L-band receiver and ACARS decoder for SDRs or IQ recordings.",
                                   "Run iridium-sniffer --help for SDR and recording options."),

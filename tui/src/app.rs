@@ -826,6 +826,23 @@ impl App {
                     && (!self.sel_xng || self.value("xng.station").is_empty()) {
                     return Err((field("STATION"), "Enter the station ID to feed Airframes.".into()));
                 }
+                if id == "inmarsat-sniffer" {
+                    let sat = self.value("app.inmarsat-sniffer.SAT");
+                    let mode = self.value("app.inmarsat-sniffer.MODE");
+                    if sat == "choose" {
+                        return Err((field("SAT"), "Choose the satellite your antenna points at.".into()));
+                    }
+                    if mode != "aero" && (sat == "F1" || run == "feed") {
+                        return Err((field("MODE"), "F1 and Airframes forwarding both require Aero mode.".into()));
+                    }
+                    if mode == "full" {
+                        let radio = self.value("app.inmarsat-sniffer.SDR");
+                        if !self.det.sdrs.iter().enumerate().any(|(i, s)|
+                            s.kind == "hackrf" && (radio.is_empty() || self.sdr_key(i) == radio)) {
+                            return Err((field("SDR"), "Full reception requires a HackRF.".into()));
+                        }
+                    }
+                }
                 if id == "aero-cli" && self.value("app.aero-cli.MHZ").is_empty() {
                     return Err((field("MHZ"), "Enter the receiver frequency for Aero in MHz.".into()));
                 }
@@ -1673,7 +1690,7 @@ mod tests {
     #[test]
     fn satellite_clients_support_both_methods_and_mix_with_docker_only_apps() {
         let mut app = App::new(Engine::new(Some("../installer".into())).unwrap(), "test");
-        let clients = ["jaero", "iridium-sniffer", "iridium-toolkit", "aero-cli", "sdrreceiver", "gr-iridium"];
+        let clients = ["jaero", "iridium-sniffer", "iridium-toolkit", "aero-cli", "sdrreceiver", "gr-iridium", "inmarsat-sniffer"];
         for id in clients {
             assert!(app.items.iter().any(|i| i.kind == Kind::App(id.into())));
         }
@@ -1705,6 +1722,28 @@ mod tests {
         assert!(app.build_args().is_err());
         app.fields.iter_mut().find(|f| f.id == "app.iridium-sniffer.STATION").unwrap().value = "TEST".into();
         assert!(app.build_args().unwrap().contains(&"iridium-sniffer.RUN=feed".to_string()));
+    }
+
+    #[test]
+    fn inmarsat_startup_requires_a_matching_plan() {
+        let mut app = App::new(Engine::new(Some("../installer".into())).unwrap(), "test");
+        app.set_detect(crate::engine::parse_detect("sdr=hackrf|SAT|0|HackRF|vdl2|vdl2 off|\n"));
+        app.sel_xng = false;
+        app.sel_apps.insert("inmarsat-sniffer".into());
+        app.build_fields();
+        let set = |app: &mut App, key: &str, value: &str| {
+            let id = format!("app.inmarsat-sniffer.{key}");
+            app.fields.iter_mut().find(|f| f.id == id).unwrap().value = value.into();
+        };
+        set(&mut app, "RUN", "local");
+        assert!(app.build_args().is_err());
+        set(&mut app, "SAT", "F1");
+        set(&mut app, "MODE", "full");
+        assert!(app.build_args().is_err());
+        set(&mut app, "SAT", "AF1");
+        let args = app.build_args().unwrap();
+        assert!(args.contains(&"inmarsat-sniffer.SAT=AF1".into()));
+        assert!(args.contains(&"inmarsat-sniffer.MODE=full".into()));
     }
 
     #[test]

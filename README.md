@@ -36,6 +36,7 @@ The installer asks how the apps should run and never brings Docker in on its own
 | rtl_433 | the system package | yes |
 | JAERO (`jaero`) and `sdrreceiver` | Desktop Inmarsat Aero decoder and multichannel receiver | local build, X11 |
 | `aero-cli` | Headless Inmarsat Aero publisher and decoder | local build |
+| `inmarsat-sniffer` | Multichannel Aero L-band and experimental STD-C/EGC | local build |
 | `iridium-sniffer` | Iridium L-band SDR and IQ decoder | local build |
 | `gr-iridium` | GNU Radio demodulator with a private copy of iridium-toolkit | local build |
 | `iridium-toolkit` | Python frame parser and ACARS reassembler | local build |
@@ -67,14 +68,14 @@ FT8, FT4 and WSPR use xng's built-in HF plans and need an HF-capable radio.
 
 ### Satellite clients
 
-Select **Satellites** in the app list. The six source builds below use pinned
+Select **Satellites** in the app list. The seven source builds below use pinned
 commits and default to manual launch. Budget extra build time and several GB of
 free space, particularly for GNU Radio and Docker.
 
 ```bash
 installer -y jaero sdrreceiver
 installer -y iridium-sniffer iridium-toolkit
-installer -y aero-cli gr-iridium
+installer -y aero-cli gr-iridium inmarsat-sniffer
 installer apps
 ```
 
@@ -89,21 +90,29 @@ installer apps
 
 #### Start at boot
 
-For `aero-cli`, `iridium-sniffer` or `gr-iridium`, choose **local** to receive
+For `aero-cli`, `inmarsat-sniffer`, `iridium-sniffer` or `gr-iridium`, choose **local** to receive
 at boot, or **feed** to also send decoded ACARS to Airframes. The installer
-assigns a free RTL-SDR with a unique serial. Use `APP.SDR` to choose one by
+assigns a free radio with a unique serial. Both sniffers support RTL-SDR and HackRF. The other two services use RTL-SDR. Use `APP.SDR` to choose one by
 serial or index. Each service uses a dedicated radio. The gr-iridium service
 runs the toolkit pipeline automatically. The Iridium services listen to a
-2 MHz portion of the duplex band centered at 1622 MHz.
+2 MHz portion of the band centered at 1622 MHz on RTL-SDR. With a HackRF, iridium-sniffer samples 10 MHz.
 
 ```bash
 installer -y iridium-sniffer --set iridium-sniffer.RUN=local
+installer -y inmarsat-sniffer --set inmarsat-sniffer.RUN=local --set inmarsat-sniffer.SAT=4F3
 installer -y gr-iridium --set gr-iridium.RUN=feed --set gr-iridium.STATION=MY-STATION
 installer -y aero-cli --set aero-cli.RUN=local --set aero-cli.SDR=00000002 \
   --set aero-cli.BAND=L --set aero-cli.MHZ=1545.075 --set aero-cli.RATE=1200
 ```
 
-For Aero choose L or C and 600, 1200 or 10500 bps. The publisher binds
+For [inmarsat-sniffer](https://github.com/alphafox02/inmarsat-sniffer), select the
+satellite your antenna points at with `SAT`. The built-in plans are `4F3` (98°W),
+`3F5` (54°W), `AF1` (25°E) and `F1` (83.5°E). The default `MODE=aero` supports
+opt-in ACARS forwarding. For local reception, experimental `MODE=stdc` selects
+maritime safety messages and `MODE=full` receives both signals on a HackRF.
+F1 has no STD-C channel in the pinned release.
+
+For aero-cli choose L or C and 600, 1200 or 10500 bps. The publisher binds
 to loopback port 6004. Check reception with `journalctl -u airframes-aero-cli`
 or `docker logs airframes-aero-cli`. Rerun with `RUN=manual` to stop automatic
 startup. Use `installer uninstall <app>` to remove the app. System packages stay installed.
@@ -169,6 +178,9 @@ installer uninstall tar1090
   Check the signal catalog against [xng v0.42.0](https://github.com/airframesio/xng/blob/v0.42.0/crates/xng-types/src/mode.rs)
   and XNG_MODES_ALL, excluding the external decoder wrapper. Run
   `bash tests/satellite.sh` for offline channel and startup checks.
+  Run the Satellite clients workflow to build, launch and remove each Docker
+  image on a clean runner. Include `[test-satellite]` in a commit changing the
+  installer or its live satellite test to run the workflow on push.
 
 ## Search and link previews
 

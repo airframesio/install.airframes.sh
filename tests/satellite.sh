@@ -52,14 +52,14 @@ for arg in 0=vor 0=vor@110.3 0=aero-c@3600 1=ils@113.2 1=ils@329.3x 1=rid-bt@240
 done
 echo "ok station modes and receiver frequencies"
 
-for a in jaero iridium-toolkit iridium-sniffer gr-iridium sdrreceiver aero-cli; do
+for a in jaero iridium-toolkit iridium-sniffer gr-iridium sdrreceiver aero-cli inmarsat-sniffer; do
   mkdir -p "$APPS_DIR/$a" "$BUILD_DIR/img-$a"
   satellite_context "$a" "$BUILD_DIR/img-$a"
   bash -n "$BUILD_DIR/img-$a/build.sh"
   grep -q "${APP_REVISION[$a]}" "$BUILD_DIR/img-$a/build.sh"
   grep -q "git ca-certificates " "$BUILD_DIR/img-$a/Dockerfile"
 done
-echo "ok six pinned Docker contexts"
+echo "ok seven pinned Docker contexts"
 
 SELECTED_APPS=(iridium-sniffer gr-iridium)
 APP_SET=([iridium-sniffer.RUN]=feed)
@@ -107,7 +107,7 @@ cat >"$BUILD_DIR/bin/mock" <<'EOF'
 echo "$0 $*" >> "$LOG"
 EOF
 chmod +x "$BUILD_DIR/bin/mock"
-for cmd in iridium-sniffer aero-publish aero-decode iridium-extractor iridium-parser iridium-toolkit iridium-acars-to-airframes; do
+for cmd in inmarsat-sniffer iridium-sniffer aero-publish aero-decode iridium-extractor iridium-parser iridium-toolkit iridium-acars-to-airframes; do
   ln -s mock "$BUILD_DIR/bin/$cmd"
 done
 export LOG="$BUILD_DIR/commands"
@@ -193,6 +193,53 @@ plan_apps
 RTLSDR_SERIALS=(DUP DUP)
 reject plan_apps
 echo "ok unavailable and duplicate serials"
+
+APPS_DIR="$BUILD_DIR/sniffers"
+mkdir -p "$APPS_DIR/inmarsat-sniffer" "$APPS_DIR/iridium-sniffer"
+RTLSDR_SERIALS=(TEST01)
+APP_SET=([inmarsat-sniffer.RUN]=local)
+SELECTED_APPS=(inmarsat-sniffer)
+APP_SDR_TAKEN=()
+reject plan_apps
+APP_SET[inmarsat-sniffer.SAT]=F1
+APP_SET[inmarsat-sniffer.MODE]=stdc
+reject plan_apps
+APP_SET[inmarsat-sniffer.SAT]=AF1
+APP_SET[inmarsat-sniffer.MODE]=full
+reject plan_apps
+mkdir -p "$AIRFRAMES_SYSFS_USB/hackrf"
+echo 1d50 > "$AIRFRAMES_SYSFS_USB/hackrf/idVendor"
+echo 6089 > "$AIRFRAMES_SYSFS_USB/hackrf/idProduct"
+echo ABC123 > "$AIRFRAMES_SYSFS_USB/hackrf/serial"
+APP_SET[inmarsat-sniffer.SDR]=TEST01
+reject plan_apps
+unset 'APP_SET[inmarsat-sniffer.SDR]'
+plan_apps
+app_resolve inmarsat-sniffer
+satellite_config inmarsat-sniffer
+run_mock "$APPS_DIR/inmarsat-sniffer"
+grep -q 'inmarsat-sniffer -i hackrf-ABC123 --satellite=AF1 --mode=full -r 12000000$' "$LOG"
+APP_SET[inmarsat-sniffer.RUN]=feed
+APP_SET[inmarsat-sniffer.STATION]=TEST
+reject plan_apps
+APP_SET[inmarsat-sniffer.MODE]=aero
+APP_SET[inmarsat-sniffer.SDR]=TEST01
+plan_apps
+app_resolve inmarsat-sniffer
+satellite_config inmarsat-sniffer
+printf '#!/bin/sh\necho "192.0.2.5 STREAM feed.airframes.io"\n' > "$BUILD_DIR/bin/getent"
+chmod +x "$BUILD_DIR/bin/getent"
+run_mock "$APPS_DIR/inmarsat-sniffer"
+grep -q 'soapy:driver=rtlsdr,serial=TEST01 .*--station-id=TEST --udp=192.0.2.5:5571' "$LOG"
+APP_SDR_TAKEN=()
+APP_SET=([iridium-sniffer.RUN]=local)
+SELECTED_APPS=(iridium-sniffer)
+plan_apps
+app_resolve iridium-sniffer
+satellite_config iridium-sniffer
+run_mock "$APPS_DIR/iridium-sniffer"
+grep -q 'iridium-sniffer -i hackrf-ABC123 -r 10000000 .*--acars-json$' "$LOG"
+echo "ok Inmarsat plans, HackRF selection and opt-in UDP destination"
 
 dpkg() { echo "$ARCH_TEST"; }
 SELECTED_APPS=(hfdl-autopilot)
