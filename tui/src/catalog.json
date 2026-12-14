@@ -1,0 +1,767 @@
+[
+ {
+  "id": "ultrafeeder",
+  "group": "ADS-B",
+  "name": "ADS-B Ultrafeeder",
+  "version": "latest-build-845",
+  "description": "All-in-one ADS-B solution: readsb decoder, tar1090 map, graphs1090 stats, autogain, multi-feeder, and MLAT hub in a single container.",
+  "image": "ghcr.io/sdr-enthusiasts/docker-adsb-ultrafeeder:latest-build-845",
+  "needs_sdr": true,
+  "sdr_types": [
+   "rtlsdr"
+  ],
+  "ports": [
+   "8080:80/tcp",
+   "30003:30003/tcp",
+   "30005:30005/tcp"
+  ],
+  "web_port": "8080",
+  "env": {
+   "READSB_DEVICE_TYPE": "rtlsdr",
+   "READSB_GAIN": "autogain",
+   "READSB_LAT": "",
+   "READSB_LON": "",
+   "TZ": "UTC",
+   "READSB_NET_ENABLE": "true",
+   "READSB_RTLSDR_DEVICE": ""
+  },
+  "fields": [
+   {
+    "key": "READSB_RTLSDR_DEVICE",
+    "kind": "sdr",
+    "required": true,
+    "default": "",
+    "options": [],
+    "label": "SDR device",
+    "help": "Serial of the RTL-SDR to use. Leave blank to auto-select the first one."
+   },
+   {
+    "key": "READSB_GAIN",
+    "kind": "text",
+    "required": false,
+    "default": "autogain",
+    "options": [],
+    "label": "Gain",
+    "help": "Receiver gain, or 'autogain'."
+   },
+   {
+    "key": "READSB_LAT",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "Latitude",
+    "help": "Antenna latitude (decimal degrees). Leave blank to use the location in Settings."
+   },
+   {
+    "key": "READSB_LON",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "Longitude",
+    "help": "Antenna longitude (decimal degrees). Leave blank to use the location in Settings."
+   }
+  ],
+  "command": [],
+  "tmpfs": [],
+  "notes": [
+   "Best choice when this SDR is dedicated to 1090 MHz ADS-B.",
+   "Uses host ports 8080, 30003, and 30005; stop readsb or tar1090 first if those ports are already in use.",
+   "Set latitude and longitude to enable range plots, MLAT-ready output, and accurate maps."
+  ]
+ },
+ {
+  "id": "readsb",
+  "group": "ADS-B",
+  "name": "readsb",
+  "version": "latest-build-763",
+  "description": "ADS-B Mode S/Mode AC decoder and feed server. Receives 1090 MHz signals from aircraft transponders. Use Ultrafeeder instead for an all-in-one solution.",
+  "image": "ghcr.io/sdr-enthusiasts/docker-readsb-protobuf:latest-build-763",
+  "needs_sdr": true,
+  "sdr_types": [
+   "rtlsdr"
+  ],
+  "ports": [
+   "8078:8080/tcp",
+   "30003:30003/tcp",
+   "30005:30005/tcp"
+  ],
+  "web_port": "8078",
+  "env": {
+   "READSB_DEVICE_TYPE": "rtlsdr",
+   "READSB_GAIN": "autogain",
+   "READSB_LAT": "",
+   "READSB_LON": "",
+   "TZ": "UTC",
+   "READSB_RTLSDR_DEVICE": "",
+   "READSB_NET_ENABLE": "true"
+  },
+  "fields": [
+   {
+    "key": "READSB_RTLSDR_DEVICE",
+    "kind": "sdr",
+    "required": true,
+    "default": "",
+    "options": [],
+    "label": "SDR device",
+    "help": "Serial of the RTL-SDR to use. Leave blank to auto-select the first one."
+   },
+   {
+    "key": "READSB_GAIN",
+    "kind": "text",
+    "required": false,
+    "default": "autogain",
+    "options": [],
+    "label": "Gain",
+    "help": "Receiver gain, or 'autogain'."
+   },
+   {
+    "key": "READSB_LAT",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "Latitude",
+    "help": "Antenna latitude (decimal degrees). Leave blank to use the location in Settings."
+   },
+   {
+    "key": "READSB_LON",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "Longitude",
+    "help": "Antenna longitude (decimal degrees). Leave blank to use the location in Settings."
+   }
+  ],
+  "command": [],
+  "tmpfs": [],
+  "notes": [
+   "Do not run readsb and Ultrafeeder together unless you change overlapping host ports.",
+   "Set receiver location if you plan to use range graphs, MLAT, or downstream maps."
+  ]
+ },
+ {
+  "id": "dump978",
+  "group": "ADS-B",
+  "name": "dump978",
+  "version": "latest-build-816",
+  "description": "UAT 978 MHz decoder for US ADS-B. Receives traffic from aircraft using the Universal Access Transceiver system (US only, below 18,000 ft).",
+  "image": "ghcr.io/sdr-enthusiasts/docker-dump978:latest-build-816",
+  "needs_sdr": true,
+  "sdr_types": [
+   "rtlsdr"
+  ],
+  "ports": [
+   "30978:30978/tcp"
+  ],
+  "web_port": "",
+  "env": {
+   "TZ": "UTC",
+   "DUMP978_DEVICE_TYPE": "rtlsdr",
+   "DUMP978_RTLSDR_DEVICE": ""
+  },
+  "fields": [
+   {
+    "key": "DUMP978_RTLSDR_DEVICE",
+    "kind": "sdr",
+    "required": true,
+    "default": "",
+    "options": [],
+    "label": "SDR device",
+    "help": "Serial of the RTL-SDR to use for 978 MHz UAT. Leave blank to auto-select."
+   }
+  ],
+  "command": [],
+  "tmpfs": [],
+  "notes": [
+   "Use this only where 978 MHz UAT is active, primarily the United States.",
+   "Use a separate SDR from any 1090 MHz ADS-B receiver."
+  ]
+ },
+ {
+  "id": "tar1090",
+  "group": "ADS-B",
+  "name": "tar1090",
+  "version": "latest-build-820",
+  "description": "Web-based aircraft tracking map. Displays real-time aircraft positions from ADS-B data on an interactive map with history trails and range rings.",
+  "image": "ghcr.io/sdr-enthusiasts/docker-tar1090:latest-build-820",
+  "needs_sdr": false,
+  "sdr_types": [],
+  "ports": [
+   "8082:80/tcp"
+  ],
+  "web_port": "8082",
+  "env": {
+   "TZ": "UTC",
+   "BEASTHOST": "airframes-readsb",
+   "LAT": "",
+   "LONG": ""
+  },
+  "fields": [
+   {
+    "key": "BEASTHOST",
+    "kind": "text",
+    "required": false,
+    "default": "airframes-readsb",
+    "options": [],
+    "label": "Beast source host",
+    "help": "Container providing Beast data (e.g. airframes-readsb or airframes-ultrafeeder)."
+   },
+   {
+    "key": "LAT",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "Latitude",
+    "help": "Leave blank to use the location in Settings."
+   },
+   {
+    "key": "LONG",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "Longitude",
+    "help": "Leave blank to use the location in Settings."
+   }
+  ],
+  "command": [],
+  "tmpfs": [],
+  "notes": [
+   "The web map is exposed on port 8082."
+  ]
+ },
+ {
+  "id": "plane-watch",
+  "group": "ADS-B",
+  "name": "Plane.Watch Feeder",
+  "version": "v0.0.11",
+  "description": "Feeds ADS-B aircraft data to the Plane.Watch network from an ADS-B source on this device (xng, readsb or Ultrafeeder), with optional MLAT.",
+  "image": "ghcr.io/plane-watch/docker-plane-watch:v0.0.11",
+  "needs_sdr": false,
+  "sdr_types": [],
+  "ports": [],
+  "web_port": "",
+  "env": {
+   "API_KEY": "",
+   "BEASTHOST": "",
+   "BEASTPORT": "30005",
+   "LAT": "",
+   "LONG": "",
+   "ALT": "",
+   "ENABLE_MLAT": "true",
+   "TZ": "UTC"
+  },
+  "fields": [
+   {
+    "key": "API_KEY",
+    "kind": "text",
+    "required": true,
+    "default": "",
+    "options": [],
+    "label": "Plane.Watch API key",
+    "help": "Sign in at https://atc.plane.watch, open Feeders, choose New Feeder and copy the API key it shows (it looks like 0a1b2c3d-1234-5678-9abc-0123456789ab)."
+   },
+   {
+    "key": "BEASTHOST",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "ADS-B source",
+    "help": "Where the Beast data comes from: airframes-xng, airframes-readsb, airframes-ultrafeeder, or the address of a receiver on your network. Set by the Plane.Watch setup."
+   },
+   {
+    "key": "BEASTPORT",
+    "kind": "number",
+    "required": false,
+    "default": "30005",
+    "options": [],
+    "label": "ADS-B source port",
+    "help": "30005 for apps on this device."
+   },
+   {
+    "key": "LAT",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "Latitude",
+    "help": "Antenna latitude in decimal degrees. Required for MLAT. Leave blank to use the location in Settings."
+   },
+   {
+    "key": "LONG",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "Longitude",
+    "help": "Antenna longitude in decimal degrees. Required for MLAT. Leave blank to use the location in Settings."
+   },
+   {
+    "key": "ALT",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "Antenna altitude",
+    "help": "Altitude with unit suffix, e.g. 100ft or 30m. Required for MLAT. Leave blank to use the location in Settings."
+   },
+   {
+    "key": "ENABLE_MLAT",
+    "kind": "select",
+    "required": false,
+    "default": "true",
+    "options": [
+     "true",
+     "false"
+    ],
+    "label": "Enable MLAT",
+    "help": "Multilateration: contributes receiver timing so Plane.Watch can position aircraft that do not broadcast ADS-B locations. Needs accurate latitude, longitude, and altitude."
+   }
+  ],
+  "command": [],
+  "tmpfs": [
+   "/run:exec,size=64M",
+   "/var/log"
+  ],
+  "notes": [
+   "Needs an ADS-B source: xng with a radio on ADS-B (recommended), readsb, Ultrafeeder, or a receiver elsewhere on your network.",
+   "Make a feeder at https://atc.plane.watch (Feeders, New Feeder) to get your API key."
+  ]
+ },
+ {
+  "id": "acarshub",
+  "group": "Datalink",
+  "name": "ACARS Hub",
+  "version": "latest-build-1532",
+  "description": "Web-based ACARS message viewer and aggregator. Displays decoded ACARS, VDL2, and HFDL messages in a searchable web interface with statistics and maps.",
+  "image": "ghcr.io/sdr-enthusiasts/docker-acarshub:latest-build-1532",
+  "needs_sdr": false,
+  "sdr_types": [],
+  "ports": [
+   "8900:80/tcp",
+   "5550:5550/udp",
+   "5555:5555/udp",
+   "5556:5556/udp",
+   "5557:5557/udp",
+   "5558:5558/udp"
+  ],
+  "web_port": "8900",
+  "env": {
+   "TZ": "UTC",
+   "ENABLE_ACARS": "true",
+   "ACARS_CONNECTIONS": "udp://0.0.0.0:5550",
+   "ENABLE_VDLM": "true",
+   "VDLM_CONNECTIONS": "udp://0.0.0.0:5555",
+   "ENABLE_HFDL": "false",
+   "HFDL_CONNECTIONS": "udp://0.0.0.0:5556",
+   "ENABLE_IMSL": "false",
+   "IMSL_CONNECTIONS": "udp://0.0.0.0:5557",
+   "ENABLE_IRDM": "false",
+   "IRDM_CONNECTIONS": "udp://0.0.0.0:5558",
+   "ENABLE_ADSB": "false",
+   "ADSB_URL": "http://airframes-readsb/tar1090/data/aircraft.json",
+   "ADSB_LAT": "0",
+   "ADSB_LON": "0",
+   "DB_SAVEALL": "true",
+   "DB_SAVE_DAYS": "7",
+   "DB_ALERT_SAVE_DAYS": "120",
+   "ALLOW_REMOTE_UPDATES": "True",
+   "MIN_LOG_LEVEL": "3"
+  },
+  "fields": [
+   {
+    "key": "ENABLE_ACARS",
+    "kind": "select",
+    "required": false,
+    "default": "true",
+    "options": [
+     "true",
+     "false"
+    ],
+    "label": "Enable ACARS",
+    "help": "Receive classic VHF ACARS JSON. Local acarsdec defaults to airframes-acarshub:5550."
+   },
+   {
+    "key": "ACARS_CONNECTIONS",
+    "kind": "text",
+    "required": false,
+    "default": "udp://0.0.0.0:5550",
+    "options": [],
+    "label": "ACARS connections",
+    "help": "Comma-separated descriptors. Use udp://0.0.0.0:5550 for direct decoder input or zmq://airframes-acars-router:45550 when using acars_router."
+   },
+   {
+    "key": "ENABLE_VDLM",
+    "kind": "select",
+    "required": false,
+    "default": "true",
+    "options": [
+     "true",
+     "false"
+    ],
+    "label": "Enable VDLM2",
+    "help": "Receive VDL Mode 2 decoded JSON."
+   },
+   {
+    "key": "VDLM_CONNECTIONS",
+    "kind": "text",
+    "required": false,
+    "default": "udp://0.0.0.0:5555",
+    "options": [],
+    "label": "VDLM2 connections",
+    "help": "Comma-separated descriptors. The local VDL2 decoder is read from zmq://airframes-dumpvdl2:5555; use udp://0.0.0.0:5555 for decoders that push JSON over UDP."
+   },
+   {
+    "key": "ENABLE_HFDL",
+    "kind": "select",
+    "required": false,
+    "default": "false",
+    "options": [
+     "true",
+     "false"
+    ],
+    "label": "Enable HFDL",
+    "help": "Receive HF datalink messages from dumphfdl or acars_router."
+   },
+   {
+    "key": "HFDL_CONNECTIONS",
+    "kind": "text",
+    "required": false,
+    "default": "udp://0.0.0.0:5556",
+    "options": [],
+    "label": "HFDL connections",
+    "help": ""
+   },
+   {
+    "key": "ENABLE_ADSB",
+    "kind": "select",
+    "required": false,
+    "default": "false",
+    "options": [
+     "true",
+     "false"
+    ],
+    "label": "Show ADS-B aircraft",
+    "help": "Overlay aircraft from readsb/tar1090 inside ACARS Hub."
+   },
+   {
+    "key": "ADSB_URL",
+    "kind": "text",
+    "required": false,
+    "default": "http://airframes-readsb/tar1090/data/aircraft.json",
+    "options": [],
+    "label": "ADS-B aircraft.json URL",
+    "help": "Use a readsb/tar1090 aircraft.json endpoint when ADS-B overlay is enabled."
+   },
+   {
+    "key": "ADSB_LAT",
+    "kind": "text",
+    "required": false,
+    "default": "0",
+    "options": [],
+    "label": "ADS-B site latitude",
+    "help": "Leave blank to use the location in Settings."
+   },
+   {
+    "key": "ADSB_LON",
+    "kind": "text",
+    "required": false,
+    "default": "0",
+    "options": [],
+    "label": "ADS-B site longitude",
+    "help": "Leave blank to use the location in Settings."
+   },
+   {
+    "key": "DB_SAVE_DAYS",
+    "kind": "number",
+    "required": false,
+    "default": "7",
+    "options": [],
+    "label": "Message retention days",
+    "help": ""
+   },
+   {
+    "key": "DB_SAVEALL",
+    "kind": "select",
+    "required": false,
+    "default": "true",
+    "options": [
+     "true",
+     "false"
+    ],
+    "label": "Save blank messages",
+    "help": ""
+   },
+   {
+    "key": "MIN_LOG_LEVEL",
+    "kind": "select",
+    "required": false,
+    "default": "3",
+    "options": [
+     "3",
+     "4",
+     "5"
+    ],
+    "label": "Log level",
+    "help": "3 is warnings/errors, 4 adds informational logs, 5 includes debug logs."
+   }
+  ],
+  "command": [],
+  "tmpfs": [],
+  "notes": [
+   "ACARS Hub receives decoded data; assign SDRs on source decoder apps such as acarsdec, dumpvdl2, and dumphfdl."
+  ]
+ },
+ {
+  "id": "acars-router",
+  "group": "Datalink",
+  "name": "ACARS Router",
+  "version": "latest-build-603",
+  "description": "Message router for ACARS, VDL2, and HFDL data. Receives decoded messages from multiple decoders and routes them to ACARS Hub, aggregators, and other outputs.",
+  "image": "ghcr.io/sdr-enthusiasts/acars_router:latest-build-603",
+  "needs_sdr": false,
+  "sdr_types": [],
+  "ports": [
+   "15550:15550/tcp",
+   "15555:15555/tcp"
+  ],
+  "web_port": "",
+  "env": {
+   "AR_SEND_UDP_ACARS": "",
+   "AR_SEND_UDP_VDLM2": "",
+   "AR_RECV_ZMQ_VDLM2": "",
+   "TZ": "UTC"
+  },
+  "fields": [
+   {
+    "key": "AR_SEND_UDP_ACARS",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "Send ACARS to (UDP host:port)",
+    "help": "Optional UDP target for ACARS JSON, e.g. acarshub:5550."
+   },
+   {
+    "key": "AR_SEND_UDP_VDLM2",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "Send VDLM2 to (UDP host:port)",
+    "help": "Optional UDP target for VDLM2 JSON, e.g. acarshub:5555."
+   }
+  ],
+  "command": [],
+  "tmpfs": [],
+  "notes": [
+   "Install this after at least one ACARS, VDL2, or HFDL decoder."
+  ]
+ },
+ {
+  "id": "ais-catcher",
+  "group": "Maritime",
+  "name": "AIS-Catcher",
+  "version": "v0.71",
+  "description": "AIS receiver and decoder. Captures Automatic Identification System signals from ships and maritime vessels on 161.975 and 162.025 MHz.",
+  "image": "ghcr.io/jvde-github/ais-catcher:v0.71",
+  "needs_sdr": true,
+  "sdr_types": [
+   "rtlsdr",
+   "airspy"
+  ],
+  "ports": [
+   "8100:8100/tcp"
+  ],
+  "web_port": "8100",
+  "env": {
+   "TZ": "UTC",
+   "AIS_SERIAL": ""
+  },
+  "fields": [
+   {
+    "key": "AIS_SERIAL",
+    "kind": "sdr",
+    "required": true,
+    "default": "",
+    "options": [],
+    "label": "SDR device",
+    "help": "Serial of the RTL-SDR to use for AIS reception."
+   }
+  ],
+  "command": [
+   "-d",
+   "{{AIS_SERIAL}}",
+   "-N",
+   "8100"
+  ],
+  "tmpfs": [],
+  "notes": [
+   "Use a VHF antenna suitable for 162 MHz marine AIS.",
+   "The web UI is exposed on port 8100 after install."
+  ]
+ },
+ {
+  "id": "shipfeeder",
+  "group": "Maritime",
+  "name": "Ship Feeder",
+  "version": "latest-build-62644",
+  "description": "AIS data feeder based on AIS-Catcher. Feeds ship tracking data to multiple aggregators including MarineTraffic, VesselFinder, and others.",
+  "image": "ghcr.io/sdr-enthusiasts/docker-shipfeeder:latest-build-62644",
+  "needs_sdr": false,
+  "sdr_types": [],
+  "ports": [],
+  "web_port": "",
+  "env": {
+   "TZ": "UTC",
+   "AISCATCHER_UDP_INPUTS": ""
+  },
+  "fields": [
+   {
+    "key": "AISCATCHER_UDP_INPUTS",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "AIS-Catcher UDP inputs",
+    "help": "UDP feed inputs, e.g. airframes-ais-catcher:4002."
+   }
+  ],
+  "command": [],
+  "tmpfs": [],
+  "notes": [
+   "Install AIS-Catcher first or provide another AIS UDP input.",
+   "Configure the UDP input source before enabling external forwarding."
+  ]
+ },
+ {
+  "id": "rtl-airband",
+  "group": "Voice, sensors and satellites",
+  "name": "rtl_airband",
+  "version": "latest-build-772",
+  "description": "Multi-channel AM/FM demodulator for airband frequencies. Streams live audio from aviation voice channels (Tower, Ground, Approach) via Icecast.",
+  "image": "ghcr.io/sdr-enthusiasts/docker-rtlsdrairband:latest-build-772",
+  "needs_sdr": true,
+  "sdr_types": [
+   "rtlsdr"
+  ],
+  "ports": [
+   "8000:8000/tcp"
+  ],
+  "web_port": "8000",
+  "env": {
+   "TZ": "UTC",
+   "RTLSDRAIRBAND_SERIAL": "",
+   "RTLSDRAIRBAND_GAIN": "25"
+  },
+  "fields": [
+   {
+    "key": "RTLSDRAIRBAND_SERIAL",
+    "kind": "sdr",
+    "required": true,
+    "default": "",
+    "options": [],
+    "label": "SDR device",
+    "help": "Serial of the RTL-SDR to use. Leave blank if only one is connected."
+   },
+   {
+    "key": "RTLSDRAIRBAND_GAIN",
+    "kind": "text",
+    "required": false,
+    "default": "25",
+    "options": [],
+    "label": "Gain",
+    "help": "Dongle gain (dB)."
+   }
+  ],
+  "command": [],
+  "tmpfs": [],
+  "notes": [
+   "Use a VHF airband antenna and an SDR dedicated to voice monitoring.",
+   "The default stream port is 8000."
+  ]
+ },
+ {
+  "id": "rtl-433",
+  "group": "Voice, sensors and satellites",
+  "name": "rtl_433",
+  "version": "25.12",
+  "description": "Generic data receiver for ISM band devices. Decodes weather stations, tire pressure sensors, doorbells, and hundreds of other 433/868/915 MHz devices.",
+  "image": "docker.io/hertzg/rtl_433:25.12",
+  "needs_sdr": true,
+  "sdr_types": [
+   "rtlsdr"
+  ],
+  "ports": [],
+  "web_port": "",
+  "env": {
+   "RTL_433_SERIAL": ""
+  },
+  "fields": [
+   {
+    "key": "RTL_433_SERIAL",
+    "kind": "sdr",
+    "required": true,
+    "default": "",
+    "options": [],
+    "label": "SDR device",
+    "help": "Serial of the RTL-SDR to use (rtl_433 selects the device by serial)."
+   }
+  ],
+  "command": [
+   "-d",
+   ":{{RTL_433_SERIAL}}",
+   "-F",
+   "json"
+  ],
+  "tmpfs": [],
+  "notes": [
+   "Choose the SDR assigned to ISM-band monitoring.",
+   "The default command emits JSON logs; use container logs or a downstream collector to consume events."
+  ]
+ },
+ {
+  "id": "satdump",
+  "group": "Voice, sensors and satellites",
+  "name": "SatDump",
+  "version": "24-108fe5cf0feb3e792fc5c3e951144a422851265a",
+  "description": "Satellite data processing suite. Decodes weather satellite imagery and data from NOAA, Meteor-M, GOES, Himawari, and other satellites.",
+  "image": "ghcr.io/rpatel3001/docker-satdump:24-108fe5cf0feb3e792fc5c3e951144a422851265a",
+  "needs_sdr": true,
+  "sdr_types": [
+   "rtlsdr",
+   "airspy",
+   "hackrf"
+  ],
+  "ports": [
+   "8081:8081/tcp"
+  ],
+  "web_port": "8081",
+  "env": {
+   "TZ": "UTC",
+   "SOAPYSDRDRIVER": "driver=rtlsdr"
+  },
+  "fields": [
+   {
+    "key": "SOAPYSDRDRIVER",
+    "kind": "sdr",
+    "required": true,
+    "default": "driver=rtlsdr",
+    "options": [],
+    "label": "SDR device",
+    "help": "Select which connected SDR this app should use."
+   }
+  ],
+  "command": [],
+  "tmpfs": [],
+  "notes": [
+   "Use the right SDR and antenna for the satellite family you want to receive.",
+   "The web interface is exposed on port 8081 when the image provides it."
+  ]
+ }
+]

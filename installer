@@ -44,7 +44,7 @@ fi
 # Section 2: Constants & version
 # ===========================================================================
 
-VERSION="3.7.1"
+VERSION="4.0.0"
 API_BASE="https://app.airframes.io/api/v1"
 AIRFRAMES_FEED_HOST="feed.airframes.io"
 # Private per-run build directory. A fixed path under /tmp let any other local
@@ -56,7 +56,6 @@ BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/airframes-build.XXXXXX")" || {
 trap 'rm -rf "$BUILD_DIR"' EXIT
 CONFIG_DIR="/opt/airframes/config"
 LIBACARS_REPO="https://github.com/szpajder/libacars.git"
-GUM_VERSION="0.14.5"
 GITHUB_REPO="airframesio/install.airframes.sh"
 GITHUB_RELEASES="https://github.com/airframesio/install.airframes.sh/releases"
 
@@ -69,7 +68,8 @@ GITHUB_RELEASES="https://github.com/airframesio/install.airframes.sh/releases"
 # file). Colors only need stdout to be a terminal.
 IS_TTY=false
 
-if [ -t 1 ]; then
+# AIRFRAMES_COLOR=1 keeps the colors when the TUI reads the output
+if [ -t 1 ] || [ -n "${AIRFRAMES_COLOR:-}" ]; then
   BOLD="\033[1m"
   DIM="\033[2m"
   ITALIC="\033[3m"
@@ -104,8 +104,13 @@ IS_WSL=false
 
 # Operation mode
 MODE=""                  # cli, tui, automated
-USE_GUM=true
-HAS_GUM=false
+USE_TUI=true             # --plain turns the full-screen TUI off
+TUI_INTRO=true           # --no-intro skips the TUI's opening animation
+SELECTED_APPS=()         # community apps from the catalog (Docker)
+REMOVE_APPS=false        # "uninstall <app>": remove these apps, not xng
+declare -A APP_SET=()    # --set app.KEY=VALUE
+declare -A APP_VALUES=() # settings resolved for this run, "app.KEY"
+declare -A APP_SDR_TAKEN=() # index in XNG_SDRS -> app that uses the SDR
 AUTO_YES=false
 TOKEN=""
 SELECTED_DECODERS=()
@@ -475,89 +480,12 @@ detect_platform() {
 }
 
 # ===========================================================================
-# Section 7: Gum install & UI abstraction
+# Section 7: Prompts
 # ===========================================================================
-
-install_gum() {
-  if command -v gum >/dev/null 2>&1; then
-    HAS_GUM=true
-    return 0
-  fi
-
-  info "Installing gum for interactive UI..."
-
-  case "$PKG" in
-    apt)
-      # Use Charm's apt repo
-      sudo mkdir -p /etc/apt/keyrings
-      curl -fsSL https://repo.charm.sh/apt/gpg.key | sudo gpg --dearmor -o /etc/apt/keyrings/charm.gpg 2>/dev/null
-      echo "deb [signed-by=/etc/apt/keyrings/charm.gpg] https://repo.charm.sh/apt/ * *" | sudo tee /etc/apt/sources.list.d/charm.list >/dev/null
-      sudo apt-get update -qq
-      sudo apt-get install -y -qq gum
-      ;;
-    dnf)
-      echo '[charm]
-name=Charm
-baseurl=https://repo.charm.sh/yum/
-enabled=1
-gpgcheck=1
-gpgkey=https://repo.charm.sh/yum/gpg.key' | sudo tee /etc/yum.repos.d/charm.repo >/dev/null
-      sudo dnf install -y -q gum
-      ;;
-    pacman)
-      sudo pacman -S --noconfirm gum 2>/dev/null || {
-        # Fallback to binary
-        install_gum_binary
-        return
-      }
-      ;;
-    apk)
-      sudo apk add --quiet gum 2>/dev/null || {
-        install_gum_binary
-        return
-      }
-      ;;
-    brew)
-      brew install gum
-      ;;
-  esac
-
-  if command -v gum >/dev/null 2>&1; then
-    HAS_GUM=true
-    ok "gum installed"
-  else
-    install_gum_binary
-  fi
-}
-
-install_gum_binary() {
-  local gum_arch="$ARCH"
-  local gum_os="$OS"
-  [ "$gum_os" = "macos" ] && gum_os="Darwin"
-  [ "$gum_os" = "linux" ] && gum_os="Linux"
-  [ "$gum_arch" = "amd64" ] && gum_arch="x86_64"
-  [ "$gum_arch" = "arm64" ] && gum_arch="aarch64"
-  [ "$gum_arch" = "armv7" ] && gum_arch="armv7"
-
-  local url="https://github.com/charmbracelet/gum/releases/download/v${GUM_VERSION}/gum_${GUM_VERSION}_${gum_os}_${gum_arch}.tar.gz"
-  local tmp
-  tmp=$(mktemp -d "${BUILD_DIR}/gum-install.XXXXXX") || return 1
-  if curl -fsSL "$url" | tar xz -C "$tmp" 2>/dev/null; then
-    sudo install -m 755 "$tmp/gum" /usr/local/bin/gum 2>/dev/null || {
-      install -m 755 "$tmp/gum" "$HOME/.local/bin/gum" 2>/dev/null
-      export PATH="$HOME/.local/bin:$PATH"
-    }
-    rm -rf "$tmp"
-    if command -v gum >/dev/null 2>&1; then
-      HAS_GUM=true
-      ok "gum installed"
-    fi
-  else
-    warn "Could not install gum, falling back to plain menus"
-  fi
-}
-
-# UI abstraction: gum when available, plain bash fallback
+# The plain interactive mode (--plain, or when the TUI can't run): numbered
+# menus and questions on the terminal, no screen control. The full-screen TUI
+# is a separate program (tui/ in the repository) that asks everything itself
+# and then runs this script unattended.
 
 ui_choose() {
   local prompt="$1"
@@ -571,43 +499,24 @@ ui_choose() {
     return 0
   fi
 
-  if [ "$HAS_GUM" = true ]; then
-    gum choose --header "$prompt" "${options[@]}"
-  else
-    echo -e "\n  ${BOLD}${prompt}${RESET}" >&2
-    local i=1
-    for opt in "${options[@]}"; do
-      echo -e "  ${CYAN}${i}${RESET})  ${opt}" >&2
-      ((i++))
-    done
-    echo >&2
-    local choice
-    while true; do
-      echo -ne "  ${BOLD}Select [1-${#options[@]}, Enter = 1]: ${RESET}" >&2
-      read -r choice || { echo >&2; err "No answer, stopping."; exit 1; }
-      # Enter takes the first option, like the highlighted item in gum
-      [ -z "$choice" ] && choice=1
-      if [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le "${#options[@]}" ]; then
-        echo "${options[$((choice-1))]}"
-        return 0
-      fi
-      warn "Invalid selection" >&2
-    done
-  fi
-}
-
-# gum's multi-select returns nothing when Enter is pressed without ticking
-# an item, which people do all the time. Then ask again as a single choice,
-# where Enter takes the highlighted item. Esc / Ctrl-C returns non-zero.
-gum_multichoice() {
-  local prompt="$1"
-  shift
-  local picked
-  picked=$(gum choose --no-limit --header "${prompt} (x or space ticks, enter goes on)" "$@") || return 1
-  if [ -z "$picked" ]; then
-    picked=$(gum choose --header "Nothing was ticked. Pick one (enter selects):" "$@") || return 1
-  fi
-  printf '%s\n' "$picked"
+  echo -e "\n  ${BOLD}${prompt}${RESET}" >&2
+  local i=1
+  for opt in "${options[@]}"; do
+    echo -e "  ${CYAN}${i}${RESET})  ${opt}" >&2
+    ((i++))
+  done
+  echo >&2
+  local choice
+  while true; do
+    echo -ne "  ${BOLD}Select [1-${#options[@]}, Enter = 1]: ${RESET}" >&2
+    read -r choice || { echo >&2; err "No answer, stopping."; exit 1; }
+    [ -z "$choice" ] && choice=1
+    if [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le "${#options[@]}" ]; then
+      echo "${options[$((choice-1))]}"
+      return 0
+    fi
+    warn "Invalid selection" >&2
+  done
 }
 
 ui_multichoice() {
@@ -615,26 +524,22 @@ ui_multichoice() {
   shift
   local -a options=("$@")
 
-  if [ "$HAS_GUM" = true ]; then
-    gum_multichoice "$prompt" "${options[@]}"
-  else
-    echo -e "\n  ${BOLD}${prompt}${RESET}" >&2
-    echo -e "  ${DIM}(Enter numbers separated by spaces, e.g., 1 3 4)${RESET}" >&2
-    local i=1
-    for opt in "${options[@]}"; do
-      echo -e "  ${CYAN}${i}${RESET})  ${opt}" >&2
-      ((i++))
-    done
-    echo >&2
-    local choices
-    echo -ne "  ${BOLD}Select: ${RESET}" >&2
-    read -r choices
-    for idx in $choices; do
-      if [[ "$idx" =~ ^[0-9]+$ ]] && [ "$idx" -ge 1 ] && [ "$idx" -le "${#options[@]}" ]; then
-        echo "${options[$((idx-1))]}"
-      fi
-    done
-  fi
+  echo -e "\n  ${BOLD}${prompt}${RESET}" >&2
+  echo -e "  ${DIM}(Enter numbers separated by spaces, e.g., 1 3 4; Enter alone for none)${RESET}" >&2
+  local i=1
+  for opt in "${options[@]}"; do
+    echo -e "  ${CYAN}${i}${RESET})  ${opt}" >&2
+    ((i++))
+  done
+  echo >&2
+  local choices
+  echo -ne "  ${BOLD}Select: ${RESET}" >&2
+  read -r choices || choices=""
+  for idx in ${choices//,/ }; do
+    if [[ "$idx" =~ ^[0-9]+$ ]] && [ "$idx" -ge 1 ] && [ "$idx" -le "${#options[@]}" ]; then
+      echo "${options[$((idx-1))]}"
+    fi
+  done
 }
 
 ui_confirm() {
@@ -651,23 +556,15 @@ ui_confirm() {
     return
   fi
 
-  if [ "$HAS_GUM" = true ]; then
-    if [ "$default" = "yes" ]; then
-      gum confirm --default=yes "$prompt"
-    else
-      gum confirm --default=no "$prompt"
-    fi
+  local yn
+  if [ "$default" = "yes" ]; then
+    echo -ne "  ${prompt} [Y/n] " >&2
+    read -r yn || yn=""
+    [[ ! "$yn" =~ ^[Nn] ]]
   else
-    local yn
-    if [ "$default" = "yes" ]; then
-      echo -ne "  ${prompt} [Y/n] " >&2
-      read -r yn || yn=""
-      [[ ! "$yn" =~ ^[Nn] ]]
-    else
-      echo -ne "  ${prompt} [y/N] " >&2
-      read -r yn || yn=""
-      [[ "$yn" =~ ^[Yy] ]]
-    fi
+    echo -ne "  ${prompt} [y/N] " >&2
+    read -r yn || yn=""
+    [[ "$yn" =~ ^[Yy] ]]
   fi
 }
 
@@ -680,36 +577,23 @@ ui_input() {
     return 0
   fi
 
-  if [ "$HAS_GUM" = true ]; then
-    if [ -n "$default" ]; then
-      gum input --header "$prompt" --placeholder "$prompt" --value "$default"
-    else
-      gum input --header "$prompt" --placeholder "$prompt"
-    fi
+  local val
+  if [ -n "$default" ]; then
+    echo -ne "  ${prompt} [${default}]: " >&2
+    read -r val || val=""
+    echo "${val:-$default}"
   else
-    local val
-    if [ -n "$default" ]; then
-      echo -ne "  ${prompt} [${default}]: " >&2
-      read -r val
-      echo "${val:-$default}"
-    else
-      echo -ne "  ${prompt}: " >&2
-      read -r val
-      echo "$val"
-    fi
+    echo -ne "  ${prompt}: " >&2
+    read -r val || val=""
+    echo "$val"
   fi
 }
 
 ui_spin() {
   local title="$1"
   shift
-
-  if [ "$HAS_GUM" = true ]; then
-    gum spin --spinner dot --title "$title" -- "$@"
-  else
-    info "$title"
-    "$@"
-  fi
+  info "$title"
+  "$@"
 }
 
 # ===========================================================================
@@ -1902,14 +1786,23 @@ xng_sdr_selector() {
   fi
 }
 
-# Jobs an SDR can do, best first
+# Every mode a station file may name (as Airwaves OS offers them). xng picks
+# the channels for each from its built-in plans. Left out: aero, aero-c, vor,
+# ils and dme, which need hand-picked channels (set them in station.toml).
+XNG_MODES_ALL="acars vdl2 hfdl airband ais adsb uat sonde iridium std-c ads-l vdes dsc navtex sarsat aprs meshtastic meshcore fanet pocsag flex eot atcs itc time rid-wifi dji-droneid drone-link fpv analog-video ble ble5 bt-classic"
+
+# Jobs an SDR can do, best first: the modes whose band the radio can tune.
 sdr_jobs_for() {
+  local vhf="acars vdl2 airband ais" hf="hfdl dsc navtex time"
+  local more="sonde std-c ads-l vdes sarsat aprs meshtastic meshcore fanet pocsag flex eot atcs itc"
+  local wide="rid-wifi dji-droneid drone-link fpv analog-video ble ble5 bt-classic"
   case "$(sdr_field "$1" 0)" in
-    airspyhf) echo "hfdl off" ;;
-    sdrplay)  echo "hfdl vdl2 acars airband ais adsb off" ;;
-    airspy)   echo "vdl2 acars airband ais adsb off" ;;
-    hackrf)   echo "vdl2 acars airband ais adsb iridium off" ;;
-    *)        echo "acars vdl2 airband ais adsb uat sonde iridium off" ;;
+    airspyhf) echo "hfdl dsc navtex time ${vhf} vdes aprs itc off" ;;
+    sdrplay)  echo "hfdl vdl2 acars airband ais adsb uat iridium ${more} dsc navtex time off" ;;
+    airspy)   echo "vdl2 acars airband ais adsb uat iridium ${more} off" ;;
+    hackrf)   echo "vdl2 acars airband ais adsb uat iridium ${wide} ${more} hfdl dsc time off" ;;
+    # HF on an RTL-SDR needs a V4 or a direct-sampling model
+    *)        echo "${vhf} adsb uat iridium ${more} ${hf} off" ;;
   esac
 }
 
@@ -1924,6 +1817,30 @@ job_label() {
     uat)       echo "UAT 978 MHz (US ADS-B), shown on the xng dashboard" ;;
     sonde)     echo "Weather balloons (400-406 MHz), shown on the xng dashboard" ;;
     iridium)   echo "Iridium (1626 MHz, needs an L-band antenna), fed to Airframes" ;;
+    std-c)     echo "Inmarsat STD-C / EGC safety messages (1.5 GHz, needs an L-band antenna)" ;;
+    ads-l)     echo "ADS-L light aircraft and gliders (868 MHz)" ;;
+    vdes)      echo "VDES ASM maritime data (162 MHz)" ;;
+    dsc)       echo "DSC maritime distress and calling (HF)" ;;
+    navtex)    echo "NAVTEX maritime safety broadcasts (518 kHz)" ;;
+    sarsat)    echo "COSPAS-SARSAT emergency beacons (406 MHz)" ;;
+    aprs)      echo "APRS amateur packet (144 MHz)" ;;
+    meshtastic) echo "Meshtastic LoRa mesh (868/915 MHz)" ;;
+    meshcore)  echo "MeshCore LoRa mesh (868/915 MHz)" ;;
+    fanet)     echo "FANET paragliders and weather stations (868/920 MHz)" ;;
+    pocsag)    echo "POCSAG paging" ;;
+    flex)      echo "FLEX paging (929-932 MHz)" ;;
+    eot)       echo "Rail end-of-train telemetry (452-458 MHz)" ;;
+    atcs)      echo "Rail ATCS control traffic (896-936 MHz)" ;;
+    itc)       echo "Rail ITC positive train control (220 MHz)" ;;
+    time)      echo "Time stations (WWV, CHU, DCF77, ...), HF" ;;
+    rid-wifi)  echo "Drone Remote ID over Wi-Fi (2.4 GHz)" ;;
+    dji-droneid) echo "DJI DroneID (2.4/5.8 GHz)" ;;
+    drone-link) echo "Drone control and video links (2.4 GHz)" ;;
+    fpv)       echo "Analog FPV video transmitters (5.8 GHz)" ;;
+    analog-video) echo "Analog video, PAL/NTSC (5.8 GHz)" ;;
+    ble)       echo "Bluetooth LE advertising (2.4 GHz)" ;;
+    ble5)      echo "Bluetooth 5 extended and long range advertising (2.4 GHz)" ;;
+    bt-classic) echo "Bluetooth Classic devices (2.4 GHz)" ;;
     keep-adsb) echo "Leave it to the ADS-B decoder already using it" ;;
     keep-old)  echo "Leave it to the decoder set up before" ;;
     off)       echo "Don't use it" ;;
@@ -1978,10 +1895,10 @@ apply_modes_arg() {
   for item in "${items[@]}"; do
     [ -n "$item" ] || continue
     key="${item%%=*}"; mode="${item#*=}"
-    local known=" acars vdl2 hfdl airband ais adsb uat sonde iridium off "
+    local known=" ${XNG_MODES_ALL} off "
     case "$known" in
       *" $mode "*) ;;
-      *) err "--modes: unknown mode '${mode}' (acars, vdl2, hfdl, airband, ais, adsb, uat, sonde, iridium, off)"; exit 1 ;;
+      *) err "--modes: unknown mode '${mode}'. Modes: ${XNG_MODES_ALL// /, }, off"; exit 1 ;;
     esac
     matched=false
     for i in "${!XNG_SDRS[@]}"; do
@@ -2000,6 +1917,7 @@ tui_assign_jobs() {
   local i sdr label default choice
   for i in "${!XNG_SDRS[@]}"; do
     sdr="${XNG_SDRS[$i]}"
+    [ -n "${APP_SDR_TAKEN[$i]:-}" ] && continue
     label="$(sdr_field "$sdr" 3), serial $(sdr_field "$sdr" 1)"
     default="${XNG_JOBS[$i]}"
     local -a opts=() jobs=()
@@ -3303,6 +3221,8 @@ plan_xng_station() {
   default_jobs
   apply_old_decoders
   apply_modes_arg
+  local taken
+  for taken in "${!APP_SDR_TAKEN[@]}"; do XNG_JOBS[$taken]="off"; done
   if [ "$IS_TTY" = true ] && [ "$AUTO_YES" = false ] && [ -z "$XNG_MODES_ARG" ] && [ ${#XNG_SDRS[@]} -gt 0 ]; then
     tui_assign_jobs
   fi
@@ -3341,6 +3261,10 @@ xng_plan_lines() {
       ident="${MIG_IDENT[$i]:-}"
       [ -n "$ident" ] || ident=$(xng_auto_ident "$STATION_IDENT" "${XNG_JOBS[$i]}")
       from="  ${DIM}(was ${MIG_FROM[$i]}, feeds as ${ident})${RESET}"
+    fi
+    if [ -n "${APP_SDR_TAKEN[$i]:-}" ]; then
+      echo -e "  ${BOLD}SDR ${i}:${RESET}       $(sdr_field "${XNG_SDRS[$i]}" 3) $(sdr_field "${XNG_SDRS[$i]}" 1): used by ${APP_NAME[${APP_SDR_TAKEN[$i]}]}"
+      continue
     fi
     echo -e "  ${BOLD}SDR ${i}:${RESET}       $(sdr_field "${XNG_SDRS[$i]}" 3) $(sdr_field "${XNG_SDRS[$i]}" 1): $(job_label "${XNG_JOBS[$i]}")${from}"
   done
@@ -3647,6 +3571,7 @@ cmd_status() {
       xng_log_hints "$log" || true
     fi
   fi
+  apps_status_lines
   echo
   info "Paste this report in the Airframes Discord if you need help (anything that looks like a token is hidden)."
 }
@@ -4314,8 +4239,741 @@ cmd_fix() {
   return 0
 }
 
+# ============================================================================
+# Section 8f: Community apps (Docker)
+# ============================================================================
+# The apps Airwaves OS offers in its catalog, for a machine without Airwaves
+# OS: each runs as a container named airframes-<id> on the "airframes" Docker
+# network, so apps reach each other by name and reach decoders on this host
+# as host.docker.internal. Settings are kept in /opt/airframes/config/apps.
+#
+#   installer tar1090 acarshub                 install apps
+#   installer ais-catcher --set ais-catcher.AIS_SERIAL=00000002
+#   installer apps                             what is installed and running
+#   installer uninstall tar1090                remove an app
+#
+# The list below is generated from the Airwaves OS catalog by
+# tools/gen-catalog.py; change it there, not here.
+
+# catalog:begin
+# Generated by tools/gen-catalog.py from the Airwaves OS catalog. Do not edit.
+CATALOG_APPS=(ultrafeeder readsb dump978 tar1090 plane-watch acarshub acars-router ais-catcher shipfeeder rtl-airband rtl-433 satdump)
+declare -A APP_NAME=() APP_GROUP=() APP_DESC=() APP_IMAGE=() APP_NEEDS_SDR=() APP_SDR_TYPES=()
+declare -A APP_PORTS=() APP_WEB_PORT=() APP_ENV=() APP_FIELDS=() APP_CMD=() APP_TMPFS=() APP_NOTES=()
+APP_NAME[ultrafeeder]='ADS-B Ultrafeeder'
+APP_GROUP[ultrafeeder]=ADS-B
+APP_DESC[ultrafeeder]='All-in-one ADS-B solution: readsb decoder, tar1090 map, graphs1090 stats, autogain, multi-feeder, and MLAT hub in a single container.'
+APP_IMAGE[ultrafeeder]=ghcr.io/sdr-enthusiasts/docker-adsb-ultrafeeder:latest-build-845
+APP_NEEDS_SDR[ultrafeeder]=true
+APP_SDR_TYPES[ultrafeeder]=rtlsdr
+APP_PORTS[ultrafeeder]='8080:80/tcp 30003:30003/tcp 30005:30005/tcp'
+APP_WEB_PORT[ultrafeeder]=8080
+APP_ENV[ultrafeeder]='READSB_DEVICE_TYPE=rtlsdr
+READSB_GAIN=autogain
+READSB_LAT=
+READSB_LON=
+TZ=UTC
+READSB_NET_ENABLE=true
+READSB_RTLSDR_DEVICE='
+APP_FIELDS[ultrafeeder]='READSB_RTLSDR_DEVICE|sdr|1|||SDR device
+READSB_GAIN|text|0|autogain||Gain
+READSB_LAT|text|0|||Latitude
+READSB_LON|text|0|||Longitude'
+APP_CMD[ultrafeeder]=''
+APP_TMPFS[ultrafeeder]=''
+APP_NOTES[ultrafeeder]='Best choice when this SDR is dedicated to 1090 MHz ADS-B.
+Uses host ports 8080, 30003, and 30005; stop readsb or tar1090 first if those ports are already in use.
+Set latitude and longitude to enable range plots, MLAT-ready output, and accurate maps.'
+APP_NAME[readsb]=readsb
+APP_GROUP[readsb]=ADS-B
+APP_DESC[readsb]='ADS-B Mode S/Mode AC decoder and feed server. Receives 1090 MHz signals from aircraft transponders. Use Ultrafeeder instead for an all-in-one solution.'
+APP_IMAGE[readsb]=ghcr.io/sdr-enthusiasts/docker-readsb-protobuf:latest-build-763
+APP_NEEDS_SDR[readsb]=true
+APP_SDR_TYPES[readsb]=rtlsdr
+APP_PORTS[readsb]='8078:8080/tcp 30003:30003/tcp 30005:30005/tcp'
+APP_WEB_PORT[readsb]=8078
+APP_ENV[readsb]='READSB_DEVICE_TYPE=rtlsdr
+READSB_GAIN=autogain
+READSB_LAT=
+READSB_LON=
+TZ=UTC
+READSB_RTLSDR_DEVICE=
+READSB_NET_ENABLE=true'
+APP_FIELDS[readsb]='READSB_RTLSDR_DEVICE|sdr|1|||SDR device
+READSB_GAIN|text|0|autogain||Gain
+READSB_LAT|text|0|||Latitude
+READSB_LON|text|0|||Longitude'
+APP_CMD[readsb]=''
+APP_TMPFS[readsb]=''
+APP_NOTES[readsb]='Do not run readsb and Ultrafeeder together unless you change overlapping host ports.
+Set receiver location if you plan to use range graphs, MLAT, or downstream maps.'
+APP_NAME[dump978]=dump978
+APP_GROUP[dump978]=ADS-B
+APP_DESC[dump978]='UAT 978 MHz decoder for US ADS-B. Receives traffic from aircraft using the Universal Access Transceiver system (US only, below 18,000 ft).'
+APP_IMAGE[dump978]=ghcr.io/sdr-enthusiasts/docker-dump978:latest-build-816
+APP_NEEDS_SDR[dump978]=true
+APP_SDR_TYPES[dump978]=rtlsdr
+APP_PORTS[dump978]=30978:30978/tcp
+APP_WEB_PORT[dump978]=''
+APP_ENV[dump978]='TZ=UTC
+DUMP978_DEVICE_TYPE=rtlsdr
+DUMP978_RTLSDR_DEVICE='
+APP_FIELDS[dump978]='DUMP978_RTLSDR_DEVICE|sdr|1|||SDR device'
+APP_CMD[dump978]=''
+APP_TMPFS[dump978]=''
+APP_NOTES[dump978]='Use this only where 978 MHz UAT is active, primarily the United States.
+Use a separate SDR from any 1090 MHz ADS-B receiver.'
+APP_NAME[tar1090]=tar1090
+APP_GROUP[tar1090]=ADS-B
+APP_DESC[tar1090]='Web-based aircraft tracking map. Displays real-time aircraft positions from ADS-B data on an interactive map with history trails and range rings.'
+APP_IMAGE[tar1090]=ghcr.io/sdr-enthusiasts/docker-tar1090:latest-build-820
+APP_NEEDS_SDR[tar1090]=false
+APP_SDR_TYPES[tar1090]=''
+APP_PORTS[tar1090]=8082:80/tcp
+APP_WEB_PORT[tar1090]=8082
+APP_ENV[tar1090]='TZ=UTC
+BEASTHOST=airframes-readsb
+LAT=
+LONG='
+APP_FIELDS[tar1090]='BEASTHOST|text|0|airframes-readsb||Beast source host
+LAT|text|0|||Latitude
+LONG|text|0|||Longitude'
+APP_CMD[tar1090]=''
+APP_TMPFS[tar1090]=''
+APP_NOTES[tar1090]='The web map is exposed on port 8082.'
+APP_NAME[plane-watch]='Plane.Watch Feeder'
+APP_GROUP[plane-watch]=ADS-B
+APP_DESC[plane-watch]='Feeds ADS-B aircraft data to the Plane.Watch network from an ADS-B source on this device (xng, readsb or Ultrafeeder), with optional MLAT.'
+APP_IMAGE[plane-watch]=ghcr.io/plane-watch/docker-plane-watch:v0.0.11
+APP_NEEDS_SDR[plane-watch]=false
+APP_SDR_TYPES[plane-watch]=''
+APP_PORTS[plane-watch]=''
+APP_WEB_PORT[plane-watch]=''
+APP_ENV[plane-watch]='API_KEY=
+BEASTHOST=
+BEASTPORT=30005
+LAT=
+LONG=
+ALT=
+ENABLE_MLAT=true
+TZ=UTC'
+APP_FIELDS[plane-watch]='API_KEY|text|1|||Plane.Watch API key
+BEASTHOST|text|0|||ADS-B source
+BEASTPORT|number|0|30005||ADS-B source port
+LAT|text|0|||Latitude
+LONG|text|0|||Longitude
+ALT|text|0|||Antenna altitude
+ENABLE_MLAT|select|0|true|true,false|Enable MLAT'
+APP_CMD[plane-watch]=''
+APP_TMPFS[plane-watch]='/run:exec,size=64M
+/var/log'
+APP_NOTES[plane-watch]='Needs an ADS-B source: xng with a radio on ADS-B (recommended), readsb, Ultrafeeder, or a receiver elsewhere on your network.
+Make a feeder at https://atc.plane.watch (Feeders, New Feeder) to get your API key.'
+APP_NAME[acarshub]='ACARS Hub'
+APP_GROUP[acarshub]=Datalink
+APP_DESC[acarshub]='Web-based ACARS message viewer and aggregator. Displays decoded ACARS, VDL2, and HFDL messages in a searchable web interface with statistics and maps.'
+APP_IMAGE[acarshub]=ghcr.io/sdr-enthusiasts/docker-acarshub:latest-build-1532
+APP_NEEDS_SDR[acarshub]=false
+APP_SDR_TYPES[acarshub]=''
+APP_PORTS[acarshub]='8900:80/tcp 5550:5550/udp 5555:5555/udp 5556:5556/udp 5557:5557/udp 5558:5558/udp'
+APP_WEB_PORT[acarshub]=8900
+APP_ENV[acarshub]='TZ=UTC
+ENABLE_ACARS=true
+ACARS_CONNECTIONS=udp://0.0.0.0:5550
+ENABLE_VDLM=true
+VDLM_CONNECTIONS=udp://0.0.0.0:5555
+ENABLE_HFDL=false
+HFDL_CONNECTIONS=udp://0.0.0.0:5556
+ENABLE_IMSL=false
+IMSL_CONNECTIONS=udp://0.0.0.0:5557
+ENABLE_IRDM=false
+IRDM_CONNECTIONS=udp://0.0.0.0:5558
+ENABLE_ADSB=false
+ADSB_URL=http://airframes-readsb/tar1090/data/aircraft.json
+ADSB_LAT=0
+ADSB_LON=0
+DB_SAVEALL=true
+DB_SAVE_DAYS=7
+DB_ALERT_SAVE_DAYS=120
+ALLOW_REMOTE_UPDATES=True
+MIN_LOG_LEVEL=3'
+APP_FIELDS[acarshub]='ENABLE_ACARS|select|0|true|true,false|Enable ACARS
+ACARS_CONNECTIONS|text|0|udp://0.0.0.0:5550||ACARS connections
+ENABLE_VDLM|select|0|true|true,false|Enable VDLM2
+VDLM_CONNECTIONS|text|0|udp://0.0.0.0:5555||VDLM2 connections
+ENABLE_HFDL|select|0|false|true,false|Enable HFDL
+HFDL_CONNECTIONS|text|0|udp://0.0.0.0:5556||HFDL connections
+ENABLE_ADSB|select|0|false|true,false|Show ADS-B aircraft
+ADSB_URL|text|0|http://airframes-readsb/tar1090/data/aircraft.json||ADS-B aircraft.json URL
+ADSB_LAT|text|0|0||ADS-B site latitude
+ADSB_LON|text|0|0||ADS-B site longitude
+DB_SAVE_DAYS|number|0|7||Message retention days
+DB_SAVEALL|select|0|true|true,false|Save blank messages
+MIN_LOG_LEVEL|select|0|3|3,4,5|Log level'
+APP_CMD[acarshub]=''
+APP_TMPFS[acarshub]=''
+APP_NOTES[acarshub]='ACARS Hub receives decoded data; assign SDRs on source decoder apps such as acarsdec, dumpvdl2, and dumphfdl.'
+APP_NAME[acars-router]='ACARS Router'
+APP_GROUP[acars-router]=Datalink
+APP_DESC[acars-router]='Message router for ACARS, VDL2, and HFDL data. Receives decoded messages from multiple decoders and routes them to ACARS Hub, aggregators, and other outputs.'
+APP_IMAGE[acars-router]=ghcr.io/sdr-enthusiasts/acars_router:latest-build-603
+APP_NEEDS_SDR[acars-router]=false
+APP_SDR_TYPES[acars-router]=''
+APP_PORTS[acars-router]='15550:15550/tcp 15555:15555/tcp'
+APP_WEB_PORT[acars-router]=''
+APP_ENV[acars-router]='AR_SEND_UDP_ACARS=
+AR_SEND_UDP_VDLM2=
+AR_RECV_ZMQ_VDLM2=
+TZ=UTC'
+APP_FIELDS[acars-router]='AR_SEND_UDP_ACARS|text|0|||Send ACARS to (UDP host:port)
+AR_SEND_UDP_VDLM2|text|0|||Send VDLM2 to (UDP host:port)'
+APP_CMD[acars-router]=''
+APP_TMPFS[acars-router]=''
+APP_NOTES[acars-router]='Install this after at least one ACARS, VDL2, or HFDL decoder.'
+APP_NAME[ais-catcher]=AIS-Catcher
+APP_GROUP[ais-catcher]=Maritime
+APP_DESC[ais-catcher]='AIS receiver and decoder. Captures Automatic Identification System signals from ships and maritime vessels on 161.975 and 162.025 MHz.'
+APP_IMAGE[ais-catcher]=ghcr.io/jvde-github/ais-catcher:v0.71
+APP_NEEDS_SDR[ais-catcher]=true
+APP_SDR_TYPES[ais-catcher]='rtlsdr airspy'
+APP_PORTS[ais-catcher]=8100:8100/tcp
+APP_WEB_PORT[ais-catcher]=8100
+APP_ENV[ais-catcher]='TZ=UTC
+AIS_SERIAL='
+APP_FIELDS[ais-catcher]='AIS_SERIAL|sdr|1|||SDR device'
+APP_CMD[ais-catcher]='-d
+{{AIS_SERIAL}}
+-N
+8100'
+APP_TMPFS[ais-catcher]=''
+APP_NOTES[ais-catcher]='Use a VHF antenna suitable for 162 MHz marine AIS.
+The web UI is exposed on port 8100 after install.'
+APP_NAME[shipfeeder]='Ship Feeder'
+APP_GROUP[shipfeeder]=Maritime
+APP_DESC[shipfeeder]='AIS data feeder based on AIS-Catcher. Feeds ship tracking data to multiple aggregators including MarineTraffic, VesselFinder, and others.'
+APP_IMAGE[shipfeeder]=ghcr.io/sdr-enthusiasts/docker-shipfeeder:latest-build-62644
+APP_NEEDS_SDR[shipfeeder]=false
+APP_SDR_TYPES[shipfeeder]=''
+APP_PORTS[shipfeeder]=''
+APP_WEB_PORT[shipfeeder]=''
+APP_ENV[shipfeeder]='TZ=UTC
+AISCATCHER_UDP_INPUTS='
+APP_FIELDS[shipfeeder]='AISCATCHER_UDP_INPUTS|text|0|||AIS-Catcher UDP inputs'
+APP_CMD[shipfeeder]=''
+APP_TMPFS[shipfeeder]=''
+APP_NOTES[shipfeeder]='Install AIS-Catcher first or provide another AIS UDP input.
+Configure the UDP input source before enabling external forwarding.'
+APP_NAME[rtl-airband]=rtl_airband
+APP_GROUP[rtl-airband]='Voice, sensors and satellites'
+APP_DESC[rtl-airband]='Multi-channel AM/FM demodulator for airband frequencies. Streams live audio from aviation voice channels (Tower, Ground, Approach) via Icecast.'
+APP_IMAGE[rtl-airband]=ghcr.io/sdr-enthusiasts/docker-rtlsdrairband:latest-build-772
+APP_NEEDS_SDR[rtl-airband]=true
+APP_SDR_TYPES[rtl-airband]=rtlsdr
+APP_PORTS[rtl-airband]=8000:8000/tcp
+APP_WEB_PORT[rtl-airband]=8000
+APP_ENV[rtl-airband]='TZ=UTC
+RTLSDRAIRBAND_SERIAL=
+RTLSDRAIRBAND_GAIN=25'
+APP_FIELDS[rtl-airband]='RTLSDRAIRBAND_SERIAL|sdr|1|||SDR device
+RTLSDRAIRBAND_GAIN|text|0|25||Gain'
+APP_CMD[rtl-airband]=''
+APP_TMPFS[rtl-airband]=''
+APP_NOTES[rtl-airband]='Use a VHF airband antenna and an SDR dedicated to voice monitoring.
+The default stream port is 8000.'
+APP_NAME[rtl-433]=rtl_433
+APP_GROUP[rtl-433]='Voice, sensors and satellites'
+APP_DESC[rtl-433]='Generic data receiver for ISM band devices. Decodes weather stations, tire pressure sensors, doorbells, and hundreds of other 433/868/915 MHz devices.'
+APP_IMAGE[rtl-433]=docker.io/hertzg/rtl_433:25.12
+APP_NEEDS_SDR[rtl-433]=true
+APP_SDR_TYPES[rtl-433]=rtlsdr
+APP_PORTS[rtl-433]=''
+APP_WEB_PORT[rtl-433]=''
+APP_ENV[rtl-433]=RTL_433_SERIAL=
+APP_FIELDS[rtl-433]='RTL_433_SERIAL|sdr|1|||SDR device'
+APP_CMD[rtl-433]='-d
+:{{RTL_433_SERIAL}}
+-F
+json'
+APP_TMPFS[rtl-433]=''
+APP_NOTES[rtl-433]='Choose the SDR assigned to ISM-band monitoring.
+The default command emits JSON logs; use container logs or a downstream collector to consume events.'
+APP_NAME[satdump]=SatDump
+APP_GROUP[satdump]='Voice, sensors and satellites'
+APP_DESC[satdump]='Satellite data processing suite. Decodes weather satellite imagery and data from NOAA, Meteor-M, GOES, Himawari, and other satellites.'
+APP_IMAGE[satdump]=ghcr.io/rpatel3001/docker-satdump:24-108fe5cf0feb3e792fc5c3e951144a422851265a
+APP_NEEDS_SDR[satdump]=true
+APP_SDR_TYPES[satdump]='rtlsdr airspy hackrf'
+APP_PORTS[satdump]=8081:8081/tcp
+APP_WEB_PORT[satdump]=8081
+APP_ENV[satdump]='TZ=UTC
+SOAPYSDRDRIVER=driver=rtlsdr'
+APP_FIELDS[satdump]='SOAPYSDRDRIVER|sdr|1|driver=rtlsdr||SDR device'
+APP_CMD[satdump]=''
+APP_TMPFS[satdump]=''
+APP_NOTES[satdump]='Use the right SDR and antenna for the satellite family you want to receive.
+The web interface is exposed on port 8081 when the image provides it.'
+# catalog:end
+
+APPS_DIR="${CONFIG_DIR}/apps"
+APPS_NETWORK="airframes"
+DOCKER=(docker)
+APPS_FAILED=()
+APPS_DONE=()
+
+# The first sentence of an app's description
+app_blurb() { local d="${APP_DESC[$1]}"; d="${d%%. *}"; echo "${d%.}"; }
+is_catalog_app() { [ -n "${APP_NAME[$1]:-}" ]; }
+app_container() { echo "airframes-$1"; }
+app_selected() {
+  local a
+  for a in "${SELECTED_APPS[@]}"; do [ "$a" = "$1" ] && return 0; done
+  return 1
+}
+
+# docker, or sudo docker when this user isn't in the docker group yet
+apps_docker_init() {
+  if docker info >/dev/null 2>&1; then DOCKER=(docker); else DOCKER=(sudo docker); fi
+}
+
+# running, stopped or none (none also when docker can't be asked)
+app_state() {
+  command -v docker >/dev/null 2>&1 || { echo none; return 0; }
+  local r
+  r=$(timeout 5 docker inspect -f '{{.State.Running}}' "$(app_container "$1")" 2>/dev/null) || { echo none; return 0; }
+  if [ "$r" = "true" ]; then echo running; else echo stopped; fi
+}
+
+# This machine's address on the network, for the links printed at the end
+host_address() {
+  local ip=""
+  if command -v hostname >/dev/null 2>&1; then ip=$(hostname -I 2>/dev/null | awk '{print $1}') || ip=""; fi
+  echo "${ip:-localhost}"
+}
+
+# Does the xng station already here use this serial?
+xng_config_uses_serial() {
+  [ -n "$1" ] && [ "$1" != unknown ] || return 1
+  [ -r "${XNG_CONFIG_DIR}/station.toml" ] || return 1
+  grep -q "serial=$1\"" "${XNG_CONFIG_DIR}/station.toml" 2>/dev/null
+}
+
+# The value an app's SDR setting takes for XNG_SDRS[$1]: a SoapySDR string
+# when the catalog default is one, else the serial (or the index without one).
+app_sdr_value() {
+  local sdr="${XNG_SDRS[$1]}" default="$2" kind serial idx
+  kind=$(sdr_field "$sdr" 0); serial=$(sdr_field "$sdr" 1); idx=$(sdr_field "$sdr" 2)
+  if [[ "$default" == driver=* ]]; then
+    if [ "$serial" != unknown ]; then echo "driver=${kind},serial=${serial}"; else echo "driver=${kind}"; fi
+  elif [ "$serial" != unknown ]; then echo "$serial"
+  else echo "$idx"; fi
+}
+
+# Pick the SDR for one app setting. Prints the index in XNG_SDRS, or nothing.
+app_pick_sdr() {
+  local app="$1" i sdr kind
+  local -a cand=() labels=()
+  for i in "${!XNG_SDRS[@]}"; do
+    sdr="${XNG_SDRS[$i]}"; kind=$(sdr_field "$sdr" 0)
+    case " ${APP_SDR_TYPES[$app]} " in *" $kind "*) ;; *) continue ;; esac
+    [ -n "${APP_SDR_TAKEN[$i]:-}" ] && continue
+    sdr_used_by_adsb "$sdr" && continue
+    # An xng station being kept as it is holds its SDRs
+    [ "$WANT_XNG" = false ] && xng_config_uses_serial "$(sdr_field "$sdr" 1)" && continue
+    cand+=("$i"); labels+=("$(sdr_field "$sdr" 3), serial $(sdr_field "$sdr" 1)")
+  done
+  [ ${#cand[@]} -gt 0 ] || return 0
+  if [ ${#cand[@]} -eq 1 ] || [ "$IS_TTY" != true ] || [ "$AUTO_YES" = true ]; then
+    # With xng in the same run, leave the first SDRs to xng: take the last
+    if [ "$WANT_XNG" = true ]; then echo "${cand[$((${#cand[@]} - 1))]}"; else echo "${cand[0]}"; fi
+    return 0
+  fi
+  local choice
+  choice=$(ui_choose "Which SDR should ${APP_NAME[$app]} use?" "${labels[@]}")
+  for i in "${!labels[@]}"; do
+    if [ "${labels[$i]}" = "$choice" ]; then echo "${cand[$i]}"; return 0; fi
+  done
+}
+
+# An SDR named with --set (serial, index or SoapySDR string): its index
+app_find_sdr() {
+  local v="$1" i serial
+  serial="$v"
+  [[ "$v" == *serial=* ]] && { serial="${v##*serial=}"; serial="${serial%%,*}"; }
+  for i in "${!XNG_SDRS[@]}"; do
+    [ "$(sdr_field "${XNG_SDRS[$i]}" 1)" = "$serial" ] && { echo "$i"; return 0; }
+  done
+  if [[ "$v" =~ ^[0-9]+$ ]] && [ "$((10#$v))" -lt ${#XNG_SDRS[@]} ]; then echo "$((10#$v))"; fi
+  return 0
+}
+
+# Settle every selected app's settings before anything is installed: SDRs
+# first (so xng's plan can leave them alone), then what must be asked.
+plan_apps() {
+  [ ${#SELECTED_APPS[@]} -gt 0 ] || return 0
+  report_step apps-plan
+  local a key
+  for key in "${!APP_SET[@]}"; do
+    a="${key%%.*}"
+    is_catalog_app "$a" || { err "--set ${key}: no app called '${a}'"; exit 1; }
+    case $'\n'"${APP_ENV[$a]}" in
+      *$'\n'"${key#*.}="*) ;;
+      *) err "--set ${key}: ${APP_NAME[$a]} has no setting '${key#*.}'"; exit 1 ;;
+    esac
+  done
+  detect_xng_sdrs
+  local line kind required default options label v idx
+  for a in "${SELECTED_APPS[@]}"; do
+    while IFS='|' read -r key kind required default options label; do
+      [ -n "$key" ] || continue
+      v="${APP_SET[$a.$key]:-}"
+      if [ "$kind" = "sdr" ]; then
+        idx=""
+        if [ -n "$v" ]; then
+          idx=$(app_find_sdr "$v")
+        elif [ "$required" = 1 ]; then
+          idx=$(app_pick_sdr "$a")
+          if [ -z "$idx" ]; then
+            if [ ${#XNG_SDRS[@]} -eq 0 ]; then
+              warn "${APP_NAME[$a]} needs an SDR and none is plugged in. It is set up anyway; plug one in and run this again."
+            else
+              warn "${APP_NAME[$a]} needs an SDR of its own (${APP_SDR_TYPES[$a]// /, }) and every one here is in use."
+              warn "It is set up on the first SDR it finds; give it one with --set ${a}.${key}=<serial>."
+            fi
+          else
+            v=$(app_sdr_value "$idx" "$default")
+          fi
+        fi
+        [ -n "$idx" ] && APP_SDR_TAKEN[$idx]="$a"
+        [ -z "$v" ] && v="$default"
+      elif [ -z "$v" ] && [ "$required" = 1 ] && [ -z "$default" ]; then
+        if [ "$IS_TTY" = true ] && [ "$AUTO_YES" = false ]; then
+          while [ -z "$v" ]; do v=$(ui_input "${APP_NAME[$a]}: ${label}" ""); done
+        else
+          err "${APP_NAME[$a]} needs ${label}: add --set ${a}.${key}=<value>"
+          exit 1
+        fi
+      fi
+      [ -n "$v" ] && APP_VALUES[$a.$key]="$v"
+    done <<< "${APP_FIELDS[$a]}"
+  done
+  return 0
+}
+
+apps_plan_lines() {
+  [ ${#SELECTED_APPS[@]} -gt 0 ] || return 0
+  local a names=()
+  for a in "${SELECTED_APPS[@]}"; do names+=("${APP_NAME[$a]}"); done
+  echo -e "  ${BOLD}Apps:${RESET}        $(join_by ', ' "${names[@]}") (Docker)"
+}
+
+# Where an app finds ADS-B (Beast, port 30005): another app here, else this host
+app_beast_host() {
+  local a
+  for a in ultrafeeder readsb; do
+    if app_selected "$a" || [ "$(app_state "$a")" = running ]; then app_container "$a"; return 0; fi
+  done
+  echo "host.docker.internal"
+}
+
+# One setting's final value: --set / asked, else filled in from what the
+# installer knows (position, time zone, the ADS-B source), else the default.
+app_env_value() {
+  local a="$1" key="$2" default="$3" v="${APP_VALUES[$1.$2]:-}"
+  if [ -n "$v" ]; then echo "$v"; return 0; fi
+  local lat="${ADSB_LAT:-$STATION_LAT}" lon="${ADSB_LON:-$STATION_LON}"
+  case "$key" in
+    TZ) v="${TZ:-}"; [ -n "$v" ] || v=$(cat /etc/timezone 2>/dev/null || true) ;;
+    READSB_LAT|LAT|ADSB_LAT) [ -z "$default" ] || [ "$default" = 0 ] && v="$lat" ;;
+    READSB_LON|LONG|ADSB_LON) [ -z "$default" ] || [ "$default" = 0 ] && v="$lon" ;;
+    ALT) v="$ADSB_ALT" ;;
+    BEASTHOST) v=$(app_beast_host) ;;
+    ADSB_URL) case "$(app_beast_host)" in airframes-*) v="http://$(app_beast_host)/tar1090/data/aircraft.json" ;; esac ;;
+  esac
+  echo "${v:-$default}"
+}
+
+# Is something other than this app's own container listening on a host port?
+app_port_taken() {
+  local a="$1" port="$2"
+  port_in_use "$port" || return 1
+  [ "$(app_state "$a")" = running ] && return 1
+  return 0
+}
+
+install_app() {
+  local a="$1" name dir line key v image
+  name=$(app_container "$a")
+  image="${APP_IMAGE[$a]}"
+  step "Installing ${APP_NAME[$a]}"
+
+  local p hp
+  for p in ${APP_PORTS[$a]}; do
+    hp="${p%%:*}"
+    case "$p" in */udp) continue ;; esac
+    if app_port_taken "$a" "$hp"; then
+      warn "Port ${hp} is in use by another program, and ${APP_NAME[$a]} needs it."
+      warn "Stop that program (or remove the app that holds the port) and run this again."
+      return 1
+    fi
+  done
+
+  dir="${APPS_DIR}/${a}"
+  sudo mkdir -p "$dir"
+  local envfile; envfile=$(mktemp "${BUILD_DIR}/env.XXXXXX")
+  declare -A resolved=()
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    key="${line%%=*}"
+    v=$(app_env_value "$a" "$key" "${line#*=}")
+    resolved[$key]="$v"
+    # Docker's --env-file takes the rest of the line as the value
+    printf '%s=%s\n' "$key" "${v//$'\n'/ }" >> "$envfile"
+  done <<< "${APP_ENV[$a]}"
+  sudo install -m 600 "$envfile" "${dir}/env"
+  rm -f "$envfile"
+
+  local -a run=(run -d --name "$name" --restart unless-stopped
+                --network "$APPS_NETWORK" --add-host host.docker.internal:host-gateway
+                --label managed-by=airframes-installer --label "airframes-app-id=${a}"
+                --env-file "${dir}/env")
+  for p in ${APP_PORTS[$a]}; do run+=(-p "$p"); done
+  if [ "${APP_NEEDS_SDR[$a]}" = true ]; then
+    run+=(-v /dev/bus/usb:/dev/bus/usb --device-cgroup-rule "c 189:* rwm")
+  fi
+  while IFS= read -r line; do
+    if [ -n "$line" ]; then run+=(--tmpfs "$line"); fi
+  done <<< "${APP_TMPFS[$a]}"
+  run+=("$image")
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    for key in "${!resolved[@]}"; do line="${line//\{\{${key}\}\}/${resolved[$key]}}"; done
+    run+=("$line")
+  done <<< "${APP_CMD[$a]}"
+
+  substep "Pulling ${image}"
+  if ! "${DOCKER[@]}" pull -q "$image" >/dev/null; then
+    warn "Couldn't download ${image}. Check the network and run this again."
+    return 1
+  fi
+  "${DOCKER[@]}" network inspect "$APPS_NETWORK" >/dev/null 2>&1 ||
+    "${DOCKER[@]}" network create "$APPS_NETWORK" >/dev/null
+  "${DOCKER[@]}" rm -f "$name" >/dev/null 2>&1 || true
+  if ! "${DOCKER[@]}" "${run[@]}" >/dev/null; then
+    warn "${APP_NAME[$a]} couldn't be started."
+    return 1
+  fi
+
+  # Give it a moment, then make sure it stayed up
+  sleep "${AIRFRAMES_APP_SETTLE:-4}"
+  if [ "$("${DOCKER[@]}" inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" != "true" ]; then
+    warn "${APP_NAME[$a]} started and then stopped. Its last lines:"
+    "${DOCKER[@]}" logs --tail 15 "$name" 2>&1 | sed 's/^/    /' >&2 || true
+    return 1
+  fi
+  if [ -n "${APP_WEB_PORT[$a]}" ]; then
+    ok "${APP_NAME[$a]} is running: ${BOLD}http://$(host_address):${APP_WEB_PORT[$a]}${RESET}"
+  else
+    ok "${APP_NAME[$a]} is running (logs: docker logs ${name})"
+  fi
+  while IFS= read -r line; do
+    if [ -n "$line" ]; then substep "$line"; fi
+  done <<< "${APP_NOTES[$a]}"
+  return 0
+}
+
+install_apps() {
+  [ ${#SELECTED_APPS[@]} -gt 0 ] || return 0
+  report_step apps
+  echo
+  if ! ensure_docker; then
+    err "The community apps run in Docker, and Docker isn't available here."
+    APPS_FAILED=("${SELECTED_APPS[@]}")
+    return 1
+  fi
+  apps_docker_init
+  local a
+  for a in "${SELECTED_APPS[@]}"; do
+    if install_app "$a"; then APPS_DONE+=("$a"); else APPS_FAILED+=("$a"); fi
+  done
+  [ ${#APPS_FAILED[@]} -eq 0 ]
+}
+
+apps_summary() {
+  [ ${#SELECTED_APPS[@]} -gt 0 ] || return 0
+  local a
+  echo
+  for a in "${APPS_DONE[@]}"; do
+    if [ -n "${APP_WEB_PORT[$a]}" ]; then
+      echo -e "  ${GREEN}●${RESET} ${APP_NAME[$a]}: http://$(host_address):${APP_WEB_PORT[$a]}"
+    else
+      echo -e "  ${GREEN}●${RESET} ${APP_NAME[$a]}: running"
+    fi
+  done
+  for a in "${APPS_FAILED[@]}"; do
+    echo -e "  ${RED}●${RESET} ${APP_NAME[$a]}: not installed (see above)"
+  done
+  if [ ${#APPS_DONE[@]} -gt 0 ]; then
+    info "See them any time with \"apps\"; remove one with \"uninstall <app>\"."
+  fi
+}
+
+# installer apps
+cmd_apps() {
+  local a state group=""
+  echo
+  echo -e "${BOLD}Community apps${RESET}  (install: installer <app> ...   remove: installer uninstall <app>)"
+  for a in "${CATALOG_APPS[@]}"; do
+    if [ "${APP_GROUP[$a]}" != "$group" ]; then group="${APP_GROUP[$a]}"; echo; echo -e "  ${BOLD}${group}${RESET}"; fi
+    state=$(app_state "$a")
+    case "$state" in
+      running) state="${GREEN}running${RESET}" ;;
+      stopped) state="${YELLOW}stopped${RESET}" ;;
+      *)       state="${DIM}-${RESET}" ;;
+    esac
+    printf '    %-13s %b  %s\n' "$a" "$state" "$(app_blurb "$a")"
+  done
+  echo
+}
+
+# installer uninstall <app> ...
+cmd_remove_apps() {
+  local a name
+  apps_docker_init
+  for a in "${SELECTED_APPS[@]}"; do
+    name=$(app_container "$a")
+    if [ "$(app_state "$a")" = none ] && [ ! -d "${APPS_DIR}/${a}" ]; then
+      info "${APP_NAME[$a]} isn't installed; nothing to remove"
+      continue
+    fi
+    if [ "$AUTO_YES" = false ] && ! ui_confirm "Remove ${APP_NAME[$a]}?" "yes"; then continue; fi
+    "${DOCKER[@]}" rm -f "$name" >/dev/null 2>&1 || true
+    sudo rm -rf "${APPS_DIR:?}/${a}"
+    ok "${APP_NAME[$a]} removed"
+  done
+}
+
+# Lines for the status report
+apps_status_lines() {
+  local a state any=false
+  for a in "${CATALOG_APPS[@]}"; do
+    state=$(app_state "$a")
+    [ "$state" = none ] && continue
+    [ "$any" = false ] && { echo "  Apps:"; any=true; }
+    echo "    ${a}: ${state}"
+  done
+  return 0
+}
+
+# ============================================================================
+# Section 8g: What is on this machine, for the TUI
+# ============================================================================
+# `installer detect` prints key=value lines the TUI reads to draw its screens.
+# It changes nothing and needs no password.
+cmd_detect() {
+  local i sdr busy v
+  echo "version=${VERSION}"
+  echo "os=${OS}"
+  echo "arch=${ARCH}"
+  echo "distro=${DISTRO}"
+  echo "pkg=${PKG}"
+  echo "wsl=${IS_WSL}"
+  echo "hostname=$(hostname -s 2>/dev/null || echo station)"
+  have_systemd && echo "systemd=true" || echo "systemd=false"
+  command -v docker >/dev/null 2>&1 && echo "docker=true" || echo "docker=false"
+  detect_existing_setup
+  detect_xng_sdrs
+  AF_USERNAME=""
+  if [ -r "${XNG_CONFIG_DIR}/atc.json" ] && command -v python3 >/dev/null 2>&1; then
+    AF_USERNAME=$(json_field "d['username'] if d.get('refresh_token') else None" < "${XNG_CONFIG_DIR}/atc.json" 2>/dev/null || true)
+  fi
+  echo "signin=${AF_USERNAME}"
+  # Jobs as they would be for a signed-in station, so airband is offered
+  local saved="$AF_USERNAME"; AF_USERNAME="${AF_USERNAME:-x}"
+  default_jobs
+  AF_USERNAME="$saved"
+  for i in "${!XNG_SDRS[@]}"; do
+    sdr="${XNG_SDRS[$i]}"; busy=""
+    sdr_used_by_adsb "$sdr" && busy="${ADSB_SOFTWARE[0]}"
+    echo "sdr=${sdr}|${XNG_JOBS[$i]}|$(sdr_jobs_for "$sdr")|${busy}"
+  done
+  for v in "${ADSB_SOFTWARE[@]}"; do echo "adsb=${v}"; done
+  for v in "${ACARS_SOFTWARE[@]}"; do echo "decoder=${v}"; done
+  v=$(xng_runs_where)
+  echo "xng=${v}"
+  if [ -n "$v" ]; then
+    echo "xng_version=$(xng_installed_version)"
+    echo "xng_state=$(xng_service_state)"
+    if [ -r "${XNG_CONFIG_DIR}/station.toml" ]; then
+      echo "station=$(sed -n 's/^station-id *= *"\(.*\)"/\1/p' "${XNG_CONFIG_DIR}/station.toml" | head -1)"
+    fi
+    auto_update_enabled && echo "auto_update=true" || echo "auto_update=false"
+  fi
+  for v in "${CATALOG_APPS[@]}"; do echo "app=${v}|$(app_state "$v")"; done
+  echo "region=$(detect_region_from_timezone)"
+  return 0
+}
+
+# ============================================================================
+# Section 8h: Starting the TUI
+# ============================================================================
+# The TUI is one static program per platform, published with each installer
+# release and checked against the release's SHA256SUMS. It carries its own
+# copy of this script. Anything in the way (no build for this machine, no
+# network, a checksum mismatch) falls back to the plain questions.
+TUI_RELEASES="${AIRFRAMES_TUI_RELEASES:-https://github.com/${GITHUB_REPO}/releases/download}"
+
+tui_target() {
+  case "${OS}-${ARCH}" in
+    linux-x86_64|linux-amd64)   echo linux-amd64 ;;
+    linux-aarch64|linux-arm64)  echo linux-arm64 ;;
+    linux-armv7l|linux-armv7|linux-armhf) echo linux-armv7 ;;
+    linux-armv6l|linux-armv6)   echo linux-armv6 ;;
+    macos-arm64|macos-aarch64)  echo macos-arm64 ;;
+    macos-x86_64|macos-amd64)   echo macos-amd64 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Runs the TUI and returns its exit status in TUI_STATUS. Returns 1 when the
+# TUI couldn't be started at all.
+TUI_STATUS=0
+launch_tui() {
+  local bin="${AIRFRAMES_TUI_BIN:-}" target name base dir got want
+  case "${TERM:-dumb}" in dumb) return 1 ;; esac
+  if [ -z "$bin" ]; then
+    target=$(tui_target) || return 1
+    name="airframes-installer-tui-${target}"
+    base="${TUI_RELEASES}/installer-v${VERSION}"
+    dir=$(mktemp -d "${BUILD_DIR}/tui.XXXXXX") || return 1
+    curl -fsSL --connect-timeout 10 --max-time 120 "${base}/${name}" -o "${dir}/${name}" 2>/dev/null || return 1
+    curl -fsSL --connect-timeout 10 --max-time 30 "${base}/SHA256SUMS" -o "${dir}/SHA256SUMS" 2>/dev/null || return 1
+    want=$(awk -v n="$name" '$2 == n || $2 == "*"n {print $1}' "${dir}/SHA256SUMS" | head -1)
+    if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum "${dir}/${name}" | awk '{print $1}')
+    elif command -v shasum >/dev/null 2>&1; then got=$(shasum -a 256 "${dir}/${name}" | awk '{print $1}')
+    else return 1; fi
+    if [ -z "$want" ] || [ "$got" != "$want" ]; then
+      warn "The TUI download doesn't match its checksum, so it isn't run."
+      return 1
+    fi
+    chmod +x "${dir}/${name}"
+    bin="${dir}/${name}"
+  fi
+  [ -x "$bin" ] || return 1
+  local -a args=()
+  [ "$TUI_INTRO" = false ] && args+=(--no-intro)
+  # A copy of this script on disk is the engine; piped, the TUI uses its own
+  if [ -f "$0" ] && [ -r "$0" ] && head -c 2 "$0" 2>/dev/null | grep -q '#!'; then args+=(--engine "$0"); fi
+  "$bin" --check >/dev/null 2>&1 || return 1
+  TUI_STATUS=0
+  "$bin" "${args[@]}" || TUI_STATUS=$?
+  return 0
+}
+
 run_command() {
   case "$COMMAND" in
+    detect)    cmd_detect ;;
+    apps)      cmd_apps ;;
+    removeapps) show_banner; cmd_remove_apps ;;
     status)    cmd_status ;;
     update)    show_banner; cmd_update ;;
     uninstall) show_banner; cmd_uninstall ;;
@@ -5585,6 +6243,18 @@ What to set up:
   adsb        ADS-B (1090 MHz) for Airframes' partners Airplanes.Live and
               Plane Watch (Airframes doesn't ingest ADS-B itself). Uses the
               ADS-B decoder already running, or installs readsb.
+  apps        List the community apps and which ones are running
+
+Community apps (each runs in Docker; name one or more to install them, with
+or without xng):
+  ultrafeeder, readsb, dump978, tar1090, plane-watch      ADS-B
+  acarshub, acars-router                                  Datalink
+  ais-catcher, shipfeeder                                 Maritime
+  rtl-airband, rtl-433, satdump                           Voice, sensors, satellites
+  uninstall APP...        Remove apps (their settings too)
+  --set APP.KEY=VALUE     One setting of an app, for example
+                          --set ais-catcher.AIS_SERIAL=00000002 (the SDR) or
+                          --set plane-watch.API_KEY=...
 
 Options:
   -h, --help              Show this help message
@@ -5596,7 +6266,9 @@ Options:
   --device ID             RTL-SDR to use, by index or serial (default: the
                           first one an ADS-B decoder isn't using)
   --method METHOD         Install method (binary, source, docker)
-  --no-tui                Disable gum TUI, use plain menus
+  --plain                 Ask the questions one at a time on the terminal
+                          instead of the full-screen TUI (--no-tui works too)
+  --no-intro              Skip the TUI's opening animation
   --no-service            Don't offer to create systemd service
   --freq "F1 F2 ..."      Override frequencies
   --station-id ID         Station ID from your station page on airframes.io
@@ -5605,7 +6277,11 @@ xng options:
   --sign-in               Sign in to Airframes (device code) even with -y
   --no-sign-in            Don't sign in; the feed still counts, unclaimed
   --modes "S=MODE,..."    Job per SDR, by serial or number: acars, vdl2, hfdl,
-                          airband, ais, adsb, uat, sonde, iridium or off
+                          airband, ais, adsb, uat, sonde, iridium, std-c,
+                          ads-l, vdes, dsc, navtex, sarsat, aprs, meshtastic,
+                          meshcore, fanet, pocsag, flex, eot, atcs, itc, time,
+                          and with a HackRF rid-wifi, dji-droneid, drone-link,
+                          fpv, analog-video, ble, ble5, bt-classic; or off
   --airband "MHZ,..."     Airband channels (must be in the Airframes ATC
                           directory near you), or "nearest" (default)
   --xng-method METHOD     native or docker (default: native, else Docker)
@@ -5645,6 +6321,9 @@ Examples:
   curl -sSL https://install.airframes.sh/installer | bash -s -- -y all --region north_america
   curl -sSL https://install.airframes.sh/installer | bash -s -- dumpvdl2 --device 00000002
   curl -sSL https://install.airframes.sh/installer | bash -s -- -y adsb --lat 38.68 --lon -120.99 --alt 120m
+  curl -sSL https://install.airframes.sh/installer | bash -s -- --plain
+  curl -sSL https://install.airframes.sh/installer | bash -s -- -y acarshub tar1090
+  curl -sSL https://install.airframes.sh/installer | bash -s -- -y xng ais-catcher --set ais-catcher.AIS_SERIAL=00000002
 
 Airframes collects ACARS, VDL2, HFDL, AIS and airband voice. ADS-B goes to Airframes' partner
 networks. On a PiAware or other ADS-B box, "adsb" adds those feeds from the
@@ -5688,10 +6367,23 @@ parse_args() {
         SDR_DEVICE_SET_BY_USER=true
         shift 2
         ;;
-      --no-tui)
-        USE_GUM=false
+      --plain|--no-tui)
+        USE_TUI=false
         shift
         ;;
+      --no-intro)
+        TUI_INTRO=false
+        shift
+        ;;
+      --set)
+        case "${2:-}" in
+          *.*=*) APP_SET[${2%%=*}]="${2#*=}" ;;
+          *) err "--set takes app.SETTING=value, for example --set tar1090.BEASTHOST=192.168.1.20"; exit 1 ;;
+        esac
+        shift 2
+        ;;
+      apps|list-apps)   COMMAND=apps; shift ;;
+      detect)           COMMAND=detect; shift ;;
       --no-service)
         CREATE_SERVICE=false
         NO_SERVICE=true
@@ -5750,12 +6442,20 @@ parse_args() {
       --planewatch-key) PLANEWATCH_KEY="$2"; shift 2 ;;
       --adsb-device)    ADSB_SDR_DEVICE="$2"; shift 2 ;;
       *)
+        if is_catalog_app "$1"; then
+          SELECTED_APPS+=("$1")
+          shift
+          continue
+        fi
         err "Unknown argument: $1"
         usage
         exit 1
         ;;
     esac
   done
+  # "uninstall tar1090" removes the app, not the xng station
+  if [ "$COMMAND" = uninstall ] && [ ${#SELECTED_APPS[@]} -gt 0 ]; then COMMAND=removeapps; fi
+  return 0
 }
 
 # ===========================================================================
@@ -5782,76 +6482,81 @@ BANNER
 XNG_MENU_LABEL="Airframes station with xng (recommended): every SDR, every mode"
 ADSB_ONLY_MENU_LABEL="ADS-B only, for Airframes' partners Airplanes.Live and Plane Watch"
 CLASSIC_MENU_LABEL="Separate decoders (acarsdec, dumpvdl2, dumphfdl, vdlm2dec)"
+APPS_MENU_LABEL="Community apps only (ACARS Hub, tar1090, AIS-Catcher, rtl_433, SatDump, ...)"
 
-# First question: the xng station, ADS-B for partners, or separate decoders.
+# First question: the xng station, ADS-B for partners, separate decoders or
+# community apps. Apps can be added to any of the first three.
 tui_select_setup() {
   step "What would you like to set up?"
-  echo -e "  ${DIM}xng decodes ACARS, VDL2, HFDL, AIS, airband voice and ADS-B, picks a job for${RESET}"
-  echo -e "  ${DIM}each SDR, and feeds Airframes. Sign in and your station is on your account.${RESET}"
+  echo -e "  ${DIM}xng decodes ACARS, VDL2, HFDL, AIS, airband voice, ADS-B and some 30 more modes,${RESET}"
+  echo -e "  ${DIM}picks a job for each SDR, and feeds Airframes. Sign in and your station is on your account.${RESET}"
   local choice
-  choice=$(ui_choose "Set up:" "$XNG_MENU_LABEL" "$ADSB_ONLY_MENU_LABEL" "$CLASSIC_MENU_LABEL") || exit 0
+  choice=$(ui_choose "Set up:" "$XNG_MENU_LABEL" "$ADSB_ONLY_MENU_LABEL" "$CLASSIC_MENU_LABEL" "$APPS_MENU_LABEL") || exit 0
   case "$choice" in
     "$XNG_MENU_LABEL")       WANT_XNG=true; ok "Setting up an xng station" ;;
     "$ADSB_ONLY_MENU_LABEL") WANT_ADSB=true; ok "Setting up ADS-B for Airframes' partners" ;;
+    "$APPS_MENU_LABEL")      tui_select_apps
+                             if [ ${#SELECTED_APPS[@]} -eq 0 ]; then info "Nothing selected. Bye!"; exit 0; fi
+                             return 0 ;;
     *)                       tui_select_decoders ;;
   esac
+  if ui_confirm "Add community apps too (ACARS Hub, tar1090, AIS-Catcher, rtl_433, ...)?" "no"; then
+    tui_select_apps
+  fi
+}
+
+# Tick community apps from the catalog
+tui_select_apps() {
+  local a
+  local -a labels=()
+  for a in "${CATALOG_APPS[@]}"; do
+    labels+=("${APP_NAME[$a]} (${APP_GROUP[$a]}): $(app_blurb "$a")")
+  done
+  local picked line i
+  picked=$(ui_multichoice "Community apps (each runs in Docker)" "${labels[@]}")
+  SELECTED_APPS=()
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    for i in "${!labels[@]}"; do
+      if [ "${labels[$i]}" = "$line" ]; then SELECTED_APPS+=("${CATALOG_APPS[$i]}"); fi
+    done
+  done <<< "$picked"
+  if [ ${#SELECTED_APPS[@]} -gt 0 ]; then
+    mapfile -t SELECTED_APPS < <(printf '%s\n' "${SELECTED_APPS[@]}" | awk '!seen[$0]++')
+    ok "Apps: ${SELECTED_APPS[*]}"
+  fi
+  return 0
 }
 
 tui_select_decoders() {
-  if [ "$HAS_GUM" = true ]; then
-    step "Select what to install"
+  step "Select what to install"
+  echo -e "  ${DIM}(Enter numbers separated by spaces, e.g., 1 3)${RESET}"
+  echo
 
-    local -a labels=()
-    for d in "${DECODER_LIST[@]}"; do
-      labels+=("${DECODER_LABEL[$d]}")
-    done
-    labels+=("$ADSB_MENU_LABEL")
+  local i=1
+  for d in "${DECODER_LIST[@]}"; do
+    echo -e "  ${CYAN}${i}${RESET})  ${DECODER_LABEL[$d]}"
+    ((i++))
+  done
+  echo -e "  ${CYAN}5${RESET})  All four of the above"
+  echo -e "  ${CYAN}6${RESET})  ${ADSB_MENU_LABEL}"
+  echo
 
-    local selections
-    selections=$(gum_multichoice "Select what to install" "${labels[@]}") || {
-      REPORT_ARMED=false; info "Nothing selected"
-      exit 0
-    }
+  local choices
+  echo -ne "  ${BOLD}Select: ${RESET}"
+  read -r choices || choices=""
 
-    SELECTED_DECODERS=()
-    while IFS= read -r line; do
-      [[ "$line" == "$ADSB_MENU_LABEL" ]] && WANT_ADSB=true
-      for d in "${DECODER_LIST[@]}"; do
-        if [[ "$line" == "${DECODER_LABEL[$d]}" ]]; then
-          SELECTED_DECODERS+=("$d")
-        fi
-      done
-    done <<< "$selections"
-  else
-    step "Select what to install"
-    echo -e "  ${DIM}(Enter numbers separated by spaces, e.g., 1 3)${RESET}"
-    echo
-
-    local i=1
-    for d in "${DECODER_LIST[@]}"; do
-      echo -e "  ${CYAN}${i}${RESET})  ${DECODER_LABEL[$d]}"
-      ((i++))
-    done
-    echo -e "  ${CYAN}5${RESET})  All four of the above"
-    echo -e "  ${CYAN}6${RESET})  ${ADSB_MENU_LABEL}"
-    echo
-
-    local choices
-    echo -ne "  ${BOLD}Select: ${RESET}"
-    read -r choices || choices=""
-
-    SELECTED_DECODERS=()
-    for idx in $choices; do
-      case "$idx" in
-        5) SELECTED_DECODERS=("${DECODER_LIST[@]}") ;;
-        6) WANT_ADSB=true ;;
-        [1-4]) SELECTED_DECODERS+=("${DECODER_LIST[$((idx-1))]}") ;;
-      esac
-    done
-    # de-duplicate (e.g. "1 5")
-    if [ ${#SELECTED_DECODERS[@]} -gt 0 ]; then
-      mapfile -t SELECTED_DECODERS < <(printf '%s\n' "${SELECTED_DECODERS[@]}" | awk '!seen[$0]++')
-    fi
+  SELECTED_DECODERS=()
+  for idx in $choices; do
+    case "$idx" in
+      5) SELECTED_DECODERS=("${DECODER_LIST[@]}") ;;
+      6) WANT_ADSB=true ;;
+      [1-4]) SELECTED_DECODERS+=("${DECODER_LIST[$((idx-1))]}") ;;
+    esac
+  done
+  # de-duplicate (e.g. "1 5")
+  if [ ${#SELECTED_DECODERS[@]} -gt 0 ]; then
+    mapfile -t SELECTED_DECODERS < <(printf '%s\n' "${SELECTED_DECODERS[@]}" | awk '!seen[$0]++')
   fi
 
   if [ ${#SELECTED_DECODERS[@]} -eq 0 ] && [ "$WANT_ADSB" = false ]; then
@@ -5943,6 +6648,7 @@ tui_confirm_install() {
   step "Installation Summary"
   echo
   [ "$WANT_XNG" = true ] && xng_plan_lines
+  apps_plan_lines
   if [ ${#SELECTED_DECODERS[@]} -gt 0 ]; then
     echo -e "  ${BOLD}Decoders:${RESET}  ${SELECTED_DECODERS[*]}"
     echo -e "  ${BOLD}Method:${RESET}    ${SELECTED_METHOD}"
@@ -6076,11 +6782,6 @@ tui_flow() {
   fi
   echo
 
-  # Install gum for TUI
-  if [ "$USE_GUM" = true ]; then
-    install_gum || { warn "Could not install gum, using plain menus"; HAS_GUM=false; }
-  fi
-
   # ADS-B / decoders already on this machine
   check_existing_setup
 
@@ -6088,6 +6789,7 @@ tui_flow() {
   tui_select_setup
   REPORT_ARMED=true
 
+  plan_apps
   [ "$WANT_XNG" = true ] && plan_xng_station
 
   if [ ${#SELECTED_DECODERS[@]} -gt 0 ]; then
@@ -6132,6 +6834,9 @@ tui_flow() {
 
   setup_adsb
 
+  local apps_ok=true
+  install_apps || apps_ok=false
+
   [ ${#SELECTED_DECODERS[@]} -gt 0 ] && install_manager_script
 
   [ "$WANT_XNG" = true ] && setup_auto_update
@@ -6139,12 +6844,18 @@ tui_flow() {
   [ "$WANT_XNG" = true ] && verify_xng_station
 
   [ "$WANT_XNG" = true ] && xng_summary
+  apps_summary
   closing_message
+  [ "$apps_ok" = true ] || exit 1
+  return 0
 }
 
 closing_message() {
   echo
-  if [ "$WANT_XNG" = false ] && [ ${#SELECTED_DECODERS[@]} -eq 0 ] && [ "$WANT_ADSB" = true ]; then
+  if [ "$WANT_XNG" = false ] && [ ${#SELECTED_DECODERS[@]} -eq 0 ] && [ "$WANT_ADSB" = false ]; then
+    if [ ${#APPS_DONE[@]} -gt 0 ]; then ok "Done!"; fi
+    info "To feed Airframes from this machine, run this again and pick the xng station."
+  elif [ "$WANT_XNG" = false ] && [ ${#SELECTED_DECODERS[@]} -eq 0 ] && [ "$WANT_ADSB" = true ]; then
     ok "Done! Thank you for feeding Airframes' ADS-B partners."
     info "For ACARS, VDL2 or airband voice on Airframes, add an SDR and run this again."
   else
@@ -6170,7 +6881,7 @@ main() {
   detect_platform
   # Removing xng and turning auto-update off are local; everything else downloads
   case "$COMMAND" in
-    uninstall) ;;
+    uninstall|detect|apps|removeapps) ;;
     autoupdate) if [ "$AUTO_UPDATE" = yes ]; then ensure_curl; fi ;;
     *) ensure_curl ;;
   esac
@@ -6250,7 +6961,8 @@ main() {
   fi
 
   # CLI mode: decoder(s) passed as arguments
-  if [ ${#SELECTED_DECODERS[@]} -gt 0 ] || [ "$WANT_ADSB" = true ] || [ "$WANT_XNG" = true ]; then
+  if [ ${#SELECTED_DECODERS[@]} -gt 0 ] || [ "$WANT_ADSB" = true ] || [ "$WANT_XNG" = true ] ||
+     [ ${#SELECTED_APPS[@]} -gt 0 ]; then
     show_banner
     info "Detected: ${OS} / ${ARCH} / ${DISTRO} / ${PKG}"
     echo
@@ -6261,6 +6973,7 @@ main() {
 
     REPORT_ARMED=true
     check_existing_setup
+    plan_apps
     [ "$WANT_XNG" = true ] && plan_xng_station
     [ ${#SELECTED_DECODERS[@]} -gt 0 ] && check_sdr_for_decoders
     if [ "$WANT_ADSB" = true ]; then
@@ -6273,11 +6986,14 @@ main() {
       echo
       xng_plan_lines
     fi
+    apps_plan_lines
 
     if [ "$AUTO_YES" = false ]; then
       local what=("${SELECTED_DECODERS[@]}")
       [ "$WANT_XNG" = true ] && what=("the xng station ${STATION_IDENT}" "${what[@]}")
       [ "$WANT_ADSB" = true ] && what+=("ADS-B feeds for Airplanes.Live${PLANEWATCH_KEY:+ and Plane Watch}")
+      local app
+      for app in "${SELECTED_APPS[@]}"; do what+=("${APP_NAME[$app]}"); done
       if ! ui_confirm "Install $(join_by ', ' "${what[@]}")?"; then
         REPORT_ARMED=false
         info "Aborted."
@@ -6308,6 +7024,9 @@ main() {
 
     setup_adsb
 
+    local apps_ok=true
+    install_apps || apps_ok=false
+
     [ ${#SELECTED_DECODERS[@]} -gt 0 ] && install_manager_script
 
     [ "$WANT_XNG" = true ] && setup_auto_update
@@ -6315,12 +7034,19 @@ main() {
     [ "$WANT_XNG" = true ] && verify_xng_station
 
     [ "$WANT_XNG" = true ] && xng_summary
+    apps_summary
     closing_message
+    [ "$apps_ok" = true ] || exit 1
     exit 0
   fi
 
-  # TUI mode: no args, interactive
+  # No arguments, at a terminal: the full-screen TUI, or the plain questions
+  # with --plain or when the TUI can't run here.
   if [ "$IS_TTY" = true ]; then
+    if [ "$USE_TUI" = true ] && [ -t 1 ] && [ -z "${AIRFRAMES_ENGINE:-}" ]; then
+      if launch_tui; then exit "$TUI_STATUS"; fi
+      info "The full-screen installer isn't available here; asking the questions one at a time instead."
+    fi
     tui_flow
     # Exit here, inside main: the exit trap asks about the report on the terminal
     exit 0
