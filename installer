@@ -109,6 +109,7 @@ TUI_INTRO=true           # --no-intro skips the TUI's opening animation
 SELECTED_APPS=()         # community apps from the catalog (Docker)
 REMOVE_APPS=false        # "uninstall <app>": remove these apps, not xng
 declare -A APP_SET=()    # --set app.KEY=VALUE
+APP_METHOD=""            # --app-method: native, docker or auto (asked when empty)
 declare -A APP_VALUES=() # settings resolved for this run, "app.KEY"
 declare -A APP_SDR_TAKEN=() # index in XNG_SDRS -> app that uses the SDR
 AUTO_YES=false
@@ -4248,7 +4249,7 @@ cmd_fix() {
 }
 
 # ============================================================================
-# Section 8f: Community apps (Docker)
+# Section 8f: Community apps (native or Docker)
 # ============================================================================
 # The apps Airwaves OS offers in its catalog, for a machine without Airwaves
 # OS: each runs as a container named airframes-<id> on the "airframes" Docker
@@ -4545,6 +4546,10 @@ apps_docker_init() {
 
 # running, stopped or none (none also when docker can't be asked)
 app_state() {
+  if [ "$(cat "${APPS_DIR}/$1/method" 2>/dev/null)" = native ]; then
+    if systemctl is-active --quiet "${APP_UNIT[$1]}" 2>/dev/null; then echo running; else echo stopped; fi
+    return 0
+  fi
   command -v docker >/dev/null 2>&1 || { echo none; return 0; }
   local r
   r=$(timeout 5 docker inspect -f '{{.State.Running}}' "$(app_container "$1")" 2>/dev/null) || { echo none; return 0; }
@@ -4628,6 +4633,8 @@ plan_apps() {
       *) err "--set ${key}: ${APP_NAME[$a]} has no setting '${key#*.}'"; exit 1 ;;
     esac
   done
+  plan_app_methods
+  [ ${#SELECTED_APPS[@]} -gt 0 ] || return 0
   detect_xng_sdrs
   local line kind required default options label v idx
   for a in "${SELECTED_APPS[@]}"; do
@@ -4670,17 +4677,21 @@ plan_apps() {
 apps_plan_lines() {
   [ ${#SELECTED_APPS[@]} -gt 0 ] || return 0
   local a names=()
-  for a in "${SELECTED_APPS[@]}"; do names+=("${APP_NAME[$a]}"); done
-  echo -e "  ${BOLD}Apps:${RESET}        $(join_by ', ' "${names[@]}") (Docker)"
+  for a in "${SELECTED_APPS[@]}"; do names+=("${APP_NAME[$a]} (${APP_HOW[$a]:-docker})"); done
+  echo -e "  ${BOLD}Apps:${RESET}        $(join_by ', ' "${names[@]}")"
 }
 
 # Where an app finds ADS-B (Beast, port 30005): another app here, else this host
 app_beast_host() {
-  local a
+  local a how me="${1:-docker}"
   for a in ultrafeeder readsb; do
-    if app_selected "$a" || [ "$(app_state "$a")" = running ]; then app_container "$a"; return 0; fi
+    if app_selected "$a" || [ "$(app_state "$a")" = running ]; then
+      how=$(app_how "$a")
+      if [ "$how" = docker ] && [ "$me" = docker ]; then app_container "$a"; return 0; fi
+      if [ -n "$how" ]; then break; fi
+    fi
   done
-  echo "host.docker.internal"
+  if [ "$me" = docker ]; then echo "host.docker.internal"; else echo "127.0.0.1"; fi
 }
 
 # One setting's final value: --set / asked, else filled in from what the
@@ -4694,8 +4705,14 @@ app_env_value() {
     READSB_LAT|LAT|ADSB_LAT) [ -z "$default" ] || [ "$default" = 0 ] && v="$lat" ;;
     READSB_LON|LONG|ADSB_LON) [ -z "$default" ] || [ "$default" = 0 ] && v="$lon" ;;
     ALT) v="$ADSB_ALT" ;;
-    BEASTHOST) v=$(app_beast_host) ;;
-    ADSB_URL) case "$(app_beast_host)" in airframes-*) v="http://$(app_beast_host)/tar1090/data/aircraft.json" ;; esac ;;
+    BEASTHOST) v=$(app_beast_host "${APP_HOW[$a]:-docker}") ;;
+    ADSB_URL)
+      case "$(app_beast_host)" in
+        airframes-*) v="http://$(app_beast_host)/tar1090/data/aircraft.json" ;;
+        *) if [ "$(app_how readsb)" = native ] || [ "$(app_how ultrafeeder)" = native ] || [ "$(app_how tar1090)" = native ]; then
+             v="http://host.docker.internal/tar1090/data/aircraft.json"
+           fi ;;
+      esac ;;
   esac
   echo "${v:-$default}"
 }
@@ -4789,19 +4806,442 @@ install_app() {
   return 0
 }
 
+# ----------------------------------------------------------------------------
+# Native installs: the same apps without Docker
+# ----------------------------------------------------------------------------
+# Each of these has an upstream install of its own (an install script, a
+# package, a release binary or a short source build) that runs as a systemd
+# service. The other apps only ship as containers. Native installs need a
+# Debian-family system (apt) with systemd.
+NATIVE_APPS=(ultrafeeder readsb dump978 tar1090 plane-watch ais-catcher rtl-airband rtl-433)
+declare -A APP_UNIT=([ultrafeeder]=readsb [readsb]=readsb [dump978]=airframes-dump978 [tar1090]=tar1090
+                     [plane-watch]=airframes-pw-feeder [ais-catcher]=ais-catcher
+                     [rtl-airband]=airframes-rtl-airband [rtl-433]=airframes-rtl-433)
+# Where a native app's page is (a path on port 80, or a port); and the ports it listens on
+declare -A APP_NATIVE_WEB=([ultrafeeder]=/tar1090 [readsb]=/tar1090 [tar1090]=/tar1090 [ais-catcher]=:8100)
+declare -A APP_NATIVE_PORTS=([ultrafeeder]=30005 [readsb]=30005 [dump978]=30978 [ais-catcher]=8100)
+declare -A APP_HOW=()   # native or docker, for each app picked in this run
+declare -A APP_R=()     # the settings of the app being installed
+
+TAR1090_INSTALL_URL="https://raw.githubusercontent.com/wiedehopf/tar1090/master/install.sh"
+GRAPHS1090_INSTALL_URL="https://raw.githubusercontent.com/wiedehopf/graphs1090/master/install.sh"
+AISCATCHER_INSTALL_URL="https://raw.githubusercontent.com/jvde-github/AIS-catcher/main/scripts/aiscatcher-install"
+DUMP978_REPO="https://github.com/flightaware/dump978.git"
+RTL_AIRBAND_REPO="https://github.com/rtl-airband/RTLSDR-Airband.git"
+PW_FEEDER_VERSION="v0.0.11"
+PW_FEEDER_RELEASES="https://github.com/plane-watch/pw-feeder/releases/download"
+
+native_supported() { [ "$OS" = linux ] && [ "$PKG" = apt ] && have_systemd; }
+app_has_native() {
+  local a
+  native_supported || return 1
+  for a in "${NATIVE_APPS[@]}"; do [ "$a" = "$1" ] && return 0; done
+  return 1
+}
+# How an app already here was installed: native, docker or nothing
+app_installed_how() {
+  local how=""
+  how=$(cat "${APPS_DIR}/$1/method" 2>/dev/null) || how=""
+  if [ "$how" = native ]; then echo native; return 0; fi
+  command -v docker >/dev/null 2>&1 || return 0
+  if timeout 5 docker inspect "$(app_container "$1")" >/dev/null 2>&1; then echo docker; fi
+  return 0
+}
+# native or docker for an app in this run, else how it is installed
+app_how() { if [ -n "${APP_HOW[$1]:-}" ]; then echo "${APP_HOW[$1]}"; else app_installed_how "$1"; fi; }
+app_names() { local a; local -a n=(); for a in "$@"; do n+=("${APP_NAME[$a]}"); done; join_by ', ' "${n[@]}"; }
+
+# Native or Docker: asked once, never assumed. --app-method native (the
+# unattended default) refuses the container-only apps rather than bringing
+# Docker in; --app-method auto uses Docker for just those.
+plan_app_methods() {
+  local a choice asking=false
+  if [ "$IS_TTY" = true ] && [ "$AUTO_YES" = false ]; then asking=true; fi
+  if ! native_supported; then
+    case "$APP_METHOD" in
+      docker|auto) ;;
+      native)
+        err "Native app installs need a Debian-family system (apt) with systemd. Here the apps run in Docker: --app-method docker"
+        exit 1 ;;
+      *)
+        if [ "$asking" = true ]; then
+          info "Native app installs need a Debian-family system (apt) with systemd, so here the apps run in Docker."
+          if ! ui_confirm "Run them in Docker containers?" "yes"; then info "No apps installed."; SELECTED_APPS=(); return 0; fi
+        else
+          err "On this system the apps can only run in Docker. Say so with --app-method docker"
+          exit 1
+        fi ;;
+    esac
+    APP_METHOD=docker
+  fi
+  if [ -z "$APP_METHOD" ]; then
+    if [ "$asking" = true ]; then
+      choice=$(ui_choose "How should the apps run?" \
+        "Native: installed straight onto this machine as services, no Docker" \
+        "Docker: each app in its own container")
+      case "$choice" in Docker*) APP_METHOD=docker ;; *) APP_METHOD=native ;; esac
+    else
+      APP_METHOD=native
+    fi
+  fi
+  local -a donly=() keep=()
+  for a in "${SELECTED_APPS[@]}"; do
+    if [ "$APP_METHOD" = docker ]; then APP_HOW[$a]=docker
+    elif app_has_native "$a"; then APP_HOW[$a]=native
+    elif [ "$APP_METHOD" = auto ]; then APP_HOW[$a]=docker
+    else donly+=("$a"); fi
+  done
+  if [ ${#donly[@]} -gt 0 ]; then
+    if [ "$asking" = true ]; then
+      echo
+      info "$(app_names "${donly[@]}"): only published as Docker containers, with no native install."
+      if ui_confirm "Install those with Docker?" "no"; then
+        for a in "${donly[@]}"; do APP_HOW[$a]=docker; done
+      else
+        for a in "${SELECTED_APPS[@]}"; do if [ -n "${APP_HOW[$a]:-}" ]; then keep+=("$a"); fi; done
+        SELECTED_APPS=("${keep[@]}")
+        info "Left out: $(app_names "${donly[@]}")"
+      fi
+    else
+      err "$(app_names "${donly[@]}"): only published as Docker containers, with no native install."
+      err "Use Docker for just those with --app-method auto, or for every app with --app-method docker."
+      exit 1
+    fi
+  fi
+  # Natively, Ultrafeeder is readsb with its map and graphs: one covers both
+  if [ "${APP_HOW[ultrafeeder]:-}" = native ] && [ "${APP_HOW[readsb]:-}" = native ]; then
+    keep=()
+    for a in "${SELECTED_APPS[@]}"; do [ "$a" = readsb ] || keep+=("$a"); done
+    SELECTED_APPS=("${keep[@]}")
+    info "readsb is part of the native Ultrafeeder install; setting it up once."
+  fi
+  return 0
+}
+
+# Fill APP_R with an app's settings
+app_resolve() {
+  local a="$1" line key
+  APP_R=()
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    key="${line%%=*}"
+    APP_R[$key]=$(app_env_value "$a" "$key" "${line#*=}")
+  done <<< "${APP_ENV[$a]}"
+}
+
+native_apt() {
+  substep "Installing: $*"
+  sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@" >/dev/null 2>&1 && return 0
+  sudo apt-get update -qq >/dev/null 2>&1 || true
+  sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@" >/dev/null
+}
+
+# Download an upstream install script and run it as root
+native_run_script() {
+  local url="$1" f; shift
+  # These scripts fetch their own pieces with wget
+  if ! command -v wget >/dev/null 2>&1; then native_apt wget || return 1; fi
+  f=$(mktemp "${BUILD_DIR}/script.XXXXXX")
+  substep "Running ${url##*githubusercontent.com/}"
+  if ! curl -fsSL "$url" -o "$f"; then warn "Couldn't download ${url}"; return 1; fi
+  if ! sudo bash "$f" "$@" > "${f}.log" 2>&1; then
+    warn "That install script failed. Its last lines:"
+    tail -n 15 "${f}.log" | sed 's/^/    /' >&2
+    return 1
+  fi
+  return 0
+}
+
+# A service of ours. $1 unit name, $2 description, $3 command line, then extra [Service] lines
+native_unit() {
+  local unit="$1" desc="$2" cmd="$3"; shift 3
+  {
+    printf '[Unit]\nDescription=%s (set up by the Airframes installer)\nAfter=network-online.target\nWants=network-online.target\n\n' "$desc"
+    printf '[Service]\nExecStart=%s\nRestart=always\nRestartSec=15\nDynamicUser=yes\nSupplementaryGroups=plugdev\nNoNewPrivileges=true\n' "$cmd"
+    if [ $# -gt 0 ]; then printf '%s\n' "$@"; fi
+    printf '\n[Install]\nWantedBy=multi-user.target\n'
+  } | sudo tee "/etc/systemd/system/${unit}.service" >/dev/null
+  [ -f "$SDR_UDEV_RULE" ] || install_sdr_udev_rule
+  sudo systemctl daemon-reload
+  sudo systemctl enable "$unit" >/dev/null 2>&1 || true
+  sudo systemctl restart "$unit"
+}
+
+# readsb takes a serial, or an index when the value is all digits; a serial
+# made of digits only therefore goes in as its index
+native_rtl_device() {
+  local v="$1" idx
+  if [[ "$v" =~ ^[0-9]+$ ]] && [ ${#v} -gt 2 ]; then
+    idx=$(app_find_sdr "$v")
+    if [ -n "$idx" ]; then sdr_field "${XNG_SDRS[$idx]}" 2; return 0; fi
+  fi
+  echo "${v:-0}"
+}
+
+native_readsb() {
+  local a="$1" dev gain
+  dev=$(native_rtl_device "${APP_R[READSB_RTLSDR_DEVICE]:-}")
+  gain="${APP_R[READSB_GAIN]:-autogain}"
+  [ "$gain" = autogain ] && gain=auto
+  native_run_script "$READSB_INSTALL_URL" || return 1
+  if [ -f /etc/default/readsb ]; then
+    sudo sed -i -E "/^[[:space:]]*#/b; s/--device[ =][^ \"]*/--device ${dev}/; s/--gain[ =][^ \"]*/--gain ${gain}/" /etc/default/readsb
+    substep "readsb uses RTL-SDR ${dev}, gain ${gain}"
+  fi
+  if [ -n "${APP_R[READSB_LAT]:-}" ] && [ -n "${APP_R[READSB_LON]:-}" ] && [ -x /usr/local/bin/readsb-set-location ]; then
+    sudo /usr/local/bin/readsb-set-location "${APP_R[READSB_LAT]}" "${APP_R[READSB_LON]}" >/dev/null 2>&1 || true
+  fi
+  if [ "$a" = ultrafeeder ]; then
+    native_run_script "$GRAPHS1090_INSTALL_URL" || warn "The graphs (graphs1090) weren't installed; readsb and the map are."
+  fi
+  sudo systemctl restart readsb
+}
+
+native_tar1090() {
+  if systemctl cat readsb >/dev/null 2>&1 || [ -d /run/readsb ]; then
+    native_run_script "$TAR1090_INSTALL_URL" /run/readsb || return 1
+    return 0
+  fi
+  # No decoder on this machine: a readsb with no radio of its own collects
+  # the Beast feed (xng's, or another receiver's) for the map to show.
+  local host="${APP_R[BEASTHOST]:-127.0.0.1}"
+  substep "No readsb here, so one without a radio collects ADS-B from ${host}:30005 for the map"
+  native_run_script "$READSB_INSTALL_URL" || return 1
+  sudo sed -i -E \
+    -e "s|^RECEIVER_OPTIONS=.*|RECEIVER_OPTIONS=\"--net-only\"|" \
+    -e "s|^NET_OPTIONS=.*|NET_OPTIONS=\"--net --net-heartbeat 60 --net-ro-size 1250 --net-ro-interval 0.05 --net-ri-port 0 --net-ro-port 0 --net-sbs-port 0 --net-bi-port 0 --net-bo-port 0 --net-connector ${host},30005,beast_in\"|" \
+    /etc/default/readsb
+  if [ -n "${APP_R[LAT]:-}" ] && [ -n "${APP_R[LONG]:-}" ] && [ -x /usr/local/bin/readsb-set-location ]; then
+    sudo /usr/local/bin/readsb-set-location "${APP_R[LAT]}" "${APP_R[LONG]}" >/dev/null 2>&1 || true
+  fi
+  sudo systemctl restart readsb
+}
+
+native_dump978() {
+  local dev="${APP_R[DUMP978_RTLSDR_DEVICE]:-}" sdr="driver=rtlsdr" src="${BUILD_DIR}/dump978"
+  if [[ "$dev" =~ ^[0-9]{1,2}$ ]]; then sdr="driver=rtlsdr,rtl=${dev}"; elif [ -n "$dev" ]; then sdr="driver=rtlsdr,serial=${dev}"; fi
+  native_apt build-essential git libboost-system-dev libboost-program-options-dev libboost-regex-dev \
+    libboost-filesystem-dev libsoapysdr-dev soapysdr-module-rtlsdr || return 1
+  substep "Building dump978 from source (a few minutes on a small computer)"
+  rm -rf "$src"
+  git clone -q --depth 1 "$DUMP978_REPO" "$src" || { warn "Couldn't download the dump978 source."; return 1; }
+  if ! make -C "$src" -j"$(nproc 2>/dev/null || echo 1)" dump978-fa > "${src}.log" 2>&1; then
+    warn "dump978 didn't build. Its last lines:"; tail -n 15 "${src}.log" | sed 's/^/    /' >&2
+    return 1
+  fi
+  sudo install -m 755 "${src}/dump978-fa" /usr/local/bin/dump978-fa
+  native_unit airframes-dump978 "dump978 UAT decoder" "/usr/local/bin/dump978-fa --sdr ${sdr} --raw-port 30978 --json-port 30979"
+}
+
+native_pw_feeder() {
+  local arch tmp="${BUILD_DIR}/pw-feeder" file envf
+  case "$ARCH" in
+    x86_64|amd64) arch=amd64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    arm*) arch=arm ;;
+    i?86) arch=386 ;;
+    *) warn "Plane.Watch publishes no feeder program for ${ARCH}."; return 1 ;;
+  esac
+  command -v xz >/dev/null 2>&1 || native_apt xz-utils || return 1
+  file="pw-feeder.${PW_FEEDER_VERSION}.linux.${arch}.tar.xz"
+  mkdir -p "$tmp"
+  substep "Downloading ${file}"
+  if ! curl -fsSL "${PW_FEEDER_RELEASES}/${PW_FEEDER_VERSION}/${file}" -o "${tmp}/${file}" ||
+     ! tar -xJf "${tmp}/${file}" -C "$tmp" || [ ! -f "${tmp}/pw-feeder" ]; then
+    warn "Couldn't download the Plane.Watch feeder."
+    return 1
+  fi
+  sudo install -m 755 "${tmp}/pw-feeder" /usr/local/bin/pw-feeder
+  envf=$(mktemp "${BUILD_DIR}/env.XXXXXX")
+  {
+    printf 'API_KEY=%s\n' "${APP_R[API_KEY]:-}"
+    printf 'BEASTHOST=%s\n' "${APP_R[BEASTHOST]:-127.0.0.1}"
+    printf 'BEASTPORT=%s\n' "${APP_R[BEASTPORT]:-30005}"
+    # MLAT also needs mlat-client, which the container bundles and this doesn't
+    printf 'NOMLAT=true\n'
+  } > "$envf"
+  sudo install -m 600 "$envf" /etc/default/airframes-pw-feeder
+  rm -f "$envf"
+  native_unit airframes-pw-feeder "Plane.Watch feeder" /usr/local/bin/pw-feeder "EnvironmentFile=/etc/default/airframes-pw-feeder"
+}
+
+native_ais_catcher() {
+  local dev="${APP_R[AIS_SERIAL]:-}" cmd=/etc/AIS-catcher/config.cmd
+  native_run_script "$AISCATCHER_INSTALL_URL" --package || return 1
+  # Ours to write while it only holds comments (as installed) or our own lines
+  if [ ! -f "$cmd" ] || grep -q "Airframes installer" "$cmd" || ! grep -qv '^[[:space:]]*\(#.*\)\?$' "$cmd"; then
+    {
+      echo "# AIS-catcher configuration, written by the Airframes installer"
+      if [[ "$dev" =~ ^[0-9]{1,2}$ ]]; then echo "-d:${dev}"; elif [ -n "$dev" ]; then echo "-d ${dev}"; fi
+      echo "-N 8100"
+    } | sudo tee "$cmd" >/dev/null
+  else
+    substep "Kept the AIS-catcher settings already in ${cmd}"
+  fi
+  sudo systemctl enable ais-catcher >/dev/null 2>&1 || true
+  sudo systemctl restart ais-catcher
+}
+
+native_rtl_433() {
+  local dev="${APP_R[RTL_433_SERIAL]:-}" bin sel=""
+  native_apt rtl-433 || { warn "This system's packages have no rtl-433."; return 1; }
+  bin=$(command -v rtl_433 2>/dev/null) || bin=/usr/bin/rtl_433
+  if [[ "$dev" =~ ^[0-9]{1,2}$ ]]; then sel=" -d ${dev}"; elif [ -n "$dev" ]; then sel=" -d :${dev}"; fi
+  native_unit airframes-rtl-433 "rtl_433 sensor receiver" "${bin}${sel} -F json"
+}
+
+native_rtl_airband() {
+  local dev="${APP_R[RTLSDRAIRBAND_SERIAL]:-}" gain="${APP_R[RTLSDRAIRBAND_GAIN]:-25}" src="${BUILD_DIR}/rtl-airband"
+  local conf=/etc/rtl_airband.conf pick
+  native_apt build-essential cmake pkg-config git libmp3lame-dev libshout3-dev libconfig++-dev libfftw3-dev librtlsdr-dev || return 1
+  substep "Building rtl_airband from source (a few minutes on a small computer)"
+  rm -rf "$src"
+  # Its build reads the version from the git tags, so not a shallow clone
+  git clone -q "$RTL_AIRBAND_REPO" "$src" || { warn "Couldn't download the rtl_airband source."; return 1; }
+  if ! (cd "$src" && cmake -B build -DCMAKE_BUILD_TYPE=Release -DNFM=ON -DSOAPYSDR=OFF -DPULSEAUDIO=OFF &&
+        cmake --build build -j"$(nproc 2>/dev/null || echo 1)") > "${src}.log" 2>&1; then
+    warn "rtl_airband didn't build. Its last lines:"; tail -n 15 "${src}.log" | sed 's/^/    /' >&2
+    return 1
+  fi
+  pick=$(find "${src}/build" -type f -name rtl_airband -perm -u+x | head -1)
+  [ -n "$pick" ] || { warn "rtl_airband built, but its program wasn't found."; return 1; }
+  sudo install -m 755 "$pick" /usr/local/bin/rtl_airband
+  if [ -f "$conf" ] && ! grep -q "Airframes installer" "$conf"; then
+    substep "Kept the channels already in ${conf}"
+  else
+    if [[ "$dev" =~ ^[0-9]{1,2}$ ]]; then pick="index = ${dev};"; elif [ -n "$dev" ]; then pick="serial = \"${dev}\";"; else pick="index = 0;"; fi
+    sudo tee "$conf" >/dev/null << EOF
+# rtl_airband channels, written by the Airframes installer as a starting point.
+# It records the 121.500 MHz guard channel to MP3 files in /var/lib/rtl_airband.
+# Put your own airport's frequencies here (and an Icecast output to listen
+# live): https://github.com/rtl-airband/RTLSDR-Airband/wiki
+# Then: sudo systemctl restart airframes-rtl-airband
+devices: ({
+  type = "rtlsdr";
+  ${pick}
+  gain = ${gain};
+  centerfreq = 121.6;
+  correction = 0;
+  channels: ({
+    freq = 121.5;
+    outputs: ({
+      type = "file";
+      directory = "/var/lib/rtl_airband";
+      filename_template = "guard";
+    });
+  });
+});
+EOF
+  fi
+  native_unit airframes-rtl-airband "rtl_airband voice receiver" "/usr/local/bin/rtl_airband -F -e -c ${conf}" "StateDirectory=rtl_airband"
+}
+
+install_app_native() {
+  local a="$1" unit="${APP_UNIT[$1]}" p web
+  step "Installing ${APP_NAME[$a]} (native)"
+  for p in ${APP_NATIVE_PORTS[$a]:-}; do
+    if port_in_use "$p" && ! systemctl is-active --quiet "$unit" 2>/dev/null; then
+      warn "Port ${p} is in use by another program, and ${APP_NAME[$a]} needs it."
+      warn "Stop that program (or remove the app that holds the port) and run this again."
+      return 1
+    fi
+  done
+  app_resolve "$a"
+  case "$a" in
+    ultrafeeder|readsb) native_readsb "$a" ;;
+    tar1090)     native_tar1090 ;;
+    dump978)     native_dump978 ;;
+    plane-watch) native_pw_feeder ;;
+    ais-catcher) native_ais_catcher ;;
+    rtl-433)     native_rtl_433 ;;
+    rtl-airband) native_rtl_airband ;;
+    *) warn "${APP_NAME[$a]} has no native install."; false ;;
+  esac || return 1
+  sudo mkdir -p "${APPS_DIR}/${a}"
+  echo native | sudo tee "${APPS_DIR}/${a}/method" >/dev/null
+
+  sleep "${AIRFRAMES_APP_SETTLE:-4}"
+  if ! systemctl is-active --quiet "$unit" 2>/dev/null; then
+    warn "${APP_NAME[$a]} was installed, but its service (${unit}) isn't running. Its last lines:"
+    sudo journalctl -u "$unit" -n 15 --no-pager 2>/dev/null | sed 's/^/    /' >&2 || true
+    return 1
+  fi
+  web=$(app_url "$a")
+  if [ -n "$web" ]; then
+    ok "${APP_NAME[$a]} is running: ${BOLD}${web}${RESET}"
+  else
+    ok "${APP_NAME[$a]} is running (logs: journalctl -u ${unit})"
+  fi
+  case "$a" in
+    ultrafeeder) substep "Natively this is readsb, the tar1090 map and graphs1090 (at /graphs1090)." ;;
+    plane-watch) substep "MLAT is off: it also needs mlat-client, which only the Docker version bundles." ;;
+    rtl-airband) substep "It records 121.500 MHz to /var/lib/rtl_airband. Set your own channels in /etc/rtl_airband.conf." ;;
+    rtl-433)     substep "Decoded sensors go to the log as JSON: journalctl -u ${unit} -f" ;;
+  esac
+  return 0
+}
+
+# The page of an installed app, or nothing
+app_url() {
+  local a="$1" web
+  if [ "$(app_how "$a")" = native ]; then
+    web="${APP_NATIVE_WEB[$a]:-}"
+    [ -n "$web" ] || return 0
+    echo "http://$(host_address)${web}"
+  elif [ -n "${APP_WEB_PORT[$a]}" ]; then
+    echo "http://$(host_address):${APP_WEB_PORT[$a]}"
+  fi
+}
+
+# Take an app away. $2: native or docker
+remove_app() {
+  local a="$1" how="$2" unit="${APP_UNIT[$1]:-}"
+  if [ "$how" = native ]; then
+    case "$a" in
+      tar1090)
+        if [ -f /usr/local/share/tar1090/uninstall.sh ]; then sudo bash /usr/local/share/tar1090/uninstall.sh >/dev/null 2>&1 || true; fi ;;
+    esac
+    sudo systemctl disable --now "$unit" >/dev/null 2>&1 || true
+    case "$unit" in
+      airframes-*)
+        sudo rm -f "/etc/systemd/system/${unit}.service" "/etc/default/${unit}"
+        sudo systemctl daemon-reload 2>/dev/null || true ;;
+    esac
+    case "$a" in
+      dump978)     sudo rm -f /usr/local/bin/dump978-fa ;;
+      plane-watch) sudo rm -f /usr/local/bin/pw-feeder ;;
+      rtl-airband) sudo rm -f /usr/local/bin/rtl_airband ;;
+    esac
+  else
+    apps_docker_init
+    "${DOCKER[@]}" rm -f "$(app_container "$a")" >/dev/null 2>&1 || true
+  fi
+  sudo rm -rf "${APPS_DIR:?}/${a}"
+}
+
 install_apps() {
   [ ${#SELECTED_APPS[@]} -gt 0 ] || return 0
   report_step apps
   echo
-  if ! ensure_docker; then
-    err "The community apps run in Docker, and Docker isn't available here."
-    APPS_FAILED=("${SELECTED_APPS[@]}")
-    return 1
-  fi
-  apps_docker_init
-  local a
+  local a prev docker_ok=""
   for a in "${SELECTED_APPS[@]}"; do
-    if install_app "$a"; then APPS_DONE+=("$a"); else APPS_FAILED+=("$a"); fi
+    # Changing how an app runs: the old one goes first
+    prev=$(app_installed_how "$a")
+    if [ -n "$prev" ] && [ "$prev" != "${APP_HOW[$a]}" ]; then
+      substep "${APP_NAME[$a]} was installed with ${prev}; replacing it"
+      remove_app "$a" "$prev"
+    fi
+    if [ "${APP_HOW[$a]}" = native ]; then
+      if install_app_native "$a"; then APPS_DONE+=("$a"); else APPS_FAILED+=("$a"); fi
+      continue
+    fi
+    if [ -z "$docker_ok" ]; then
+      if ensure_docker; then docker_ok=yes; apps_docker_init; else docker_ok=no; fi
+    fi
+    if [ "$docker_ok" = no ]; then
+      err "${APP_NAME[$a]} runs in Docker, and Docker isn't available here."
+      APPS_FAILED+=("$a")
+    elif install_app "$a"; then APPS_DONE+=("$a"); else APPS_FAILED+=("$a"); fi
   done
   [ ${#APPS_FAILED[@]} -eq 0 ]
 }
@@ -4811,8 +5251,8 @@ apps_summary() {
   local a
   echo
   for a in "${APPS_DONE[@]}"; do
-    if [ -n "${APP_WEB_PORT[$a]}" ]; then
-      echo -e "  ${GREEN}●${RESET} ${APP_NAME[$a]}: http://$(host_address):${APP_WEB_PORT[$a]}"
+    if [ -n "$(app_url "$a")" ]; then
+      echo -e "  ${GREEN}●${RESET} ${APP_NAME[$a]}: $(app_url "$a")"
     else
       echo -e "  ${GREEN}●${RESET} ${APP_NAME[$a]}: running"
     fi
@@ -4827,36 +5267,42 @@ apps_summary() {
 
 # installer apps
 cmd_apps() {
-  local a state group=""
+  local a state how group=""
   echo
   echo -e "${BOLD}Community apps${RESET}  (install: installer <app> ...   remove: installer uninstall <app>)"
   for a in "${CATALOG_APPS[@]}"; do
     if [ "${APP_GROUP[$a]}" != "$group" ]; then group="${APP_GROUP[$a]}"; echo; echo -e "  ${BOLD}${group}${RESET}"; fi
     state=$(app_state "$a")
     case "$state" in
-      running) state="${GREEN}running${RESET}" ;;
-      stopped) state="${YELLOW}stopped${RESET}" ;;
+      running) state="${GREEN}running${RESET} ($(app_installed_how "$a"))" ;;
+      stopped) state="${YELLOW}stopped${RESET} ($(app_installed_how "$a"))" ;;
       *)       state="${DIM}-${RESET}" ;;
     esac
-    printf '    %-13s %b  %s\n' "$a" "$state" "$(app_blurb "$a")"
+    how="native or Docker"; app_has_native "$a" || how="Docker only"
+    printf '    %-13s %b  %s [%s]\n' "$a" "$state" "$(app_blurb "$a")" "$how"
   done
+  echo
+  echo "  Choose how they run with --app-method native|docker|auto (you are asked when you don't say)."
   echo
 }
 
 # installer uninstall <app> ...
 cmd_remove_apps() {
-  local a name
-  apps_docker_init
+  local a how
   for a in "${SELECTED_APPS[@]}"; do
-    name=$(app_container "$a")
-    if [ "$(app_state "$a")" = none ] && [ ! -d "${APPS_DIR}/${a}" ]; then
+    how=$(app_installed_how "$a")
+    if [ -z "$how" ] && [ ! -d "${APPS_DIR}/${a}" ]; then
       info "${APP_NAME[$a]} isn't installed; nothing to remove"
       continue
     fi
     if [ "$AUTO_YES" = false ] && ! ui_confirm "Remove ${APP_NAME[$a]}?" "yes"; then continue; fi
-    "${DOCKER[@]}" rm -f "$name" >/dev/null 2>&1 || true
-    sudo rm -rf "${APPS_DIR:?}/${a}"
+    remove_app "$a" "${how:-docker}"
     ok "${APP_NAME[$a]} removed"
+    if [ "$how" = native ]; then
+      case "$a" in
+        ultrafeeder|readsb|ais-catcher) info "Its service is stopped and disabled; the program and its settings are left in place." ;;
+      esac
+    fi
   done
 }
 
@@ -4867,7 +5313,7 @@ apps_status_lines() {
     state=$(app_state "$a")
     [ "$state" = none ] && continue
     [ "$any" = false ] && { echo "  Apps:"; any=true; }
-    echo "    ${a}: ${state}"
+    echo "    ${a}: ${state} ($(app_installed_how "$a"))"
   done
   return 0
 }
@@ -4916,7 +5362,11 @@ cmd_detect() {
     fi
     auto_update_enabled && echo "auto_update=true" || echo "auto_update=false"
   fi
-  for v in "${CATALOG_APPS[@]}"; do echo "app=${v}|$(app_state "$v")"; done
+  native_supported && echo "native=true" || echo "native=false"
+  for v in "${CATALOG_APPS[@]}"; do
+    busy=no; app_has_native "$v" && busy=yes
+    echo "app=${v}|$(app_state "$v")|$(app_installed_how "$v")|${busy}"
+  done
   echo "region=$(detect_region_from_timezone)"
   return 0
 }
@@ -6253,12 +6703,19 @@ What to set up:
               ADS-B decoder already running, or installs readsb.
   apps        List the community apps and which ones are running
 
-Community apps (each runs in Docker; name one or more to install them, with
-or without xng):
+Community apps (name one or more to install them, with or without xng). You
+choose whether they run natively, as services on this machine, or in Docker:
   ultrafeeder, readsb, dump978, tar1090, plane-watch      ADS-B
-  acarshub, acars-router                                  Datalink
-  ais-catcher, shipfeeder                                 Maritime
-  rtl-airband, rtl-433, satdump                           Voice, sensors, satellites
+  acarshub*, acars-router*                                Datalink
+  ais-catcher, shipfeeder*                                Maritime
+  rtl-airband, rtl-433, satdump*                          Voice, sensors, satellites
+  (* only published as a Docker container)
+  --app-method METHOD     native, docker or auto. You are asked when you leave
+                          it out; with -y it is native, and nothing brings
+                          Docker in unless you say docker or auto (auto:
+                          native where there is one, Docker for the * apps).
+                          Native installs need Debian, Ubuntu or Raspberry
+                          Pi OS with systemd.
   uninstall APP...        Remove apps (their settings too)
   --set APP.KEY=VALUE     One setting of an app, for example
                           --set ais-catcher.AIS_SERIAL=00000002 (the SDR) or
@@ -6439,6 +6896,9 @@ parse_args() {
       --no-report)      REPORT_MODE=no; shift ;;
       --modes)          XNG_MODES_ARG="$2"; WANT_XNG=true; shift 2 ;;
       --airband)        XNG_AIRBAND_ARG="$2"; WANT_XNG=true; shift 2 ;;
+      --app-method|--apps-method)
+        case "${2:-}" in native|docker|auto) APP_METHOD="$2" ;; *) err "--app-method: native, docker or auto"; exit 1 ;; esac
+        shift 2 ;;
       --xng-method)
         case "$2" in native|docker) XNG_METHOD="$2" ;; *) err "--xng-method: native or docker"; exit 1 ;; esac
         WANT_XNG=true; shift 2 ;;
@@ -6523,7 +6983,7 @@ tui_select_apps() {
     labels+=("${APP_NAME[$a]} (${APP_GROUP[$a]}): $(app_blurb "$a")")
   done
   local picked line i
-  picked=$(ui_multichoice "Community apps (each runs in Docker)" "${labels[@]}")
+  picked=$(ui_multichoice "Community apps (you choose next whether they run natively or in Docker)" "${labels[@]}")
   SELECTED_APPS=()
   while IFS= read -r line; do
     [ -n "$line" ] || continue
