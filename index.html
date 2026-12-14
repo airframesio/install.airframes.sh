@@ -1,116 +1,162 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
   <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Airframes Installers - Easy Decoder & Feeder Setup</title>
-    <meta name="description" content="Streamlined installation of flight, balloon, and ship tracking decoders & Airframes feeder clients. One-command setup for ACARS, VDL2, HFDL decoders.">
-    <link rel="icon" type="image/png" href="favicon.png">
-    <link rel="stylesheet" type="text/css" href="style.css">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Airframes Installer — Decode the skies</title>
+    <meta name="description" content="Set up an Airframes station with one command. Install xng, radio decoders and community apps for aircraft, ships, weather balloons and satellites.">
+    <meta name="theme-color" content="#080f21">
+    <link rel="icon" href="images/mark.svg" type="image/svg+xml">
+    <link rel="preload" as="font" href="fonts/space-grotesk.woff2" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="style.css">
+    <script src="site.js" defer></script>
   </head>
   <body>
-    <div class="container">
-      <header>
-        <a href="https://airframes.io" class="logo-link">
-          <img src="images/logotype-bw.svg" alt="Airframes" class="logo">
-        </a>
-        <h1 class="title">Installer Suite</h1>
-        <h2 class="tagline" id="glitch">DECODE THE SKIES</h2>
-        <p class="description">Streamlined installation scripts for aviation, maritime, and atmospheric tracking systems</p>
-      </header>
+    <header>
+      <div class="wrap bar">
+        <a href="https://airframes.io"><img src="images/logotype-bw.svg" width="166" height="26" alt="Airframes"></a>
+        <span class="product">Installer</span>
+        <nav aria-label="Resources">
+          <a href="https://docs.airframes.io/docs/feeding/how" aria-label="Docs"><svg class="line" aria-hidden="true"><use href="images/icons.svg#book"/></svg>Docs</a>
+          <a href="https://discord.gg/airframes" aria-label="Discord"><svg aria-hidden="true"><use href="images/icons.svg#discord"/></svg><span>Discord</span></a>
+          <a href="https://github.com/airframesio/install.airframes.sh" aria-label="GitHub"><svg aria-hidden="true"><use href="images/icons.svg#github"/></svg><span>GitHub</span></a>
+        </nav>
+      </div>
+    </header>
 
-      <main>
-        <div class="cards">
-          <div class="card flight">
-            <div class="card-icon">✈️</div>
-            <h3>Flight Tracking</h3>
-            <p>ACARS, VDL2, HFDL decoders</p>
-            <div class="card-status ready">Available Now</div>
-          </div>
-          <div class="card balloon">
-            <div class="card-icon">🎈</div>
-            <h3>Balloon Tracking</h3>
-            <p>High-altitude balloon telemetry</p>
-            <div class="card-status ready">Available Now</div>
-          </div>
-          <div class="card ship">
-            <div class="card-icon">🚢</div>
-            <h3>Ship Tracking</h3>
-            <p>AIS maritime decoders</p>
-            <div class="card-status ready">Available Now</div>
-          </div>
-          <div class="card satellite">
-            <div class="card-icon">🛰️</div>
-            <h3>Satellite Tracking</h3>
-            <p>LEO/GEO satellite telemetry</p>
-            <div class="card-status coming">Coming Soon</div>
-          </div>
-          <div class="card spacestation">
-            <div class="card-icon">🚀</div>
-            <h3>Space Station Tracking</h3>
-            <p>ISS and orbital platform data</p>
-            <div class="card-status coming">Coming Soon</div>
-          </div>
+    <main>
+      <div class="hero">
+        <div class="scene" aria-hidden="true">
+          <img src="images/station.webp" alt="" width="1983" height="793" fetchpriority="high">
         </div>
-
-        <div class="install-section">
-          <h3>Quick Start</h3>
-          <p class="install-step">Run this in a terminal on the machine with your SDR. It sets up <strong>xng</strong>, which gives every SDR a job (ACARS, VDL2, HFDL, AIS, airband voice or ADS-B) and feeds Airframes. Sign in with a code on your phone and the station is on your account right away.</p>
-          <div class="code-block">
-            <code>curl -sSL https://install.airframes.sh/installer <span class="nowrap">| bash</span></code>
-            <button class="copy-btn" data-copy="curl -sSL https://install.airframes.sh/installer | bash">Copy</button>
-          </div>
-
-          <p class="install-step">No questions: <code>-y xng</code> picks a job for each SDR and runs xng as a service. Add <code>--sign-in</code> to link it to your account, or <code>--modes "0=acars,1=vdl2"</code> to choose the jobs. The separate decoders (<code>acarsdec</code>, <code>dumpvdl2</code>, <code>dumphfdl</code>, <code>vdlm2dec</code>) are still there too.</p>
-          <div class="code-block">
-            <code>curl -sSL https://install.airframes.sh/installer <span class="nowrap">| bash -s -- -y xng --sign-in</span></code>
-            <button class="copy-btn" data-copy="curl -sSL https://install.airframes.sh/installer | bash -s -- -y xng --sign-in">Copy</button>
-          </div>
-
-          <p class="install-step">Already set up? <code>status</code> shows what's running and when Airframes last heard each feed (paste it in Discord if you need help). <code>sign-in</code> puts a station on your account later (scan the QR code it shows with your phone), <code>update</code> installs the newest xng (<code>auto-update on</code> does it weekly) and <code>uninstall</code> removes it.</p>
-          <div class="code-block">
-            <code>curl -sSL https://install.airframes.sh/installer <span class="nowrap">| bash -s -- status</span></code>
-            <button class="copy-btn" data-copy="curl -sSL https://install.airframes.sh/installer | bash -s -- status">Copy</button>
-          </div>
-
-          <p class="install-step">On a terminal it opens full screen: tick what you want, set it up on one page and watch it install. Prefer plain questions? Add <code>--plain</code>. Beyond xng it also installs community apps such as tar1090, readsb, AIS-Catcher, rtl_433, dump978 and ACARS Hub, and it asks whether you want them <strong>native</strong> (services on your machine, no Docker) or in <strong>Docker</strong> containers.</p>
-          <div class="code-block">
-            <code>curl -sSL https://install.airframes.sh/installer <span class="nowrap">| bash -s -- --plain</span></code>
-            <button class="copy-btn" data-copy="curl -sSL https://install.airframes.sh/installer | bash -s -- --plain">Copy</button>
-          </div>
-
-          <p class="install-step">At the end, the installer asks whether to send Airframes an anonymous report (installer version, system, SDR types, modes, and the step that failed if one did). The answer defaults to no; <code>--no-report</code> skips the question. <a href="https://docs.airframes.io/docs/feeding/how">What's in it</a>.</p>
-
-          <div class="install-callout">
-            <strong>ADS-B?</strong> Airframes doesn't ingest ADS-B itself, but the installer can feed it to our partners <a href="https://airplanes.live">Airplanes.Live</a> and <a href="https://plane.watch">Plane Watch</a>: pick ADS-B in the menu (xng can decode it too), or run <code class="nowrap">| bash -s -- adsb</code>. On a PiAware or other ADS-B box it feeds them from the decoder you already run. To feed Airframes ACARS, VDL2, HFDL or airband voice as well, add a second SDR.
-          </div>
-
-          <p class="install-note">Supports Linux, macOS, and Windows (WSL). See all options with <code class="nowrap">| bash -s -- --help</code>, or read the <a href="https://docs.airframes.io/docs/feeding/how">feeding guide</a>.</p>
+        <div class="wrap">
+          <h1>Decode the <em>skies.</em></h1>
+          <p class="intro">Turn your software-defined radio into an Airframes station. Install decoders and start sharing data with one command.</p>
+          <section class="terminal" aria-label="Installer commands" data-tabs>
+            <div id="interactive">
+              <h2><svg class="line" aria-hidden="true"><use href="images/icons.svg#terminal"/></svg>Interactive</h2>
+              <div class="command"><code>curl -sSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span></code></div>
+              <p>Run this in a terminal on the computer connected to your SDR.</p>
+            </div>
+            <div id="automatic">
+              <h2><svg class="line" aria-hidden="true"><use href="images/icons.svg#bolt"/></svg>Automatic</h2>
+              <div class="command"><code>curl -sSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- -y xng --sign-in</code></div>
+              <p>Skip confirmations and let xng assign each radio a job. Sign in with the device code.</p>
+            </div>
+            <div id="plain">
+              <h2><svg class="line" aria-hidden="true"><use href="images/icons.svg#list"/></svg>Plain text</h2>
+              <div class="command"><code>curl -sSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- --plain</code></div>
+              <p>Answer numbered questions in your terminal without opening the full-screen menu.</p>
+            </div>
+            <div id="status">
+              <h2><svg class="line" aria-hidden="true"><use href="images/icons.svg#pulse"/></svg>Status</h2>
+              <div class="command"><code>curl -sSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- status</code></div>
+              <p>Check what’s running and when Airframes last received data from each feed.</p>
+            </div>
+          </section>
+          <ul class="platforms" aria-label="Supported platforms">
+            <li><svg aria-hidden="true"><use href="images/icons.svg#linux"/></svg>Linux</li>
+            <li><svg aria-hidden="true"><use href="images/icons.svg#raspberrypi"/></svg>Raspberry Pi</li>
+            <li><svg aria-hidden="true"><use href="images/icons.svg#apple"/></svg>macOS</li>
+            <li><svg aria-hidden="true"><use href="images/icons.svg#windows"/></svg>Windows (WSL)</li>
+          </ul>
         </div>
-      </main>
+      </div>
 
-      <footer>
-        <nav class="footer-nav">
-          <a href="https://app.airframes.io">Home</a>
+      <div class="wrap">
+        <section class="explore" aria-labelledby="signals">
+          <div class="section-heading">
+            <h2 id="signals">What you can track</h2>
+            <a href="https://github.com/airframesio/install.airframes.sh#community-apps-native-or-docker">View all apps <svg class="line" aria-hidden="true"><use href="images/icons.svg#external"/></svg></a>
+          </div>
+          <div class="signals" role="group" aria-label="Signal types" data-tabs>
+            <div id="aircraft">
+              <h3><svg aria-hidden="true"><use href="images/signals.svg#aircraft"/></svg>Aircraft</h3>
+              <p><strong>ACARS, VDL2 and HFDL</strong> carry messages between aircraft and ground stations. Choose xng for a single station, or install <code>acarsdec</code>, <code>dumpvdl2</code>, <code>vdlm2dec</code> or <code>dumphfdl</code> separately.</p>
+              <p>For aircraft positions, see <a href="#adsb">ADS-B partner feeds</a>.</p>
+            </div>
+            <div id="ships">
+              <h3><svg aria-hidden="true"><use href="images/signals.svg#ships"/></svg>Ships</h3>
+              <p><strong>AIS</strong> broadcasts a vessel’s position, course and speed. Assign an SDR to AIS in xng or choose AIS-Catcher from the community apps.</p>
+              <p>Ship Feeder is available through Docker.</p>
+            </div>
+            <div id="balloons">
+              <h3><svg aria-hidden="true"><use href="images/signals.svg#balloons"/></svg>Balloons</h3>
+              <p><strong>Radiosondes</strong> transmit weather readings and position as a balloon climbs. Choose the sonde mode in xng or install <code>radiosonde_auto_rx</code> from the community apps.</p>
+              <p>Set your station callsign during setup to identify your receiver.</p>
+            </div>
+            <div id="satellites">
+              <h3><svg aria-hidden="true"><use href="images/signals.svg#satellites"/></svg>Satellites</h3>
+              <p><strong>SatDump</strong> processes satellite signals into imagery and telemetry. Select it in the community apps to install the command-line program or run it in Docker.</p>
+              <p>After a native install, run <code>satdump --help</code> to explore the available pipelines. Dedicated space station tracking is still planned.</p>
+            </div>
+            <div id="airband">
+              <h3><svg aria-hidden="true"><use href="images/signals.svg#airband"/></svg>Airband</h3>
+              <p><strong>Airband voice</strong> lets you receive radio traffic between pilots and controllers. Choose airband in xng to use nearby channels from the Airframes ATC directory.</p>
+              <p>For a separate voice receiver, look for <code>rtl_airband</code> in the community apps.</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="guide" aria-labelledby="guide">
+          <div>
+            <h2 id="guide">Station guide</h2>
+            <a href="https://docs.airframes.io/docs/feeding/how">Read the feeding guide <svg class="line" aria-hidden="true"><use href="images/icons.svg#external"/></svg></a>
+          </div>
+          <div class="questions">
+            <details>
+              <summary>What do I need to get started?</summary>
+              <p>Connect your software-defined radio (SDR) and antenna to the machine that will run the station. You’ll need an internet connection, curl and Bash 4 or newer. On macOS, install Bash with Homebrew. On Windows, run the command inside WSL and make sure it can access your radio.</p>
+              <p>For your first station, select <strong>xng</strong> in the interactive installer. Choose a job for each radio, review the settings and confirm. Scan the sign-in code with your phone to link your station.</p>
+              <p>You can <a href="https://github.com/airframesio/install.airframes.sh/blob/main/installer">inspect the installer script</a> before running it.</p>
+            </details>
+            <details>
+              <summary>How do I manage an existing station?</summary>
+              <p>Use the Status tab above to check your feeds. To link an existing station to your account, run this command and scan the QR code.</p>
+              <div class="command"><code>curl -sSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- sign-in</code></div>
+              <p>Update xng while keeping your settings.</p>
+              <div class="command"><code>curl -sSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- update</code></div>
+              <p>Replace <code>update</code> with <code>auto-update on</code> for weekly updates on systemd, <code>fix</code> to review repairs or <code>uninstall</code> to remove xng.</p>
+            </details>
+            <details id="adsb">
+              <summary>Where does my ADS-B data go?</summary>
+              <p>Airframes doesn’t ingest ADS-B. Choose ADS-B in the installer to feed our partners <a href="https://airplanes.live">Airplanes.Live</a> and <a href="https://plane.watch">Plane Watch</a>, or run the command below.</p>
+              <div class="command"><code>curl -sSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- adsb</code></div>
+              <p>Already running PiAware or another ADS-B decoder? The installer can use it. Add a second SDR for ACARS, VDL2, HFDL or airband voice.</p>
+            </details>
+            <details>
+              <summary>Do I need Docker for community apps?</summary>
+              <p>Most apps, including readsb, tar1090, dump978 and rtl_433, can run natively on Debian, Ubuntu or Raspberry Pi OS with systemd. The installer also offers Docker. ACARS Hub, ACARS Router and Ship Feeder require Docker.</p>
+            </details>
+            <details>
+              <summary>Can I automate setup and assign radios?</summary>
+              <p>Automatic setup uses <code>-y xng</code> to skip confirmation prompts and run xng as a service. For unattended setup, use <code>--no-sign-in</code> and link your account later. Use <code>--modes</code> to assign jobs by SDR index or serial number.</p>
+              <p>This example assigns ACARS to radio 0 and VDL2 to radio 1.</p>
+              <div class="command"><code>curl -sSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- -y xng --no-sign-in --modes "0=acars,1=vdl2"</code></div>
+              <p>List all installer options with the help command.</p>
+              <div class="command"><code>curl -sSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- --help</code></div>
+            </details>
+            <details>
+              <summary>Does the installer send a report?</summary>
+              <p>Only if you opt in. The anonymous report includes the installer version, operating system, architecture, SDR types, modes and any step that failed. The default answer is no. Add <code>--no-report</code> to skip the question.</p>
+            </details>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <footer>
+      <div class="wrap bar">
+        <a href="https://app.airframes.io"><img src="images/logotype-bw.svg" width="128" height="20" alt="Airframes home"></a>
+        <nav aria-label="Airframes links">
           <a href="https://app.airframes.io/about">About</a>
-          <a href="https://discord.gg/airframes">Discord</a>
           <a href="https://community.airframes.io">Community</a>
           <a href="https://docs.airframes.io">Docs</a>
+          <a href="https://discord.gg/airframes">Discord</a>
           <a href="https://x.com/airframesio">X</a>
           <a href="https://shop.airframes.io">Shop</a>
         </nav>
-      </footer>
-    </div>
-    <div id="bg"></div>
-    <script>
-      document.querySelectorAll('.copy-btn').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          navigator.clipboard.writeText(btn.dataset.copy).then(function () {
-            btn.textContent = 'Copied';
-            setTimeout(function () { btn.textContent = 'Copy'; }, 1500);
-          });
-        });
-      });
-    </script>
+      </div>
+    </footer>
   </body>
 </html>

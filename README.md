@@ -67,7 +67,9 @@ installer uninstall tar1090
   from the Airwaves OS catalog (`airframesio/airwaves-os`, `.../airwaves-os/config/catalog.json`).
 - `tools/tui-shot.py`: drives the TUI on a pseudo-terminal and saves PNG screenshots.
 - `tests/e2e/`: end-to-end scenarios in containers with a stubbed API, Docker and systemd.
-- `index.html`, `style.css`: the landing page.
+- `index.html`, `style.css`, `site.js`: the static installer page. Preview it with
+  `python3 -m http.server 8000 --bind 127.0.0.1` at <http://127.0.0.1:8000>.
+  The copy buttons read the displayed commands. Keep them in sync with `installer --help`.
 
 ## Working on it
 
