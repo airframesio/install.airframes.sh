@@ -1,5 +1,6 @@
 """Offline checks for the HTML and files consumed by search and share bots."""
 
+import hashlib
 import json
 import re
 import struct
@@ -51,8 +52,13 @@ class DiscoveryTest(unittest.TestCase):
         self.assertEqual(meta("twitter:card"), "summary_large_image")
         for field in ("title", "description", "image", "image:alt"):
             self.assertEqual(meta("twitter:" + field), meta("og:" + field))
-        self.assertEqual(meta("og:image"), URL + "og-image.png")
         image = (ROOT / "og-image.png").read_bytes()
+        version = hashlib.sha256(image).hexdigest()[:12]
+        self.assertEqual(meta("og:image"), URL + "og-image.png?v=" + version)
+        self.assertEqual(meta("og:image:secure_url"), meta("og:image"))
+        self.assertEqual(meta("og:image:type"), "image/png")
+        page = next(node for node in self.page.graph if node["@type"] == "WebPage")
+        self.assertEqual(page["primaryImageOfPage"]["url"], meta("og:image"))
         self.assertTrue(image.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertEqual(struct.unpack(">II", image[16:24]), (1200, 630))
         self.assertEqual((meta("og:image:width"), meta("og:image:height")), ("1200", "630"))
