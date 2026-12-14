@@ -28,7 +28,7 @@ DROP_KEYS = {
 }
 
 GROUPS = [
-    ("ADS-B", ["ultrafeeder", "readsb", "dump978", "tar1090", "plane-watch"]),
+    ("ADS-B", ["ultrafeeder", "readsb", "dump978", "tar1090", "plane-watch", "airplanes-live"]),
     ("Datalink", ["acarshub", "acars-router"]),
     ("Maritime", ["ais-catcher", "shipfeeder"]),
     ("Voice, sensors and satellites", ["rtl-airband", "rtl-433", "satdump", "radiosonde-auto-rx"]),
@@ -43,6 +43,34 @@ def field(key, kind, label, default="", required=False, options=(), help=""):
 # Apps the installer offers that the Airwaves OS catalog doesn't have. Their
 # settings go into a config file the installer writes, not the environment.
 EXTRA = {
+    "airplanes-live": {
+        "id": "airplanes-live", "name": "Airplanes.Live Feeder", "version": "latest",
+        "description": "Feeds ADS-B aircraft data to Airplanes.Live, an Airframes partner, from an ADS-B source "
+                       "on this device (xng, readsb or Ultrafeeder), with MLAT when the antenna position is set.",
+        # Airplanes.Live has no image of its own; its guide for containers is
+        # Ultrafeeder, here with no radio: it only relays the Beast stream. Same id
+        # and settings as the Airwaves OS catalog's entry (airwaves-os PR 163).
+        "image": "ghcr.io/sdr-enthusiasts/docker-adsb-ultrafeeder:latest-build-845",
+        "needs_sdr": False, "sdr_types": [],
+        "ports": [], "web_port": "",
+        "env": {"BEASTHOST": "", "BEASTPORT": "30005", "LAT": "", "LONG": "", "ALT": "", "MLAT_USER": "",
+                "ENABLE_MLAT": "true", "UUID": "", "ULTRAFEEDER_CONFIG": "",
+                "TAR1090_DISABLE": "true", "GRAPHS1090_DISABLE": "true", "TZ": "UTC"},
+        "fields": [
+            field("BEASTHOST", "text", "ADS-B source"),
+            field("BEASTPORT", "number", "ADS-B source port", "30005"),
+            field("LAT", "text", "Latitude"),
+            field("LONG", "text", "Longitude"),
+            field("ALT", "text", "Antenna altitude", help="Above sea level, with m or ft, for example 120m."),
+            field("MLAT_USER", "text", "Name on the MLAT map"),
+            field("ENABLE_MLAT", "select", "Enable MLAT", "true", options=["true", "false"],
+                  help="Needs the antenna position."),
+        ],
+        "command": [], "tmpfs": ["/run:exec,size=256M", "/tmp:size=128M", "/var/log:size=32M"],
+        "notes": ["Needs an ADS-B source: xng with a radio on ADS-B (recommended), readsb, Ultrafeeder, "
+                  "or a receiver elsewhere on your network.",
+                  "No account or key is needed. Check your feed at https://airplanes.live/myfeed."],
+    },
     "radiosonde-auto-rx": {
         "id": "radiosonde-auto-rx", "name": "radiosonde_auto_rx", "version": "1.9.0",
         "description": "Finds and decodes weather balloons (radiosondes) on 400-406 MHz by itself, "

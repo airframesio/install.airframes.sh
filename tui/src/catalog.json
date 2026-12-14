@@ -334,6 +334,110 @@
   ]
  },
  {
+  "id": "airplanes-live",
+  "name": "Airplanes.Live Feeder",
+  "version": "latest",
+  "description": "Feeds ADS-B aircraft data to Airplanes.Live, an Airframes partner, from an ADS-B source on this device (xng, readsb or Ultrafeeder), with MLAT when the antenna position is set.",
+  "image": "ghcr.io/sdr-enthusiasts/docker-adsb-ultrafeeder:latest-build-845",
+  "needs_sdr": false,
+  "sdr_types": [],
+  "ports": [],
+  "web_port": "",
+  "env": {
+   "BEASTHOST": "",
+   "BEASTPORT": "30005",
+   "LAT": "",
+   "LONG": "",
+   "ALT": "",
+   "MLAT_USER": "",
+   "ENABLE_MLAT": "true",
+   "UUID": "",
+   "ULTRAFEEDER_CONFIG": "",
+   "TAR1090_DISABLE": "true",
+   "GRAPHS1090_DISABLE": "true",
+   "TZ": "UTC"
+  },
+  "fields": [
+   {
+    "key": "BEASTHOST",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "ADS-B source",
+    "help": ""
+   },
+   {
+    "key": "BEASTPORT",
+    "kind": "number",
+    "required": false,
+    "default": "30005",
+    "options": [],
+    "label": "ADS-B source port",
+    "help": ""
+   },
+   {
+    "key": "LAT",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "Latitude",
+    "help": ""
+   },
+   {
+    "key": "LONG",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "Longitude",
+    "help": ""
+   },
+   {
+    "key": "ALT",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "Antenna altitude",
+    "help": "Above sea level, with m or ft, for example 120m."
+   },
+   {
+    "key": "MLAT_USER",
+    "kind": "text",
+    "required": false,
+    "default": "",
+    "options": [],
+    "label": "Name on the MLAT map",
+    "help": ""
+   },
+   {
+    "key": "ENABLE_MLAT",
+    "kind": "select",
+    "required": false,
+    "default": "true",
+    "options": [
+     "true",
+     "false"
+    ],
+    "label": "Enable MLAT",
+    "help": "Needs the antenna position."
+   }
+  ],
+  "command": [],
+  "tmpfs": [
+   "/run:exec,size=256M",
+   "/tmp:size=128M",
+   "/var/log:size=32M"
+  ],
+  "notes": [
+   "Needs an ADS-B source: xng with a radio on ADS-B (recommended), readsb, Ultrafeeder, or a receiver elsewhere on your network.",
+   "No account or key is needed. Check your feed at https://airplanes.live/myfeed."
+  ],
+  "group": "ADS-B"
+ },
+ {
   "id": "acarshub",
   "group": "Datalink",
   "name": "ACARS Hub",

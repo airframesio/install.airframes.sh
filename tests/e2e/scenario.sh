@@ -582,6 +582,36 @@ Y
     out=$(DOCKER_PULL_FAILS=1 run -y --app-method docker tar1090); echo "$out"
     check "failed download is reported" 'echo "$out" | grep -q "^EXIT=1" && echo "$out" | grep -q "Couldn.t download"'
     ;;
+  apps-airplanes)
+    # Airplanes.Live, an ADS-B partner: their feed client natively, Ultrafeeder
+    # with no radio in Docker; MLAT only with an antenna position
+    C=/etc/default/airplanes; L=/tmp/fake/docker.log; E=/opt/airframes/config/apps; U=/tmp/fake/upstream.log
+    out=$(run -y airplanes-live --lat 38.68 --lon -120.99 --alt 120); echo "$out"
+    check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
+    check "their updater ran" 'grep -q "airplanes-live/feed/main/update.sh" $U'
+    check "settings: source, position with a unit" 'grep -qx "INPUT=\"127.0.0.1:30005\"" $C && grep -qx "LATITUDE=\"38.68\"" $C && grep -qx "LONGITUDE=\"-120.99\"" $C && grep -qx "ALTITUDE=\"120m\"" $C'
+    check "marked native, Docker untouched" '[ "$(cat $E/airplanes-live/method)" = native ] && ! grep -q "^run " $L 2>/dev/null'
+    out=$(run -y airplanes-live --set airplanes-live.BEASTHOST=192.168.1.20 --set airplanes-live.ENABLE_MLAT=false); echo "$out"
+    check "MLAT off: position 0, said so" 'grep -qx "LATITUDE=\"0\"" $C && grep -qx "INPUT=\"192.168.1.20:30005\"" $C && echo "$out" | grep -q "MLAT is off"'
+    out=$(run -y uninstall airplanes-live); echo "$out"
+    check "removed with its services and settings" 'echo "$out" | grep -q "Airplanes.Live Feeder removed" && grep -q "disable --now airplanes-feed" /tmp/fake/systemctl.log && grep -q "disable --now airplanes-mlat" /tmp/fake/systemctl.log && [ ! -e $C ]'
+    # Settings somebody made themselves are kept
+    printf 'INPUT="127.0.0.1:30005"\nUSER="mine"\n' > $C
+    out=$(run -y airplanes-live --lat 38.68 --lon -120.99 --alt 120m); echo "$out"
+    check "own settings kept" 'echo "$out" | grep -q "Keeping the Airplanes.Live settings" && grep -qx "USER=\"mine\"" $C'
+    out=$(run -y uninstall airplanes-live); echo "$out"
+    check "and survive removal" 'grep -qx "USER=\"mine\"" $C'
+    # Docker: Ultrafeeder relaying the Beast stream, no radio, no ports
+    last() { grep "name airframes-airplanes-live" $L | tail -1; }
+    out=$(run -y --app-method docker airplanes-live --lat 38.68 --lon -120.99 --alt 400ft); echo "$out"
+    check "docker exit 0" 'echo "$out" | grep -q "^EXIT=0"'
+    check "Ultrafeeder image, no radio, no ports" 'last | grep -q "docker-adsb-ultrafeeder" && ! last | grep -q -- "/dev/bus/usb\| -p "'
+    check "feeds Beast and MLAT" 'grep -qx "ULTRAFEEDER_CONFIG=adsb,feed.airplanes.live,30004,beast_reduce_plus_out;mlat,feed.airplanes.live,31090,39003" $E/airplanes-live/env && grep -qx "ALT=400ft" $E/airplanes-live/env && grep -qx "BEASTHOST=host.docker.internal" $E/airplanes-live/env'
+    id=$(grep ^UUID= $E/airplanes-live/env)
+    out=$(run -y --app-method docker airplanes-live); echo "$out"
+    check "feeder id made once and kept" 'grep -Eqx "UUID=[0-9a-f-]{36}" $E/airplanes-live/env && [ "$(grep ^UUID= $E/airplanes-live/env)" = "$id" ]'
+    check "no position: Beast only" 'grep -qx "ULTRAFEEDER_CONFIG=adsb,feed.airplanes.live,30004,beast_reduce_plus_out" $E/airplanes-live/env'
+    ;;
   apps-native)
     # Native is what -y means for the apps: services on this machine, no Docker
     L=/tmp/fake/docker.log; E=/opt/airframes/config/apps; U=/tmp/fake/upstream.log
@@ -613,7 +643,7 @@ Y
     ;;
   apps-ask)
     # On a terminal the question is asked: native, and the container-only app left out
-    out=$(AIRFRAMES_NO_TTY= TERM=xterm python3 -I $T/answer.py 'Select \[1-4=4' 'Select: =4 6' 'Select \[1-2=1' 'Install those with Docker=n' 'Proceed with installation=y' 'Send it=n' -- bash $INSTALLER --plain; echo "EXIT=$?"); echo "$out"
+    out=$(AIRFRAMES_NO_TTY= TERM=xterm python3 -I $T/answer.py 'Select \[1-4=4' 'Select: =4 7' 'Select \[1-2=1' 'Install those with Docker=n' 'Proceed with installation=y' 'Send it=n' -- bash $INSTALLER --plain; echo "EXIT=$?"); echo "$out"
     check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
     check "asked how the apps run" 'echo "$out" | grep -q "How should the apps run" && echo "$out" | grep -q "Native: installed straight onto this machine"'
     check "tar1090 native, ACARS Hub left out" 'echo "$out" | grep -q "Left out: ACARS Hub" && [ "$(cat /opt/airframes/config/apps/tar1090/method)" = native ] && ! grep -q "^run " /tmp/fake/docker.log 2>/dev/null'

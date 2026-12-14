@@ -30,6 +30,7 @@ The installer asks how the apps should run and never brings Docker in on its own
 | ADS-B Ultrafeeder | readsb + tar1090 + graphs1090 | yes |
 | dump978 | built from FlightAware's source | yes |
 | Plane.Watch feeder | `pw-feeder` release binary (no MLAT) | yes |
+| Airplanes.Live feeder | their own feed client (`airplanes-live/feed`), with MLAT | yes, as Ultrafeeder with no radio |
 | AIS-Catcher | its own installer, from the package | yes |
 | rtl_airband | built from source, starter config | yes |
 | rtl_433 | the system package | yes |
