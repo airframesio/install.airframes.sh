@@ -75,6 +75,23 @@ installer uninstall tar1090
   decoder wrapper) with `XNG_MODES_ALL` in `installer`. List modes outside that
   installer list under “Directly in xng”.
 
+## Search and link previews
+
+The homepage serves its canonical URL, Open Graph and X card tags, and JSON-LD
+without JavaScript. The station guide uses FAQ microdata on the visible answers.
+Keep the setup steps and `llms.txt` in sync when commands or signal support change.
+The sitemap contains the homepage only. Keep `404.html` at the root so Cloudflare
+Pages returns 404 for missing resources.
+
+Run `python3 tests/site_metadata_test.py` for the offline metadata checks.
+To refresh the share card, run the following from the repository root with
+Playwright and Chromium installed. Set the `?v=` value on each share image URL in `index.html` to the first 12
+characters of the new PNG’s SHA-256 digest, then run the metadata checks again.
+
+```sh
+playwright screenshot --viewport-size 1200,630 --wait-for-timeout 500 "file://$PWD/tools/social-card.html" og-image.png
+```
+
 ## Working on it
 
 ```bash

@@ -96,16 +96,19 @@ function enableCopy(row) {
 document.querySelectorAll('[data-tabs]').forEach(enableTabs);
 document.querySelectorAll('.command').forEach(enableCopy);
 
-function revealTarget() {
-  const target = document.getElementById(location.hash.slice(1));
+function revealTarget(hash) {
+  const target = document.getElementById(hash.slice(1));
   if (target instanceof HTMLDetailsElement) target.open = true;
   if (target?.getAttribute('role') === 'tabpanel') {
     document.getElementById(target.getAttribute('aria-labelledby')).click();
     target.parentElement.scrollIntoView({ block: 'center' });
   }
 }
-document.querySelector('a[href="#adsb"]').addEventListener('click', () => {
-  document.getElementById('adsb').open = true;
+// Reopen a panel even when the URL already has its fragment.
+document.querySelectorAll('a[href^="#"]').forEach(link => {
+  link.addEventListener('click', () => {
+    if (link.hash === location.hash) revealTarget(link.hash);
+  });
 });
-window.addEventListener('hashchange', revealTarget);
-revealTarget();
+window.addEventListener('hashchange', () => revealTarget(location.hash));
+revealTarget(location.hash);

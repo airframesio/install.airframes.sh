@@ -3,9 +3,121 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Airframes Installer — Decode the skies</title>
-    <meta name="description" content="Set up an Airframes station with one command. Install xng, radio decoders and community apps for aircraft, ships, satellites, weather balloons, rail and more.">
+    <title>Airframes Installer | Set up xng and SDR decoders</title>
+    <meta name="description" content="Set up an Airframes SDR station with one command. Install xng for ACARS, VDL2, HFDL, AIS and satellite signals on Linux, Raspberry Pi, macOS or Windows via WSL.">
+    <link rel="canonical" href="https://install.airframes.sh/">
+    <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1">
     <meta name="theme-color" content="#080f21">
+    <meta name="application-name" content="Airframes Installer">
+    <link rel="alternate" type="text/plain" href="https://install.airframes.sh/llms.txt" title="Airframes Installer reference">
+
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Airframes Installer">
+    <meta property="og:locale" content="en_US">
+    <meta property="og:url" content="https://install.airframes.sh/">
+    <meta property="og:title" content="Airframes Installer — Decode the skies">
+    <meta property="og:description" content="Turn your SDR into an Airframes station with one command. Explore 40 xng modes, from aircraft and ships to weather balloons and satellites.">
+    <meta property="og:image" content="https://install.airframes.sh/og-image.png?v=574e2348ca6d">
+    <meta property="og:image:secure_url" content="https://install.airframes.sh/og-image.png?v=574e2348ca6d">
+    <meta property="og:image:type" content="image/png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="Airframes Installer — Decode the skies. A jet passes a mountaintop radio station at dusk.">
+
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:site" content="@AirframesIO">
+    <meta name="twitter:title" content="Airframes Installer — Decode the skies">
+    <meta name="twitter:description" content="Turn your SDR into an Airframes station with one command. Explore 40 xng modes, from aircraft and ships to weather balloons and satellites.">
+    <meta name="twitter:image" content="https://install.airframes.sh/og-image.png?v=574e2348ca6d">
+    <meta name="twitter:image:alt" content="Airframes Installer — Decode the skies. A jet passes a mountaintop radio station at dusk.">
+
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "Organization",
+          "@id": "https://airframes.io/#organization",
+          "name": "Airframes",
+          "url": "https://airframes.io/",
+          "logo": "https://install.airframes.sh/images/logotype.svg",
+          "sameAs": ["https://github.com/airframesio", "https://x.com/AirframesIO"]
+        },
+        {
+          "@type": "WebSite",
+          "@id": "https://install.airframes.sh/#website",
+          "name": "Airframes Installer",
+          "url": "https://install.airframes.sh/",
+          "publisher": { "@id": "https://airframes.io/#organization" },
+          "inLanguage": "en"
+        },
+        {
+          "@type": "WebPage",
+          "@id": "https://install.airframes.sh/#page",
+          "url": "https://install.airframes.sh/",
+          "name": "Airframes Installer | Set up xng and SDR decoders",
+          "isPartOf": { "@id": "https://install.airframes.sh/#website" },
+          "about": { "@id": "https://install.airframes.sh/#software" },
+          "mainEntity": { "@id": "https://install.airframes.sh/#setup" },
+          "hasPart": { "@id": "https://install.airframes.sh/#guide" },
+          "primaryImageOfPage": {
+            "@type": "ImageObject",
+            "url": "https://install.airframes.sh/og-image.png?v=574e2348ca6d",
+            "width": 1200,
+            "height": 630
+          },
+          "inLanguage": "en"
+        },
+        {
+          "@type": "SoftwareApplication",
+          "@id": "https://install.airframes.sh/#software",
+          "name": "Airframes Installer",
+          "url": "https://install.airframes.sh/",
+          "downloadUrl": "https://install.airframes.sh/installer",
+          "description": "A command-line installer for xng, radio decoders and community apps on Airframes receiving stations.",
+          "applicationCategory": "UtilitiesApplication",
+          "operatingSystem": ["Linux", "Raspberry Pi OS", "macOS", "Windows via WSL"],
+          "softwareRequirements": "Bash 4 or newer and curl",
+          "publisher": { "@id": "https://airframes.io/#organization" },
+          "sameAs": "https://github.com/airframesio/install.airframes.sh",
+          "featureList": [
+            "Interactive setup and plain terminal prompts",
+            "Automated xng setup with a mode for each radio",
+            "Station status, sign-in and updates",
+            "Native and Docker installation of community apps"
+          ]
+        },
+        {
+          "@type": "HowTo",
+          "@id": "https://install.airframes.sh/#setup",
+          "name": "How to set up an Airframes station with xng",
+          "about": { "@id": "https://install.airframes.sh/#software" },
+          "step": [
+            {
+              "@type": "HowToStep",
+              "url": "https://install.airframes.sh/#requirements",
+              "text": "Connect your software-defined radio and antenna to a computer with internet access, curl and Bash 4 or newer."
+            },
+            {
+              "@type": "HowToStep",
+              "url": "https://install.airframes.sh/#interactive",
+              "text": "In a terminal on that computer, run curl -sSL https://install.airframes.sh/installer | bash"
+            },
+            {
+              "@type": "HowToStep",
+              "url": "https://install.airframes.sh/#setup",
+              "text": "Choose xng, assign each radio a job and confirm your settings. Scan the sign-in code with your phone to link the station to your account."
+            },
+            {
+              "@type": "HowToStep",
+              "url": "https://install.airframes.sh/#status",
+              "text": "Use the Status command to check which feeds are running and when Airframes last received data."
+            }
+          ]
+        }
+      ]
+    }
+    </script>
     <link rel="icon" href="images/mark.svg" type="image/svg+xml">
     <link rel="preload" as="font" href="fonts/space-grotesk.woff2" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="style.css">
@@ -31,7 +143,7 @@
         </div>
         <div class="wrap">
           <h1>Decode the <em>skies.</em></h1>
-          <p class="intro">Turn your software-defined radio into an Airframes station. Install decoders and start sharing data with one command.</p>
+          <p class="intro">Turn your software-defined radio into an Airframes station. Install xng and start sharing data with one command.</p>
           <section class="terminal" aria-label="Installer commands" data-tabs>
             <div id="interactive">
               <h2><svg class="line" aria-hidden="true"><use href="images/icons.svg#terminal"/></svg>Interactive</h2>
@@ -145,42 +257,73 @@
             <h2 id="guide">Station guide</h2>
             <a href="https://docs.airframes.io/docs/feeding/how">Read the feeding guide <svg class="line" aria-hidden="true"><use href="images/icons.svg#external"/></svg></a>
           </div>
-          <div class="questions">
-            <details>
-              <summary>What do I need to get started?</summary>
-              <p>Connect your software-defined radio (SDR) and antenna to the machine that will run the station. You’ll need an internet connection, curl and Bash 4 or newer. On macOS, install Bash with Homebrew. On Windows, run the command inside WSL and make sure it can access your radio.</p>
-              <p>For your first station, select <strong>xng</strong> in the interactive installer. Choose a job for each radio, review the settings and confirm. Scan the sign-in code with your phone to link your station.</p>
-              <p>You can <a href="https://github.com/airframesio/install.airframes.sh/blob/main/installer">inspect the installer script</a> before running it.</p>
+          <div class="questions" itemscope itemtype="https://schema.org/FAQPage" itemid="https://install.airframes.sh/#guide">
+            <details id="requirements" itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
+              <summary itemprop="name">What do I need to set up an Airframes station?</summary>
+              <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
+                <div itemprop="text">
+                  <p>Connect your software-defined radio (SDR) and antenna to the machine that will run the station. You’ll need an internet connection, curl and Bash 4 or newer. On macOS, install Bash with Homebrew. On Windows, run the command inside WSL and make sure it can access your radio.</p>
+                </div>
+              </div>
             </details>
-            <details>
-              <summary>How do I manage an existing station?</summary>
-              <p>Use the Status tab above to check your feeds. To link an existing station to your account, run this command and scan the QR code.</p>
-              <div class="command"><code>curl -sSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- sign-in</code></div>
-              <p>Update xng while keeping your settings.</p>
-              <div class="command"><code>curl -sSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- update</code></div>
-              <p>Replace <code>update</code> with <code>auto-update on</code> for weekly updates on systemd, <code>fix</code> to review repairs or <code>uninstall</code> to remove xng.</p>
+            <details id="setup" itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
+              <summary itemprop="name">How do I install xng and start feeding Airframes?</summary>
+              <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
+                <div itemprop="text">
+                  <p>Run the <a href="#interactive">interactive installer command</a> in a terminal on the computer connected to your SDR. Select <strong>xng</strong>, choose a job for each radio, review the settings and confirm. Scan the sign-in code with your phone to link your station.</p>
+                  <p>You can <a href="https://github.com/airframesio/install.airframes.sh/blob/main/installer">inspect the installer script</a> before running it.</p>
+                </div>
+              </div>
             </details>
-            <details id="adsb">
-              <summary>Where does my ADS-B data go?</summary>
-              <p>Airframes doesn’t ingest ADS-B. Choose ADS-B in the installer to feed our partners <a href="https://airplanes.live">Airplanes.Live</a> and <a href="https://plane.watch">Plane Watch</a>, or run the command below.</p>
-              <div class="command"><code>curl -sSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- adsb</code></div>
-              <p>Already running PiAware or another ADS-B decoder? The installer can use it. Add a second SDR for ACARS, VDL2, HFDL or airband voice.</p>
+            <details id="manage" itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
+              <summary itemprop="name">How do I manage an existing station?</summary>
+              <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
+                <div itemprop="text">
+                  <p>Run the <a href="#status">Status command</a> to check your feeds. To link an existing station to your account, run this command and scan the QR code.</p>
+                  <div class="command"><code>curl -sSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- sign-in</code></div>
+                  <p>Update xng while keeping your settings.</p>
+                  <div class="command"><code>curl -sSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- update</code></div>
+                  <p>Replace <code>update</code> with <code>auto-update on</code> for weekly updates on systemd, <code>fix</code> to review repairs or <code>uninstall</code> to remove xng.</p>
+                </div>
+              </div>
             </details>
-            <details>
-              <summary>Do I need Docker for community apps?</summary>
-              <p>Most apps, including readsb, tar1090, dump978 and rtl_433, can run natively on Debian, Ubuntu or Raspberry Pi OS with systemd. The installer also offers Docker. ACARS Hub, ACARS Router and Ship Feeder require Docker.</p>
+            <details id="adsb" itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
+              <summary itemprop="name">Where does my ADS-B data go?</summary>
+              <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
+                <div itemprop="text">
+                  <p>Airframes doesn’t ingest ADS-B. Choose ADS-B in the installer to feed our partners <a href="https://airplanes.live">Airplanes.Live</a> and <a href="https://plane.watch">Plane Watch</a>, or run the command below.</p>
+                  <div class="command"><code>curl -sSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- adsb</code></div>
+                  <p>Already running PiAware or another ADS-B decoder? The installer can use it. Add a second SDR for ACARS, VDL2, HFDL or airband voice.</p>
+                </div>
+              </div>
             </details>
-            <details>
-              <summary>Can I automate setup and assign radios?</summary>
-              <p>Automatic setup uses <code>-y xng</code> to skip confirmation prompts and run xng as a service. For unattended setup, use <code>--no-sign-in</code> and link your account later. Use <code>--modes</code> to assign jobs by SDR index or serial number.</p>
-              <p>This example assigns ACARS to radio 0 and VDL2 to radio 1.</p>
-              <div class="command"><code>curl -sSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- -y xng --no-sign-in --modes "0=acars,1=vdl2"</code></div>
-              <p>List all installer options with the help command.</p>
-              <div class="command"><code>curl -sSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- --help</code></div>
+            <details id="docker" itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
+              <summary itemprop="name">Do I need Docker for community apps?</summary>
+              <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
+                <div itemprop="text">
+                  <p>Most apps, including readsb, tar1090, dump978 and rtl_433, can run natively on Debian, Ubuntu or Raspberry Pi OS with systemd. The installer also offers Docker. ACARS Hub, ACARS Router and Ship Feeder require Docker.</p>
+                </div>
+              </div>
             </details>
-            <details>
-              <summary>Does the installer send a report?</summary>
-              <p>Only if you opt in. The anonymous report includes the installer version, operating system, architecture, SDR types, modes and any step that failed. The default answer is no. Add <code>--no-report</code> to skip the question.</p>
+            <details id="automation" itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
+              <summary itemprop="name">Can I automate setup and assign radios?</summary>
+              <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
+                <div itemprop="text">
+                  <p>Automatic setup uses <code>-y xng</code> to skip confirmation prompts and run xng as a service. For unattended setup, use <code>--no-sign-in</code> and link your account later. Use <code>--modes</code> to assign jobs by SDR index or serial number.</p>
+                  <p>This example assigns ACARS to radio 0 and VDL2 to radio 1.</p>
+                  <div class="command"><code>curl -sSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- -y xng --no-sign-in --modes "0=acars,1=vdl2"</code></div>
+                  <p>List all installer options with the help command.</p>
+                  <div class="command"><code>curl -sSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- --help</code></div>
+                </div>
+              </div>
+            </details>
+            <details id="reports" itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
+              <summary itemprop="name">Does the installer send a report?</summary>
+              <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
+                <div itemprop="text">
+                  <p>Only if you opt in. The anonymous report includes the installer version, operating system, architecture, SDR types, modes and any step that failed. The default answer is no. Add <code>--no-report</code> to skip the question.</p>
+                </div>
+              </div>
             </details>
           </div>
         </section>
