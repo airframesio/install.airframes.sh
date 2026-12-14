@@ -30,16 +30,28 @@ The installer asks how the apps should run and never brings Docker in on its own
 | ADS-B Ultrafeeder | readsb + tar1090 + graphs1090 | yes |
 | dump978 | built from FlightAware's source | yes |
 | Plane.Watch feeder | `pw-feeder` release binary (no MLAT) | yes |
+| Airplanes.Live feeder | their own feed client (`airplanes-live/feed`), with MLAT | yes, as Ultrafeeder with no radio |
 | AIS-Catcher | its own installer, from the package | yes |
 | rtl_airband | built from source, starter config | yes |
 | rtl_433 | the system package | yes |
-| ACARS Hub, ACARS Router, Ship Feeder, SatDump | no (published as containers only) | yes |
+| SatDump | built from its release source (command-line program, no service) | yes |
+| radiosonde_auto_rx | built from source into `/opt/radiosonde_auto_rx`, own Python environment | yes (its own image) |
+| ACARS Hub, ACARS Router, Ship Feeder | no (published as containers only) | yes |
 
 Native installs run as systemd services and need Debian, Ubuntu or Raspberry Pi OS.
 Unattended: `--app-method native` (the default with `-y`), `docker`, or `auto`
 (native where there is one, Docker for the container-only apps).
 
+radiosonde_auto_rx is set up from `/etc/radiosonde_auto_rx/station.cfg`, which the installer
+writes. Unless told otherwise it feeds Airframes: over MQTT (`mqtt.airframes.io:8883`, TLS,
+topic `ingest/sonde/<station>/<serial>`, an Airframes API key as the login or anonymous), which
+carries every decoded frame in full, and with the UDP summary to `feed.airframes.io:5573`.
+MQTT needs the build that has it (1.9.1 beta: a fixed commit of the project's testing branch,
+the `testing` image in Docker). `MQTT_HOST=off` installs release 1.9.0 and feeds by UDP only;
+`MQTT_HOST=<broker>` publishes to a broker of your own instead; `AIRFRAMES=false` feeds nobody.
+
 ```bash
+installer -y radiosonde-auto-rx --set radiosonde-auto-rx.SONDE_CALLSIGN=XX-KSEA-SONDE
 installer -y tar1090 rtl-433                       # native
 installer -y --app-method docker acarshub tar1090  # containers
 installer apps                                     # what is installed, and how

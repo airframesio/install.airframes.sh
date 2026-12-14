@@ -445,7 +445,7 @@ Y
     check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
     check "report sent" '[ "$(wc -l < $R)" = 1 ]'
     check "success" 'grep -q "\"outcome\":\"success\"" $R && grep -q "\"failed_step\":\"\"" $R'
-    check "versions" 'grep -q "\"installer_version\":\"4.0.0\"" $R && grep -q "\"xng_version\":\"0.23.1\"" $R'
+    check "versions" 'grep -q "\"installer_version\":\"4.1.0\"" $R && grep -q "\"xng_version\":\"0.23.1\"" $R'
     check "system" 'grep -q "\"os\":\"linux\",\"distro\":\"debian\",\"arch\":\"amd64\"" $R'
     check "sdrs and modes" 'grep -q "\"sdrs\":\[\"rtlsdr\",\"rtlsdr\"\],\"modes\":\[\"acars\",\"vdl2\"\]" $R'
     id=$(sed -n 's/^station-id *= *"\(.*\)"/\1/p' $TOML)
@@ -522,6 +522,38 @@ Y
     check "xng uses neither" '[ -e $TOML ] && ! grep -q "^\[\[session\]\]" $TOML'
     check "plan says who has them" 'echo "$out" | grep -q "RTL-SDR 00000002: used by AIS-Catcher"'
     ;;
+  apps-sonde)
+    # radiosonde_auto_rx in Docker: a settings file, the host's network, and
+    # Airframes fed over MQTT (the build that has it) plus the UDP summary
+    C=/etc/radiosonde_auto_rx/station.cfg; L=/tmp/fake/docker.log; E=/opt/airframes/config/apps
+    last() { grep "name airframes-radiosonde-auto-rx" $L | tail -1; }
+    out=$(run -y --app-method docker radiosonde-auto-rx --set radiosonde-auto-rx.LAT=38.68 --set radiosonde-auto-rx.LONG=-120.99 --set radiosonde-auto-rx.ALT=400ft --set radiosonde-auto-rx.SONDE_CALLSIGN=XX-KSEA-SONDE); echo "$out"
+    check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
+    check "altitude in plain metres" 'grep -qx "station_alt = 121.9" $C'
+    check "the MQTT build, on the host network" 'last | grep -- "--network host" | grep -q "ghcr.io/projecthorus/radiosonde_auto_rx:testing$"'
+    check "settings and logs mounted" 'last | grep -- "-v $C:/opt/auto_rx/station.cfg:ro" | grep -q -- "-v $E/radiosonde-auto-rx/log:/opt/auto_rx/log"'
+    check "settings written, private" 'grep -qx "device_idx = 00000001" $C && grep -qx "station_lat = 38.68" $C && grep -qx "uploader_callsign = XX-KSEA-SONDE" $C && [ "$(stat -c %a $C)" = 600 ]'
+    check "Airframes over MQTT, anonymous, TLS" 'grep -qx "mqtt_enabled = True" $C && grep -qx "mqtt_hostname = mqtt.airframes.io" $C && grep -qx "mqtt_port = 8883" $C && grep -qx "mqtt_use_ssl = True" $C && grep -qx "mqtt_topic_prefix = ingest/sonde/XX-KSEA-SONDE/" $C && grep -qx "mqtt_username = none" $C'
+    check "and the UDP summary" 'grep -qx "payload_summary_host = feed.airframes.io" $C && grep -qx "payload_summary_port = 5573" $C'
+    out=$(run -y --app-method docker radiosonde-auto-rx --set radiosonde-auto-rx.SONDE_CALLSIGN=XX-KSEA-SONDE --set radiosonde-auto-rx.AIRFRAMES_API_KEY=key123); echo "$out"
+    check "an API key signs in" 'grep -qx "mqtt_username = key123" $C && grep -qx "mqtt_password = key123" $C'
+    out=$(run -y --app-method docker radiosonde-auto-rx --set radiosonde-auto-rx.SONDE_CALLSIGN=XX-KSEA-SONDE); echo "$out"
+    check "the key is kept on the next run" 'grep -qx "mqtt_username = key123" $C && grep -qx "mqtt_hostname = mqtt.airframes.io" $C'
+    out=$(run -y --app-method docker radiosonde-auto-rx --set radiosonde-auto-rx.MQTT_HOST=broker.lan --set radiosonde-auto-rx.MQTT_USER=feed --set radiosonde-auto-rx.MQTT_PASSWORD=pw); echo "$out"
+    check "a broker of your own takes the MQTT place" 'grep -qx "mqtt_hostname = broker.lan" $C && grep -qx "mqtt_port = 1883" $C && grep -qx "mqtt_username = feed" $C && grep -qx "mqtt_password = pw" $C && grep -qx "payload_summary_host = feed.airframes.io" $C'
+    out=$(run -y --app-method docker radiosonde-auto-rx); echo "$out"
+    check "and is kept on the next run" 'grep -qx "mqtt_hostname = broker.lan" $C && grep -qx "mqtt_password = pw" $C && last | grep -q "radiosonde_auto_rx:testing$"'
+    out=$(run -y --app-method docker radiosonde-auto-rx --set radiosonde-auto-rx.MQTT_HOST=off); echo "$out"
+    check "MQTT_HOST=off: the release, UDP only" '! grep -q "^mqtt_" $C && last | grep -q "radiosonde_auto_rx:v1.9.0$" && grep -qx "payload_summary_host = feed.airframes.io" $C'
+    out=$(run -y --app-method docker radiosonde-auto-rx --set radiosonde-auto-rx.AIRFRAMES=false --set radiosonde-auto-rx.MQTT_HOST=off); echo "$out"
+    check "Airframes off" 'grep -qx "payload_summary_host = <broadcast>" $C && grep -qx "payload_summary_port = 55673" $C && ! grep -q airframes.io $C'
+    out=$(run -y --app-method docker radiosonde-auto-rx --set radiosonde-auto-rx.MQTT_HOST=broker.lan); echo "$out"
+    sed -i 1d $C; echo "# mine" >> $C
+    out=$(run -y --app-method docker radiosonde-auto-rx --set radiosonde-auto-rx.MQTT_HOST=off); echo "$out"
+    check "hand-written settings kept, with the build they need" 'echo "$out" | grep -q "Kept the settings already in" && grep -qx "# mine" $C && grep -qx "mqtt_hostname = broker.lan" $C && last | grep -q "radiosonde_auto_rx:testing$"'
+    out=$(run -y uninstall radiosonde-auto-rx); echo "$out"
+    check "removed, own settings left" 'echo "$out" | grep -q "radiosonde_auto_rx removed" && [ ! -e $E/radiosonde-auto-rx ] && [ -e $C ]'
+    ;;
   apps-clash)
     # Two apps can't be given the same SDR, and a named SDR isn't handed out twice
     out=$(run -y --app-method docker ais-catcher rtl-433 --set ais-catcher.AIS_SERIAL=00000001 --set rtl-433.RTL_433_SERIAL=00000001); echo "$out"
@@ -550,6 +582,36 @@ Y
     out=$(DOCKER_PULL_FAILS=1 run -y --app-method docker tar1090); echo "$out"
     check "failed download is reported" 'echo "$out" | grep -q "^EXIT=1" && echo "$out" | grep -q "Couldn.t download"'
     ;;
+  apps-airplanes)
+    # Airplanes.Live, an ADS-B partner: their feed client natively, Ultrafeeder
+    # with no radio in Docker; MLAT only with an antenna position
+    C=/etc/default/airplanes; L=/tmp/fake/docker.log; E=/opt/airframes/config/apps; U=/tmp/fake/upstream.log
+    out=$(run -y airplanes-live --lat 38.68 --lon -120.99 --alt 120); echo "$out"
+    check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
+    check "their updater ran" 'grep -q "airplanes-live/feed/main/update.sh" $U'
+    check "settings: source, position with a unit" 'grep -qx "INPUT=\"127.0.0.1:30005\"" $C && grep -qx "LATITUDE=\"38.68\"" $C && grep -qx "LONGITUDE=\"-120.99\"" $C && grep -qx "ALTITUDE=\"120m\"" $C'
+    check "marked native, Docker untouched" '[ "$(cat $E/airplanes-live/method)" = native ] && ! grep -q "^run " $L 2>/dev/null'
+    out=$(run -y airplanes-live --set airplanes-live.BEASTHOST=192.168.1.20 --set airplanes-live.ENABLE_MLAT=false); echo "$out"
+    check "MLAT off: position 0, said so" 'grep -qx "LATITUDE=\"0\"" $C && grep -qx "INPUT=\"192.168.1.20:30005\"" $C && echo "$out" | grep -q "MLAT is off"'
+    out=$(run -y uninstall airplanes-live); echo "$out"
+    check "removed with its services and settings" 'echo "$out" | grep -q "Airplanes.Live Feeder removed" && grep -q "disable --now airplanes-feed" /tmp/fake/systemctl.log && grep -q "disable --now airplanes-mlat" /tmp/fake/systemctl.log && [ ! -e $C ]'
+    # Settings somebody made themselves are kept
+    printf 'INPUT="127.0.0.1:30005"\nUSER="mine"\n' > $C
+    out=$(run -y airplanes-live --lat 38.68 --lon -120.99 --alt 120m); echo "$out"
+    check "own settings kept" 'echo "$out" | grep -q "Keeping the Airplanes.Live settings" && grep -qx "USER=\"mine\"" $C'
+    out=$(run -y uninstall airplanes-live); echo "$out"
+    check "and survive removal" 'grep -qx "USER=\"mine\"" $C'
+    # Docker: Ultrafeeder relaying the Beast stream, no radio, no ports
+    last() { grep "name airframes-airplanes-live" $L | tail -1; }
+    out=$(run -y --app-method docker airplanes-live --lat 38.68 --lon -120.99 --alt 400ft); echo "$out"
+    check "docker exit 0" 'echo "$out" | grep -q "^EXIT=0"'
+    check "Ultrafeeder image, no radio, no ports" 'last | grep -q "docker-adsb-ultrafeeder" && ! last | grep -q -- "/dev/bus/usb\| -p "'
+    check "feeds Beast and MLAT" 'grep -qx "ULTRAFEEDER_CONFIG=adsb,feed.airplanes.live,30004,beast_reduce_plus_out;mlat,feed.airplanes.live,31090,39003" $E/airplanes-live/env && grep -qx "ALT=400ft" $E/airplanes-live/env && grep -qx "BEASTHOST=host.docker.internal" $E/airplanes-live/env'
+    id=$(grep ^UUID= $E/airplanes-live/env)
+    out=$(run -y --app-method docker airplanes-live); echo "$out"
+    check "feeder id made once and kept" 'grep -Eqx "UUID=[0-9a-f-]{36}" $E/airplanes-live/env && [ "$(grep ^UUID= $E/airplanes-live/env)" = "$id" ]'
+    check "no position: Beast only" 'grep -qx "ULTRAFEEDER_CONFIG=adsb,feed.airplanes.live,30004,beast_reduce_plus_out" $E/airplanes-live/env'
+    ;;
   apps-native)
     # Native is what -y means for the apps: services on this machine, no Docker
     L=/tmp/fake/docker.log; E=/opt/airframes/config/apps; U=/tmp/fake/upstream.log
@@ -565,7 +627,7 @@ Y
     out=$(run apps); echo "$out"
     check "apps says how they run" 'echo "$out" | grep -q "rtl-433 .*running.*(native)" && echo "$out" | grep -q "acarshub .*Docker only"'
     out=$(run detect); echo "$out"
-    check "detect reports the method" 'echo "$out" | grep -qx "app=rtl-433|running|native|yes" && echo "$out" | grep -qx "app=satdump|none||no" && echo "$out" | grep -qx "native=true"'
+    check "detect reports the method" 'echo "$out" | grep -qx "app=rtl-433|running|native|yes" && echo "$out" | grep -qx "app=satdump|none||yes" && echo "$out" | grep -qx "app=radiosonde-auto-rx|none||yes" && echo "$out" | grep -qx "app=acarshub|none||no" && echo "$out" | grep -qx "native=true"'
     # A container-only app is refused rather than bringing Docker in
     out=$(run -y acarshub rtl-433); echo "$out"
     check "container-only app refused" 'echo "$out" | grep -q "^EXIT=1" && echo "$out" | grep -q "ACARS Hub: only published as Docker containers" && ! grep -q "^run " $L 2>/dev/null'
@@ -581,7 +643,7 @@ Y
     ;;
   apps-ask)
     # On a terminal the question is asked: native, and the container-only app left out
-    out=$(AIRFRAMES_NO_TTY= TERM=xterm python3 -I $T/answer.py 'Select \[1-4=4' 'Select: =4 6' 'Select \[1-2=1' 'Install those with Docker=n' 'Proceed with installation=y' 'Send it=n' -- bash $INSTALLER --plain; echo "EXIT=$?"); echo "$out"
+    out=$(AIRFRAMES_NO_TTY= TERM=xterm python3 -I $T/answer.py 'Select \[1-4=4' 'Select: =4 7' 'Select \[1-2=1' 'Install those with Docker=n' 'Proceed with installation=y' 'Send it=n' -- bash $INSTALLER --plain; echo "EXIT=$?"); echo "$out"
     check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
     check "asked how the apps run" 'echo "$out" | grep -q "How should the apps run" && echo "$out" | grep -q "Native: installed straight onto this machine"'
     check "tar1090 native, ACARS Hub left out" 'echo "$out" | grep -q "Left out: ACARS Hub" && [ "$(cat /opt/airframes/config/apps/tar1090/method)" = native ] && ! grep -q "^run " /tmp/fake/docker.log 2>/dev/null'

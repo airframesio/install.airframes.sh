@@ -28,11 +28,91 @@ DROP_KEYS = {
 }
 
 GROUPS = [
-    ("ADS-B", ["ultrafeeder", "readsb", "dump978", "tar1090", "plane-watch"]),
+    ("ADS-B", ["ultrafeeder", "readsb", "dump978", "tar1090", "plane-watch", "airplanes-live"]),
     ("Datalink", ["acarshub", "acars-router"]),
     ("Maritime", ["ais-catcher", "shipfeeder"]),
-    ("Voice, sensors and satellites", ["rtl-airband", "rtl-433", "satdump"]),
+    ("Voice, sensors and satellites", ["rtl-airband", "rtl-433", "satdump", "radiosonde-auto-rx"]),
 ]
+
+
+def field(key, kind, label, default="", required=False, options=(), help=""):
+    return {"key": key, "kind": kind, "required": required, "default": default,
+            "options": list(options), "label": label, "help": help}
+
+
+# Apps the installer offers that the Airwaves OS catalog doesn't have. Their
+# settings go into a config file the installer writes, not the environment.
+EXTRA = {
+    "airplanes-live": {
+        "id": "airplanes-live", "name": "Airplanes.Live Feeder", "version": "latest",
+        "description": "Feeds ADS-B aircraft data to Airplanes.Live, an Airframes partner, from an ADS-B source "
+                       "on this device (xng, readsb or Ultrafeeder), with MLAT when the antenna position is set.",
+        # Airplanes.Live has no image of its own; its guide for containers is
+        # Ultrafeeder, here with no radio: it only relays the Beast stream. Same id
+        # and settings as the Airwaves OS catalog's entry (airwaves-os PR 163).
+        "image": "ghcr.io/sdr-enthusiasts/docker-adsb-ultrafeeder:latest-build-845",
+        "needs_sdr": False, "sdr_types": [],
+        "ports": [], "web_port": "",
+        "env": {"BEASTHOST": "", "BEASTPORT": "30005", "LAT": "", "LONG": "", "ALT": "", "MLAT_USER": "",
+                "ENABLE_MLAT": "true", "UUID": "", "ULTRAFEEDER_CONFIG": "",
+                "TAR1090_DISABLE": "true", "GRAPHS1090_DISABLE": "true", "TZ": "UTC"},
+        "fields": [
+            field("BEASTHOST", "text", "ADS-B source"),
+            field("BEASTPORT", "number", "ADS-B source port", "30005"),
+            field("LAT", "text", "Latitude"),
+            field("LONG", "text", "Longitude"),
+            field("ALT", "text", "Antenna altitude", help="Above sea level, with m or ft, for example 120m."),
+            field("MLAT_USER", "text", "Name on the MLAT map"),
+            field("ENABLE_MLAT", "select", "Enable MLAT", "true", options=["true", "false"],
+                  help="Needs the antenna position."),
+        ],
+        "command": [], "tmpfs": ["/run:exec,size=256M", "/tmp:size=128M", "/var/log:size=32M"],
+        "notes": ["Needs an ADS-B source: xng with a radio on ADS-B (recommended), readsb, Ultrafeeder, "
+                  "or a receiver elsewhere on your network.",
+                  "No account or key is needed. Check your feed at https://airplanes.live/myfeed."],
+    },
+    "radiosonde-auto-rx": {
+        "id": "radiosonde-auto-rx", "name": "radiosonde_auto_rx", "version": "1.9.0",
+        "description": "Finds and decodes weather balloons (radiosondes) on 400-406 MHz by itself, "
+                       "shows them on its own web page and feeds SondeHub, an MQTT broker and other trackers.",
+        "image": "ghcr.io/projecthorus/radiosonde_auto_rx:v1.9.0",
+        "needs_sdr": True, "sdr_types": ["rtlsdr"],
+        "ports": ["5000:5000/tcp"], "web_port": "5000",
+        "network": "host",
+        "volumes": ["/etc/radiosonde_auto_rx/station.cfg:/opt/auto_rx/station.cfg:ro",
+                    "{{DIR}}/log:/opt/auto_rx/log"],
+        "env": {"SONDE_SERIAL": "", "SONDE_CALLSIGN": "", "AIRFRAMES": "true", "AIRFRAMES_API_KEY": "", "LAT": "", "LONG": "", "ALT": "",
+                "SONDEHUB": "true", "MQTT_HOST": "", "MQTT_PORT": "1883", "MQTT_USER": "",
+                "MQTT_PASSWORD": "", "MQTT_TLS": "false", "MQTT_TOPIC": "sonde/", "UDP_HOST": "", "UDP_PORT": "55673"},
+        "fields": [
+            field("SONDE_SERIAL", "sdr", "SDR device", required=True),
+            field("SONDE_CALLSIGN", "text", "Station ident (callsign)",
+                  help="Credits your reception on Airframes and SondeHub, for example XX-KSEA-SONDE."),
+            field("AIRFRAMES", "select", "Feed Airframes", "true", options=["true", "false"],
+                  help="Over MQTT (mqtt.airframes.io, TLS), which carries every frame in full, "
+                       "and the UDP summary to feed.airframes.io."),
+            field("AIRFRAMES_API_KEY", "text", "Airframes API key (optional)",
+                  help="Publishes for your own stations. Blank feeds anonymously."),
+            field("LAT", "text", "Latitude"),
+            field("LONG", "text", "Longitude"),
+            field("ALT", "text", "Antenna altitude"),
+            field("SONDEHUB", "select", "Upload to SondeHub", "true", options=["true", "false"]),
+            field("MQTT_HOST", "text", "Own MQTT broker (instead of Airframes')",
+                  help="Every decoded frame is published in full to sonde/<serial> on this broker. "
+                       "The UDP summary carries only part of it. Blank for no MQTT; off turns it off again."),
+            field("MQTT_PORT", "number", "MQTT port", "1883"),
+            field("MQTT_USER", "text", "MQTT user"),
+            field("MQTT_PASSWORD", "text", "MQTT password"),
+            field("MQTT_TLS", "select", "MQTT over TLS", "false", options=["false", "true"]),
+            field("MQTT_TOPIC", "text", "MQTT topic prefix", "sonde/"),
+            field("UDP_HOST", "text", "UDP summary to (blank: automatic)"),
+            field("UDP_PORT", "number", "UDP summary port", "55673"),
+        ],
+        "command": [], "tmpfs": [],
+        "notes": ["Its settings are in /etc/radiosonde_auto_rx/station.cfg.",
+                  "Use a 400 MHz antenna with a clear view of the sky."],
+    },
+}
 
 # Short settings labels where the catalog's label is long.
 SDR_NAMES = {"rtl_sdr": "rtlsdr", "airspy": "airspy", "airspy_hf": "airspyhf",
@@ -56,7 +136,7 @@ def main():
     src = sys.argv[1]
     apps = {a["id"]: a for a in json.load(open(src))}
     order = [i for _, ids in GROUPS for i in ids]
-    missing = [i for i in order if i not in apps]
+    missing = [i for i in order if i not in apps and i not in EXTRA]
     if missing:
         sys.exit(f"not in the catalog: {missing}")
     new = sorted(set(apps) - set(order) - SKIP)
@@ -66,6 +146,9 @@ def main():
     out_apps = []
     for group, ids in GROUPS:
         for i in ids:
+            if i in EXTRA:
+                out_apps.append(dict(EXTRA[i], group=group))
+                continue
             a = apps[i]
             env = {k: host(v) for k, v in a["env"].items() if k not in DROP_KEYS}
             fields = []
@@ -108,7 +191,8 @@ def main():
     lines = ["# Generated by tools/gen-catalog.py from the Airwaves OS catalog. Do not edit.",
              "CATALOG_APPS=(" + " ".join(a["id"] for a in out_apps) + ")",
              "declare -A APP_NAME=() APP_GROUP=() APP_DESC=() APP_IMAGE=() APP_NEEDS_SDR=() APP_SDR_TYPES=()",
-             "declare -A APP_PORTS=() APP_WEB_PORT=() APP_ENV=() APP_FIELDS=() APP_CMD=() APP_TMPFS=() APP_NOTES=()"]
+             "declare -A APP_PORTS=() APP_WEB_PORT=() APP_ENV=() APP_FIELDS=() APP_CMD=() APP_TMPFS=() APP_NOTES=()",
+             "declare -A APP_VOLUMES=() APP_NETWORK=()"]
     for a in out_apps:
         i = a["id"]
         def put(var, val):
@@ -130,6 +214,10 @@ def main():
         put("APP_CMD", "\n".join(a["command"]))
         put("APP_TMPFS", "\n".join(a["tmpfs"]))
         put("APP_NOTES", "\n".join(a["notes"]))
+        if a.get("volumes"):
+            put("APP_VOLUMES", "\n".join(a["volumes"]))
+        if a.get("network"):
+            put("APP_NETWORK", a["network"])
     block = "\n".join(lines) + "\n"
 
     path = os.path.join(ROOT, "installer")

@@ -139,6 +139,9 @@ pub struct App {
     raw: Vec<String>,
     pub steps: Vec<String>,
     pub exit: Option<i32>,
+    /// How the last run that changes the machine ended; the TUI exits with it
+    pub result: i32,
+    run_counts: bool,
     log_up: usize,
     log_width: usize,
     run_started: Instant,
@@ -280,6 +283,8 @@ impl App {
             raw: Vec::new(),
             steps: Vec::new(),
             exit: None,
+            result: 0,
+            run_counts: false,
             log_up: 0,
             log_width: 96,
             run_started: now,
@@ -654,8 +659,13 @@ impl App {
 
     /// The SDR an app setting holds, as an index into the detected SDRs.
     fn app_sdr_indexes(&self) -> Vec<(usize, String)> {
+        self.app_sdr_fields().into_iter().map(|(i, name, _)| (i, name)).collect()
+    }
+
+    /// The same, with the form field each choice was made in.
+    fn app_sdr_fields(&self) -> Vec<(usize, String, usize)> {
         let mut out = Vec::new();
-        for f in &self.fields {
+        for (at, f) in self.fields.iter().enumerate() {
             if !f.id.starts_with("app.") || f.value.is_empty() {
                 continue;
             }
@@ -668,7 +678,7 @@ impl App {
             }
             if let Some(i) = (0..self.det.sdrs.len()).find(|i| self.sdr_key(*i) == f.value) {
                 let name = self.app(app).map(|a| a.name.clone()).unwrap_or_default();
-                out.push((i, name));
+                out.push((i, name, at));
             }
         }
         out
@@ -755,12 +765,10 @@ impl App {
             }
         }
         // Two apps can't share one SDR
-        let held = self.app_sdr_indexes();
-        for (n, (i, name)) in held.iter().enumerate() {
-            if let Some((_, other)) = held[..n].iter().find(|(j, _)| j == i) {
-                let key = self.sdr_key(*i);
-                let at = self.fields.iter().rposition(|f| f.id.starts_with("app.") && f.value == key).unwrap_or(0);
-                return Err((at, format!("{other} and {name} are both set to the same SDR. Give each one of its own.")));
+        let held = self.app_sdr_fields();
+        for (n, (i, name, at)) in held.iter().enumerate() {
+            if let Some((_, other, _)) = held[..n].iter().find(|(j, _, _)| j == i) {
+                return Err((*at, format!("{other} and {name} are both set to the same SDR. Give each one of its own.")));
             }
         }
         if !self.sel_apps.is_empty() {
@@ -838,6 +846,8 @@ impl App {
         self.raw.clear();
         self.steps.clear();
         self.exit = None;
+        // A status report isn't an install: it leaves the result alone
+        self.run_counts = args.first().map(|a| a != "status").unwrap_or(true);
         self.log_up = 0;
         self.log_path.clear();
         self.run_title = title.to_string();
@@ -885,6 +895,9 @@ impl App {
             let code = self.run.as_mut().and_then(|r| r.child.wait().ok()).and_then(|s| s.code()).unwrap_or(1);
             self.run = None;
             self.exit = Some(code);
+            if self.run_counts {
+                self.result = code;
+            }
             self.run_secs = self.run_started.elapsed().as_secs();
             self.save_log();
         } else if self.last_keepalive.elapsed().as_secs() >= 60 {
@@ -1271,7 +1284,7 @@ impl App {
             };
             let tag_style = if here {
                 base
-            } else if it.tag.contains("running") || it.tag.contains("active") {
+            } else if it.tag.contains("running") || it.tag.contains("active") || it.tag.starts_with("installed · ") {
                 Style::default().fg(theme::green())
             } else if it.tag == "recommended" {
                 Style::default().fg(theme::cyan())
@@ -1463,7 +1476,7 @@ impl App {
                         spans.push(Span::styled(if many && here { " ›" } else { "" }, Style::default().fg(theme::dim())));
                     } else {
                         let v = fd.shown();
-                        let secret = fd.id.ends_with("pwkey") || fd.id.ends_with("API_KEY");
+                        let secret = fd.id.ends_with("pwkey") || fd.id.ends_with("API_KEY") || fd.id.ends_with("PASSWORD");
                         let (text, st) = if v.is_empty() {
                             (if fd.required { "needed".to_string() } else { "–".to_string() }, Style::default().fg(if fd.required { theme::amber() } else { theme::faint() }))
                         } else if secret {

@@ -69,6 +69,15 @@ if url and "github.com/airframesio/install.airframes.sh/releases/download/instal
         h = hashlib.sha256(open(src, "rb").read()).hexdigest() if os.environ.get("TUI_SUMS") != "bad" else "0" * 64
         open(out, "w").write("%s  airframes-installer-tui-linux-amd64\n" % h); sys.exit(0)
     shutil.copy(src, out); sys.exit(0)
+if url and url.endswith("/auto_rx/station.cfg.example") and out:
+    # radiosonde_auto_rx's example settings; only its testing branch has MQTT
+    cfg = ("[sdr_1]\ndevice_idx = 0\n[location]\nstation_lat = 0.0\nstation_lon = 0.0\nstation_alt = 0.0\n"
+           "[habitat]\nuploader_callsign = CHANGEME\n[sondehub]\nsondehub_enabled = True\n"
+           "[oziplotter]\npayload_summary_host = <broadcast>\npayload_summary_port = 55673\n")
+    if "/v1.9.0/" not in url:
+        cfg += ("[mqtt]\nmqtt_enabled = False\nmqtt_hostname = localhost\nmqtt_port = 1883\nmqtt_use_ssl = False\n"
+                "mqtt_username = autorx\nmqtt_password = autorx\nmqtt_topic_prefix = sonde/\n")
+    open(out, "w").write(cfg); sys.exit(0)
 if url and url.startswith("https://raw.githubusercontent.com/") and out:
     # Upstream install scripts for the native apps: a stand-in that records
     # how it was run and leaves behind the files the installer goes on to edit
