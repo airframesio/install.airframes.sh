@@ -606,6 +606,42 @@ PROFILE
     out=$(run plan xng --modes 0=adsb,1=off --json); echo "$out"
     check "ADS-B alone claims no delivery" 'echo "$out" | grep -q "\"feeds\":\\[\\]" && echo "$out" | grep -q "\"requested_feeds\":\\[\"airframes\"\\]"'
     ;;
+  tui-walkthrough)
+    # Reproduce the two-radio recording. The final Enter saves the JSON
+    # from the preview button. Never confirm an installation in this flow.
+    mkdir -p /tmp/home
+    echo VHF01 > /tmp/usb/1-1.1/serial
+    echo 'RTL-SDR Blog V4' > /tmp/usb/1-1.1/product
+    mv /tmp/usb/1-1.2 /tmp/usb/2-1
+    echo 03eb > /tmp/usb/2-1/idVendor
+    echo 800c > /tmp/usb/2-1/idProduct
+    echo HF02 > /tmp/usb/2-1/serial
+    config=/tmp/home/airframes-station.json
+    HOME=/tmp/home AIRFRAMES_NO_TTY= TERM=xterm-256color python3 -I "$T/tui_drive.py" \
+      'Choose what to set up' space tab tab tab space down down space enter \
+      '' down right down type:SAC-RX enter pgdn enter \
+      '' tab delete type:135.55,135.725 enter down tab delete type:136.975 enter \
+      enter down end up e 'Export for' enter '' q -- "$TUI" --no-intro >/tmp/tui-log
+    rc=$?
+    check 'walkthrough saves a private plan' '[ "$rc" = 0 ] && [ "$(stat -c %a "$config")" = 600 ]'
+    if [ ! -f "$config" ]; then tail -c 500 /tmp/tui-log; exit 1; fi
+    "$TUI" plan --config "$config" --json >/tmp/walkthrough || { cat /tmp/walkthrough; exit 1; }
+    python3 - <<'PY' || exit 1
+import json
+result = json.load(open("/tmp/walkthrough"))
+plan = result["data"]
+assert result["ok"] and not plan["applied"] and not plan["stop"]
+assert plan["station"]["ident"] == "SAC-RX" and plan["station"]["transport"] == "auto"
+assert {r["serial"]: r["assignment"] for r in plan["radios"]} == {
+    "VHF01": "acars@135.55+135.725:vdl2@136.975", "HF02": "hfdl"}
+print("ASSERT ok   walkthrough CLI replay preserves both radios and all three channels")
+assert {c["id"] for c in plan["clients"]} == {"xng", "acarshub", "hfdl-observer"}
+assert plan["local_datalink"] == "acarshub" and plan["observer_source"] == "passive"
+assert plan["feeds"] == ["airframes"]
+print("ASSERT ok   walkthrough keeps local viewers and Airframes")
+PY
+    check 'walkthrough leaves services alone' '[ ! -e "$TOML" ] && [ ! -e /usr/local/bin/xng ]'
+    ;;
   tui-export)
     mkdir -p /tmp/home
     out=$(HOME=/tmp/home AIRFRAMES_NO_TTY= TERM=xterm-256color python3 -I $T/tui_drive.py \

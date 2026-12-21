@@ -9,6 +9,13 @@ curl -sSL https://install.airframes.sh/installer | bash
 It sets up an Airframes station (xng), the classic decoders, ADS-B feeding for
 Airframes' partners, satellite clients and community apps.
 
+[Watch the 10-second startup](media/installer-startup.mp4) · [Set up two radios in 33 seconds](media/station-walkthrough.mp4)
+
+Both clips show the v5 terminal running on ARM64 Linux with simulated radios.
+The walkthrough selects xng, ACARS Hub and HFDL Observer, then exports a
+private plan without installing software. The [automation guide](docs/automation.md#replay-the-two-radio-walkthrough)
+shows how to check the same plan from a script.
+
 ## Three ways to run it
 
 | How | What you get |
@@ -460,6 +467,7 @@ pip install ziglang cargo-zigbuild
 tests/e2e/run.sh                 # all scenarios (needs Docker)
 # Set E2E_TUI_BIN to the absolute path of a Linux build for a different host architecture.
 tests/e2e/run.sh apps-native tui # just some
+tests/e2e/run.sh tui-walkthrough # repeat the video keystrokes, export and check the CLI plan
 bash tests/live/replay.sh        # fetch catalog xng, then replay silent IQ with networking off
 
 # Try the TUI against your working copy

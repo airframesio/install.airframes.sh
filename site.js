@@ -99,7 +99,67 @@ function enableCopy(row) {
 document.querySelectorAll('[data-tabs]').forEach(enableTabs);
 document.querySelectorAll('.command').forEach(enableCopy);
 
+// A shared URL requests just the poster. The MP4 is attached in response
+// to a play action, including on browsers that ignore preload="none".
+for (const clip of document.querySelectorAll('.recordings figure')) {
+  const video = clip.querySelector('video');
+  const cover = document.createElement('button');
+  cover.className = 'clip-cover';
+  cover.setAttribute('aria-label', 'Play ' + video.getAttribute('aria-label'));
+  cover.setAttribute('aria-describedby', video.getAttribute('aria-describedby'));
+  cover.innerHTML = '<img alt="" width="1920" height="1080"><span>▶ Play video</span>';
+  cover.addEventListener('click', () => {
+    showRecording('#' + clip.id, true);
+    video.focus({preventScroll: true});
+  });
+  video.before(cover);
+
+  if (!navigator.clipboard?.writeText || !/^https?:$/.test(location.protocol)) continue;
+  const copy = document.createElement('button');
+  copy.className = 'clip-link';
+  copy.setAttribute('aria-live', 'polite');
+  copy.textContent = 'Copy link';
+  let reset;
+  copy.addEventListener('click', async () => {
+    const url = location.origin + location.pathname + '#' + clip.id;
+    try {
+      await navigator.clipboard.writeText(url);
+      copy.textContent = 'Copied';
+    } catch {
+      copy.textContent = 'Copy the address bar URL';
+    }
+    clearTimeout(reset);
+    reset = setTimeout(() => { copy.textContent = 'Copy link'; }, 2600);
+  });
+  clip.querySelector('a[download]').before(copy);
+}
+
+function showRecording(hash, play = false) {
+  for (const clip of document.querySelectorAll('.recordings figure')) {
+    const video = clip.querySelector('video');
+    if (hash !== '#' + clip.id) {
+      if (!video.paused) video.pause();
+      continue;
+    }
+    const cover = clip.querySelector('.clip-cover');
+    if (!play) {
+      if (video.hidden) cover.querySelector('img').src = video.dataset.poster;
+      continue;
+    }
+    if (video.hidden) {
+      video.poster = video.dataset.poster;
+      video.src = clip.querySelector('a[download]').href;
+      video.hidden = false;
+      cover.hidden = true;
+    }
+    if (video.paused) video.play().catch(() => {
+      // The native controls and direct download remain available.
+    });
+  }
+}
+
 function revealTarget(hash) {
+  showRecording(hash);
   const target = document.getElementById(hash.slice(1));
   if (target instanceof HTMLDetailsElement) target.open = true;
   if (target?.getAttribute('role') === 'tabpanel') {
@@ -110,7 +170,8 @@ function revealTarget(hash) {
 // Reopen a panel even when the URL already has its fragment.
 document.addEventListener('click', event => {
   const link = event.target.closest('a[href^="#"]');
-  if (!link) return;
+  if (!link || event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  if (link.hash === '#startup' || link.hash === '#walkthrough') showRecording(link.hash, true);
   if (link.dataset.task) {
     task.value = link.dataset.task;
     changeTask();

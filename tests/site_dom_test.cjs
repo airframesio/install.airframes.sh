@@ -7,8 +7,55 @@ const html = readFileSync('index.html', 'utf8');
 const script = readFileSync('site.js', 'utf8');
 const catalog = JSON.parse(readFileSync('catalog.json', 'utf8'));
 
+async function recordings() {
+  const dom = new JSDOM(html, {runScripts: 'outside-only', url: 'https://install.airframes.sh/'});
+  const {window} = dom;
+  const get = s => window.document.querySelector(s);
+  const startup = get('#startup video');
+  const tour = get('#walkthrough video');
+  const playback = [];
+  let shared = '';
+  window.navigator.clipboard = {writeText: async text => { shared = text; }};
+  window.history.replaceState({}, '', '/?private=excluded');
+  window.fetch = async () => ({ok: true, json: async () => catalog});
+  for (const video of [startup, tour]) {
+    const clip = video.parentElement.id;
+    assert.equal(video.preload, 'none');
+    assert.ok(video.controls && !video.autoplay && video.hidden);
+    assert.ok(get('#' + video.getAttribute('aria-describedby')).textContent.length > 50);
+    assert.ok(get('#' + clip + ' a[download]').href.endsWith('.mp4'));
+    let playing = false;
+    Object.defineProperty(video, 'paused', {get: () => !playing});
+    video.play = async () => { playback.push('play ' + clip); playing = true; };
+    video.pause = () => { playback.push('pause ' + clip); playing = false; };
+  }
+  const navigate = async hash => {
+    const changed = new Promise(resolve => window.addEventListener('hashchange', resolve, {once: true}));
+    get('.recordings a[href="' + hash + '"]').click();
+    await changed;
+  };
+  try {
+    window.eval(script);
+    assert.equal(get('.recordings video[src], .recordings video[poster], .clip-cover img[src]'), null);
+    await navigate('#startup');
+    assert.ok(!startup.hidden && startup.src.endsWith('media/installer-startup.mp4'));
+    assert.ok(startup.poster.endsWith('media/installer-startup.webp'));
+    assert.equal(tour.src, '');
+    await navigate('#walkthrough');
+    assert.ok(!tour.hidden && tour.src.endsWith('media/station-walkthrough.mp4'));
+    get('#walkthrough .clip-link').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(shared, 'https://install.airframes.sh/#walkthrough');
+    assert.equal(get('#walkthrough .clip-link').textContent, 'Copied');
+    await navigate('#recordings');
+    assert.deepEqual(playback, ['play startup', 'pause startup', 'play walkthrough', 'pause walkthrough']);
+  } finally {
+    window.close();
+  }
+}
+
 async function run(offline, source = catalog) {
-  const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'https://install.airframes.sh/' });
+  const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'https://install.airframes.sh/#walkthrough' });
   const {window} = dom;
   const get = s => window.document.querySelector(s);
   const all = s => [...window.document.querySelectorAll(s)];
@@ -22,6 +69,16 @@ async function run(offline, source = catalog) {
   try {
     window.eval(script);
     await new Promise(resolve => setImmediate(resolve));
+    const tour = get('#walkthrough video');
+    const cover = get('#walkthrough .clip-cover');
+    assert.ok(tour.hidden && !tour.src && cover.querySelector('img').src.endsWith('media/station-walkthrough.webp'));
+    assert.ok(!get('#startup .clip-cover img').src);
+    let plays = 0;
+    tour.play = async () => { plays++; };
+    cover.click();
+    assert.ok(!tour.hidden && cover.hidden && tour.src.endsWith('media/station-walkthrough.mp4'));
+    assert.equal(plays, 1);
+    assert.equal(get('#startup video').src, '');
     const fallback = offline || source !== catalog;
     assert.equal(get('.filters').hidden, fallback);
     assert.ok(get('#automatic code').textContent.endsWith('detect --json'));
@@ -216,7 +273,8 @@ async function run(offline, source = catalog) {
   }
 }
 const malformed = {...catalog, clients: [...catalog.clients, {id: 'xng;unexpected'}]};
-run(false)
+recordings()
+  .then(() => run(false))
   .then(() => run(true))
   .then(() => run(false, malformed))
   .then(() => console.log('Station planner, JSON export, app workflows, client updates and offline catalog tests passed.'));

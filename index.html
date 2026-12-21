@@ -202,6 +202,32 @@
       </div>
 
       <div class="wrap">
+        <section id="recordings" class="recordings" aria-labelledby="recordings-title">
+          <h2 id="recordings-title">Watch the installer</h2>
+          <div class="clips">
+            <a href="#startup"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M5 2.5v15L17 10z"/></svg>Startup <span>0:10</span></a>
+            <a href="#walkthrough"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M5 2.5v15L17 10z"/></svg>Set up two radios <span>0:33</span></a>
+          </div>
+          <figure id="startup" tabindex="-1">
+            <video hidden controls playsinline preload="none" width="1920" height="1080" data-poster="media/installer-startup.webp" aria-label="Airframes Installer startup" aria-describedby="startup-description"></video>
+            <figcaption>
+              <p id="startup-description">Signals rise from the spectrum to form the Airframes logo. The station catalog opens with xng highlighted and two demo radios detected.</p>
+              <noscript><a href="media/installer-startup.mp4">Open video</a></noscript>
+              <a href="media/installer-startup.mp4" download>Download MP4</a>
+              <a href="#recordings">Close video</a>
+            </figcaption>
+          </figure>
+          <figure id="walkthrough" tabindex="-1">
+            <video hidden controls playsinline preload="none" width="1920" height="1080" data-poster="media/station-walkthrough.webp" aria-label="Configure two demo radios and export the station plan" aria-describedby="walkthrough-description"></video>
+            <figcaption>
+              <p id="walkthrough-description">Select xng, ACARS Hub and HFDL Observer. Share one radio between ACARS and VDL2, and use the second for HFDL. Press <kbd>End</kbd> to review, then <kbd>E</kbd> and <kbd>Enter</kbd> to save the plan as JSON without installing.</p>
+              <noscript><a href="media/station-walkthrough.mp4">Open video</a></noscript>
+              <a href="media/station-walkthrough.mp4" download>Download MP4</a>
+              <a href="#recordings">Close video</a>
+            </figcaption>
+          </figure>
+        </section>
+
         <section class="planner" aria-labelledby="planner" hidden>
           <div class="section-heading">
             <h2 id="planner">Plan your station</h2>
@@ -499,7 +525,7 @@
                   <p>Run <a href="#interactive">Guided setup</a> in a terminal on the computer connected to your SDR. Select <strong>xng</strong> and press <kbd>Enter</kbd>. To include other clients, mark each with <kbd>Space</kbd> first. Press <kbd>/</kbd> to find a client or <kbd>F5</kbd> to check for a newly attached radio.</p>
                   <p>On a radio, press <kbd>Enter</kbd> to open the modes, <kbd>Space</kbd> to select one or more, then <kbd>Tab</kbd> to enter custom channels. Press <kbd>F2</kbd> for advanced options.</p>
                   <p>Press <kbd>End</kbd> to review, <kbd>P</kbd> to preview changes or <kbd>Esc</kbd> to go back. From review, press <kbd>E</kbd> to export your station arguments to a private JSON file for a script or handoff. When ready, confirm the installation. Scan the sign-in code with your phone to link your station.</p>
-                  <p>You can <a href="https://github.com/airframesio/install.airframes.sh/blob/main/installer">inspect the installer script</a> before running it.</p>
+                  <p><a href="#walkthrough">Watch a two-radio setup</a> or <a href="https://github.com/airframesio/install.airframes.sh/blob/main/installer">inspect the installer script</a> before running it.</p>
                 </div>
               </div>
             </details>

@@ -2,10 +2,10 @@ name: Installer check
 
 on:
   pull_request:
-    paths: ['installer', 'index.html', 'llms.txt', 'site.js', 'style.css', 'catalog.json', 'schema.json', 'build-config.json', 'tests/**', 'tui/**', 'tools/**', '.github/workflows/installer-check.yml']
+    paths: ['installer', 'index.html', 'llms.txt', 'site.js', 'style.css', 'media/**', 'catalog.json', 'schema.json', 'build-config.json', 'tests/**', 'tui/**', 'tools/**', '.github/workflows/installer-check.yml']
   push:
     branches: [main]
-    paths: ['installer', 'index.html', 'llms.txt', 'site.js', 'style.css', 'catalog.json', 'schema.json', 'build-config.json', 'tests/**', 'tui/**', 'tools/**', '.github/workflows/installer-check.yml']
+    paths: ['installer', 'index.html', 'llms.txt', 'site.js', 'style.css', 'media/**', 'catalog.json', 'schema.json', 'build-config.json', 'tests/**', 'tui/**', 'tools/**', '.github/workflows/installer-check.yml']
 
 permissions:
   contents: read

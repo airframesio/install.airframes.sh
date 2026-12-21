@@ -86,6 +86,26 @@ class DiscoveryTest(unittest.TestCase):
         self.assertTrue(any(t.get("href") == "catalog.json" for t in self.page.tags))
         self.assertTrue(all(c["methods"] for c in catalog["clients"]))
 
+    def test_recordings_are_local_and_load_on_demand(self):
+        tags = self.page.tags
+        videos = [t for t in tags if "data-poster" in t]
+        self.assertEqual(len(videos), 2)
+        downloads = {t["href"] for t in tags if "download" in t and "href" in t}
+        for video in videos:
+            self.assertNotIn("src", video)
+            self.assertNotIn("poster", video)
+            self.assertNotIn("autoplay", video)
+            self.assertEqual(video["preload"], "none")
+            self.assertIn("controls", video)
+            poster = Path(video["data-poster"])
+            self.assertEqual(poster.parent, Path("media"))
+            movie = poster.with_suffix(".mp4")
+            self.assertIn(movie.as_posix(), downloads)
+            with (ROOT / poster).open("rb") as image:
+                self.assertEqual(image.read(12)[8:], b"WEBP")
+            with (ROOT / movie).open("rb") as stream:
+                self.assertEqual(stream.read(8)[4:], b"ftyp")
+
     def test_feeds_match_cli(self):
         installer = (ROOT / "installer").read_text()
         block = re.search(r"cmd_feeds\(\) \{(.*?)\nEOF", installer, re.S)[1]

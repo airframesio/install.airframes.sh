@@ -22,6 +22,27 @@ To start with the guided setup, choose clients, configure radios and feeds, then
 
 A fresh xng export records the reviewed modes, channels and inactive radios by serial where possible. Check USB order if the export uses indexes. Review added hardware before replay. On a legacy station, unedited assignments may be inherited at replay. Keep is the default unless you explicitly select takeover. An exported reconfiguration changes the existing profile, so replay it on the same receiver.
 
+### Replay the two-radio walkthrough
+
+The [33-second walkthrough](../media/station-walkthrough.mp4) shows how to create the file. Press **Space** to select xng, ACARS Hub and HFDL Observer, using **Tab** to jump between groups and the arrows to move within a group. Press **Enter** for settings. The demo skips sign-in, sets the ident to `SAC-RX` and leaves the UUID automatic.
+
+Open the RTL-SDR with **Enter**. Press **Tab** on ACARS to enter two channels, then repeat on VDL2. Leave the Airspy HF+ on HFDL. Press **End** to review, **E** to export and **Enter** to save. Use the suggested preview command to check the file. All example serials and frequencies belong to the demo. Replace them with the actual serials from `detect` and channels for your area.
+
+```sh
+./installer plan --config "$HOME/airframes-station.json" --json
+```
+
+The equivalent preview using explicit arguments is below. It leaves the existing decoders in place and does not register a station.
+
+```sh
+./installer plan xng acarshub hfdl-observer --app-method docker \
+  --station-id SAC-RX --transport auto --feeds airframes \
+  --modes 'VHF01=acars@135.55+135.725:vdl2@136.975,HF02=hfdl' \
+  --keep-old-decoders --no-sign-in --no-report --json
+```
+
+Check that the first radio has two sessions, the second runs HFDL, `local_datalink` is `acarshub`, `observer_source` is `passive` and `applied` is false. Check reception separately after installation.
+
 ### Supply secrets separately
 
 The export lists any credential variables needed for preview and apply. Supply them through the child process environment. A Plane.Watch feeder key can be referenced by name in a config or on the command line.
