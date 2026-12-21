@@ -47,6 +47,8 @@ def check_site(site, pool):
     def compare(name):
         local = Path(name).read_bytes()
         url = site.rstrip("/") + "/" + ("" if name == "index.html" else name)
+        if name in ("style.css", "site.js"):
+            url += "?v=" + sha256(local).hexdigest()[:12]
         if fetch(url, len(local)) != local:
             raise ValueError(f"{url} differs from {name}")
 

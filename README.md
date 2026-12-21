@@ -425,7 +425,7 @@ installer uninstall tar1090
 - `tools/publish-catalog.py` builds `catalog.json`, `schema.json` and their embedded copies using the app metadata, classic build configuration, xng settings and `tools/cli_manifest.py`.
 - `tools/tui-shot.py`: drives the TUI on a pseudo-terminal and saves PNG screenshots.
 - `tests/e2e/`: end-to-end scenarios in containers with a stubbed API, Docker and systemd.
-- `index.html`, `style.css`, `site.js`: the static installer page. Preview it with
+- `index.html`, `style.css`, `site.js`: the static installer page. Run `python3 tools/publish-catalog.py` after CSS or JS edits to refresh the asset URLs in `index.html`. Preview it with
   `python3 -m http.server 8000 --bind 127.0.0.1` at <http://127.0.0.1:8000>.
   The copy buttons read the displayed commands. Keep them in sync with `installer --help`.
   Check the signal catalog against [xng v0.43.2](https://github.com/airframesio/xng/blob/v0.43.2/crates/xng-types/src/mode.rs)

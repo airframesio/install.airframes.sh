@@ -120,8 +120,8 @@
     </script>
     <link rel="icon" href="images/mark.svg" type="image/svg+xml">
     <link rel="preload" as="font" href="fonts/space-grotesk.woff2" type="font/woff2" crossorigin>
-    <link rel="stylesheet" href="style.css">
-    <script src="site.js" defer></script>
+    <link rel="stylesheet" href="style.css?v=2f6ddf575280">
+    <script src="site.js?v=68cb5988c2dc" defer></script>
   </head>
   <body>
     <header>
@@ -209,7 +209,7 @@
             <a href="#walkthrough"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M5 2.5v15L17 10z"/></svg>Set up two radios <span>0:33</span></a>
           </div>
           <figure id="startup" tabindex="-1">
-            <video hidden controls playsinline preload="none" width="1920" height="1080" data-poster="media/installer-startup.webp" aria-label="Airframes Installer startup" aria-describedby="startup-description"></video>
+            <video hidden controls playsinline preload="none" style="max-width:100%" data-poster="media/installer-startup.webp" aria-label="Airframes Installer startup" aria-describedby="startup-description"></video>
             <figcaption>
               <p id="startup-description">Signals rise from the spectrum to form the Airframes logo. The station catalog opens with xng highlighted and two demo radios detected.</p>
               <noscript><a href="media/installer-startup.mp4">Open video</a></noscript>
@@ -218,7 +218,7 @@
             </figcaption>
           </figure>
           <figure id="walkthrough" tabindex="-1">
-            <video hidden controls playsinline preload="none" width="1920" height="1080" data-poster="media/station-walkthrough.webp" aria-label="Configure two demo radios and export the station plan" aria-describedby="walkthrough-description"></video>
+            <video hidden controls playsinline preload="none" style="max-width:100%" data-poster="media/station-walkthrough.webp" aria-label="Configure two demo radios and export the station plan" aria-describedby="walkthrough-description"></video>
             <figcaption>
               <p id="walkthrough-description">Select xng, ACARS Hub and HFDL Observer. Share one radio between ACARS and VDL2, and use the second for HFDL. Press <kbd>End</kbd> to review, then <kbd>E</kbd> and <kbd>Enter</kbd> to save the plan as JSON without installing.</p>
               <noscript><a href="media/station-walkthrough.mp4">Open video</a></noscript>

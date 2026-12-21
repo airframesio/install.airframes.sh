@@ -108,7 +108,7 @@ for (const clip of document.querySelectorAll('.recordings figure')) {
   cover.className = 'clip-cover';
   cover.setAttribute('aria-label', 'Play ' + video.getAttribute('aria-label'));
   cover.setAttribute('aria-describedby', video.getAttribute('aria-describedby'));
-  cover.innerHTML = '<img alt="" width="1920" height="1080"><span>▶ Play video</span>';
+  cover.innerHTML = '<span>▶ Play video</span>';
   cover.addEventListener('click', () => showRecording('#' + clip.id, true));
   video.before(cover);
 
@@ -172,10 +172,17 @@ async function playRecording(clip, video, cover) {
 }
 
 function showRecording(hash, play = false) {
+  for (const link of document.querySelectorAll('.clips a')) {
+    if (link.hash === hash) link.setAttribute('aria-current', 'location');
+    else link.removeAttribute('aria-current');
+  }
   for (const clip of document.querySelectorAll('.recordings figure')) {
     const video = clip.querySelector('video');
     const cover = clip.querySelector('.clip-cover');
-    if (hash !== '#' + clip.id) {
+    // Keep inactive players out of layout even with a missing or stale stylesheet.
+    clip.hidden = hash !== '#' + clip.id;
+    if (clip.hidden) {
+      cover.style.removeProperty('background-image');
       if (clipLoads.has(video)) {
         clipLoads.get(video).abort();
         clipLoads.delete(video);
@@ -183,16 +190,17 @@ function showRecording(hash, play = false) {
         cover.removeAttribute('aria-busy');
       }
       if (!video.paused) video.pause();
-      if (video.src.startsWith('blob:')) {
-        URL.revokeObjectURL(video.src);
+      if (!video.hidden) {
+        if (video.src.startsWith('blob:')) URL.revokeObjectURL(video.src);
         video.removeAttribute('src');
+        video.removeAttribute('poster');
         video.load();
         video.hidden = true;
         cover.hidden = false;
       }
       continue;
     }
-    if (video.hidden) cover.querySelector('img').src = video.dataset.poster;
+    if (video.hidden) cover.style.backgroundImage = 'url("' + video.dataset.poster + '")';
     if (play) playRecording(clip, video, cover);
   }
 }

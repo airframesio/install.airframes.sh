@@ -26,6 +26,7 @@ async function recordings() {
     assert.ok(get('#' + clip + ' a[download]').href.endsWith('.mp4'));
     let playing = false;
     Object.defineProperty(video, 'paused', {get: () => !playing});
+    video.load = () => {};
     video.play = async () => { playback.push('play ' + clip); playing = true; };
     video.pause = () => { playback.push('pause ' + clip); playing = false; };
   }
@@ -36,18 +37,27 @@ async function recordings() {
   };
   try {
     window.eval(script);
-    assert.equal(get('.recordings video[src], .recordings video[poster], .clip-cover img[src]'), null);
+    // A cached pre-video stylesheet does not hide unselected figures.
+    assert.equal(get('.recordings figure:not([hidden]), .clip-cover img'), null);
+    assert.equal(get('.recordings video[src], .recordings video[poster]'), null);
+    assert.equal(get('#startup .clip-cover').style.backgroundImage, '');
     await navigate('#startup');
+    assert.ok(!get('#startup').hidden && get('#walkthrough').hidden);
+    assert.equal(get('.clips [aria-current]').hash, '#startup');
     assert.ok(!startup.hidden && startup.src.endsWith('media/installer-startup.mp4'));
     assert.ok(startup.poster.endsWith('media/installer-startup.webp'));
     assert.equal(tour.src, '');
     await navigate('#walkthrough');
+    assert.ok(get('#startup').hidden && !get('#walkthrough').hidden);
+    assert.equal(get('.clips [aria-current]').hash, '#walkthrough');
     assert.ok(!tour.hidden && tour.src.endsWith('media/station-walkthrough.mp4'));
     get('#walkthrough .clip-link').click();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(shared, 'https://install.airframes.sh/#walkthrough');
     assert.equal(get('#walkthrough .clip-link').textContent, 'Copied');
     await navigate('#recordings');
+    assert.equal(get('.recordings figure:not([hidden]), .clips [aria-current]'), null);
+    assert.equal(get('.recordings video[src], .recordings video[poster]'), null);
     assert.deepEqual(playback, ['play startup', 'pause startup', 'play walkthrough', 'pause walkthrough']);
   } finally {
     window.close();
@@ -130,8 +140,8 @@ async function run(offline, source = catalog) {
     await new Promise(resolve => setImmediate(resolve));
     const tour = get('#walkthrough video');
     const cover = get('#walkthrough .clip-cover');
-    assert.ok(tour.hidden && !tour.src && cover.querySelector('img').src.endsWith('media/station-walkthrough.webp'));
-    assert.ok(!get('#startup .clip-cover img').src);
+    assert.ok(tour.hidden && !tour.src && cover.style.backgroundImage.includes('media/station-walkthrough.webp'));
+    assert.equal(get('#startup .clip-cover').style.backgroundImage, '');
     let plays = 0;
     tour.play = async () => { plays++; };
     cover.click();
