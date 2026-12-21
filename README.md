@@ -126,8 +126,8 @@ installer reconfigure tar1090 --set tar1090.BEASTHOST=receiver.local
 ```
 
 `catalog` lists the 29 bundled clients offline. `catalog check --json`
-compares known versions with the catalog on installer.airframes.io, GitHub
-main, install.airframes.sh and the latest GitHub release, in that order.
+compares known versions with the catalog on install.airframes.sh, GitHub
+main, installer.airframes.io and the latest GitHub release, in that order.
 It skips invalid catalogs and those from older installer versions. It also
 checks the xng release on GitHub. If all catalogs fail, the result reports
 offline with a nonzero exit status.
@@ -483,3 +483,13 @@ On `main`, the TUI release workflow publishes the six binaries, `installer`,
 `schema.json`, `catalog.json` and `SHA256SUMS` as `installer-v<VERSION>`. The installer downloads and checks
 the matching binary. Until that release exists, the one-liner falls back
 to plain questions.
+
+The release workflow verifies each new version published from main.
+To repeat this check from a clean checkout of the release commit, run
+`python3 tools/verify-release.py --commit "$(git rev-parse HEAD)" --attempts 12`.
+This compares the live site and demo videos byte for byte with the checkout,
+checks the release tag and validates all six binaries and the three shared
+files against GitHub metadata and SHA256SUMS. Use `--output-dir <new-directory>`
+to retain the verified release assets. Before merging, run
+`python3 tools/verify-release.py --site-only --site https://<preview>.pages.dev`
+against the Pages preview.

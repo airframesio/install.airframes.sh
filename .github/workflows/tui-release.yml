@@ -123,3 +123,15 @@ jobs:
               --target "$GITHUB_SHA" --title "Installer ${TAG#installer-v}" \
               --notes "Airframes Installer with the matching catalog, CLI schema and full-screen binaries. The installer downloads and checks the binary for your platform."
           fi
+
+  verify:
+    name: Verify public site and published release
+    needs: publish
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/verify-release.py --commit "$GITHUB_SHA" --attempts 12
