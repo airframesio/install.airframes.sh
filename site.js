@@ -101,6 +101,7 @@ document.querySelectorAll('.command').forEach(enableCopy);
 
 // A shared URL requests just the poster. The MP4 is attached in response
 // to a play action, including on browsers that ignore preload="none".
+const clipLoads = new Map();
 for (const clip of document.querySelectorAll('.recordings figure')) {
   const video = clip.querySelector('video');
   const cover = document.createElement('button');
@@ -108,10 +109,7 @@ for (const clip of document.querySelectorAll('.recordings figure')) {
   cover.setAttribute('aria-label', 'Play ' + video.getAttribute('aria-label'));
   cover.setAttribute('aria-describedby', video.getAttribute('aria-describedby'));
   cover.innerHTML = '<img alt="" width="1920" height="1080"><span>▶ Play video</span>';
-  cover.addEventListener('click', () => {
-    showRecording('#' + clip.id, true);
-    video.focus({preventScroll: true});
-  });
+  cover.addEventListener('click', () => showRecording('#' + clip.id, true));
   video.before(cover);
 
   if (!navigator.clipboard?.writeText || !/^https?:$/.test(location.protocol)) continue;
@@ -134,27 +132,68 @@ for (const clip of document.querySelectorAll('.recordings figure')) {
   clip.querySelector('a[download]').before(copy);
 }
 
+// Pages serves a whole MP4 even for range requests. A local blob lets the
+// native player seek on these small, silent clips. Keep the MP4 link intact.
+async function playRecording(clip, video, cover) {
+  if (clipLoads.has(video)) return;
+  if (video.hidden) {
+    const url = clip.querySelector('a[download]').href;
+    let source = url;
+    if (window.fetch && window.AbortController && URL.createObjectURL) {
+      const controller = new AbortController();
+      clipLoads.set(video, controller);
+      const label = cover.querySelector('span');
+      label.textContent = 'Loading video…';
+      cover.setAttribute('aria-busy', 'true');
+      try {
+        const response = await fetch(url, {signal: controller.signal});
+        if (response.ok) {
+          const data = await response.blob();
+          if (!controller.signal.aborted && data.size) source = URL.createObjectURL(data);
+        }
+      } catch {
+        // Use native playback when fetching the file as a blob is unavailable.
+      }
+      if (controller.signal.aborted) return;
+      clipLoads.delete(video);
+      label.textContent = '▶ Play video';
+      cover.removeAttribute('aria-busy');
+    }
+    const focused = document.activeElement === cover;
+    video.poster = video.dataset.poster;
+    video.src = source;
+    video.hidden = false;
+    cover.hidden = true;
+    if (focused) video.focus({preventScroll: true});
+  }
+  if (video.paused) video.play().catch(() => {
+    // The native controls and direct download remain available.
+  });
+}
+
 function showRecording(hash, play = false) {
   for (const clip of document.querySelectorAll('.recordings figure')) {
     const video = clip.querySelector('video');
-    if (hash !== '#' + clip.id) {
-      if (!video.paused) video.pause();
-      continue;
-    }
     const cover = clip.querySelector('.clip-cover');
-    if (!play) {
-      if (video.hidden) cover.querySelector('img').src = video.dataset.poster;
+    if (hash !== '#' + clip.id) {
+      if (clipLoads.has(video)) {
+        clipLoads.get(video).abort();
+        clipLoads.delete(video);
+        cover.querySelector('span').textContent = '▶ Play video';
+        cover.removeAttribute('aria-busy');
+      }
+      if (!video.paused) video.pause();
+      if (video.src.startsWith('blob:')) {
+        URL.revokeObjectURL(video.src);
+        video.removeAttribute('src');
+        video.load();
+        video.hidden = true;
+        cover.hidden = false;
+      }
       continue;
     }
-    if (video.hidden) {
-      video.poster = video.dataset.poster;
-      video.src = clip.querySelector('a[download]').href;
-      video.hidden = false;
-      cover.hidden = true;
-    }
-    if (video.paused) video.play().catch(() => {
-      // The native controls and direct download remain available.
-    });
+    if (video.hidden) cover.querySelector('img').src = video.dataset.poster;
+    if (play) playRecording(clip, video, cover);
   }
 }
 

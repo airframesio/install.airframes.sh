@@ -46,18 +46,22 @@ fn launch_options(args: &[String]) -> Option<(bool, Option<std::path::PathBuf>)>
     Some((intro, script))
 }
 
-fn run_cli(args: &[String]) -> io::Result<i32> {
+fn run_cli(engine: engine::Engine, args: &[String]) -> io::Result<i32> {
     use std::os::unix::process::ExitStatusExt;
     // Inherit the caller's three streams. In particular, --config - needs
     // stdin and JSON errors must retain their own exit code and stdout.
-    let engine = engine::Engine::new(None)?;
     let mut command = Command::new("bash");
-    command.arg(&engine.script).args(args).env("AIRFRAMES_ENGINE", "1");
+    command
+        .arg(&engine.script)
+        .args(args)
+        .env("AIRFRAMES_ENGINE", "1");
     if !io::stdin().is_terminal() {
         command.env("AIRFRAMES_NO_TTY", "1");
     }
     let status = command.status()?;
-    Ok(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(1)))
+    Ok(status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().unwrap_or(1)))
 }
 
 fn main() {
@@ -74,13 +78,15 @@ fn main() {
         println!("Airframes Installer v{VERSION}\n\n  airframes-installer-tui [--no-intro] [--engine PATH]\n  airframes-installer-tui detect --json\n  airframes-installer-tui plan --config station.json --json\n  airframes-installer-tui help [CLIENT]\n\nRun without arguments for guided setup. Use --no-intro to skip the animation or --engine PATH to drive a local installer in the TUI. All installer commands are available directly. Use schema --json for automation.");
         return;
     }
-    let Some((intro, script)) = launch_options(&args)
-        .filter(|_| io::stdin().is_terminal() && io::stdout().is_terminal())
+    let Some((intro, script)) =
+        launch_options(&args).filter(|_| io::stdin().is_terminal() && io::stdout().is_terminal())
     else {
-        let code = run_cli(&args).unwrap_or_else(|e| {
-            eprintln!("Unable to run the bundled installer with Bash: {e}");
-            1
-        });
+        let code = engine::Engine::new(None)
+            .and_then(|engine| run_cli(engine, &args))
+            .unwrap_or_else(|e| {
+                eprintln!("Unable to run the bundled installer with Bash: {e}");
+                1
+            });
         std::process::exit(code);
     };
     let engine = match engine::Engine::new(script) {
@@ -103,7 +109,16 @@ fn main() {
 }
 
 fn run(engine: engine::Engine, show_intro: bool) -> io::Result<i32> {
-    let mut terminal = ratatui::init();
+    // A terminal can pass is_terminal() yet deny raw mode. Fallback is
+    // safe only before the UI has started a scan or an installation.
+    let mut terminal = match ratatui::try_init() {
+        Ok(terminal) => terminal,
+        Err(error) => {
+            let _ = ratatui::try_restore();
+            eprintln!("Full-screen mode unavailable ({error}). Starting plain setup.");
+            return run_cli(engine, &["--plain".into()]);
+        }
+    };
     let mut app = App::new(engine, VERSION);
 
     let rx = start_scan(&app);
@@ -160,7 +175,7 @@ fn run(engine: engine::Engine, show_intro: bool) -> io::Result<i32> {
             ratatui::restore();
             println!("\nThe installer needs administrator rights for this step.\n");
             let ok = Command::new("sudo").arg("-v").status().map(|s| s.success()).unwrap_or(false);
-            terminal = ratatui::init();
+            terminal = ratatui::try_init()?;
             terminal.clear()?;
             if ok {
                 app.start_run(&p.title, p.args);

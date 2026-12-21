@@ -54,6 +54,65 @@ async function recordings() {
   }
 }
 
+// Simulate a server without HTTP range support, including a response that
+// finishes after its viewer has been closed or replaced.
+async function seekableRecordings() {
+  const dom = new JSDOM(html, {runScripts: 'outside-only', url: 'https://install.airframes.sh/#startup'});
+  const {window} = dom;
+  const get = s => window.document.querySelector(s);
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const requests = [], revoked = [], played = [];
+  window.URL.createObjectURL = blob => 'blob:' + blob.name;
+  window.URL.revokeObjectURL = url => revoked.push(url);
+  window.fetch = (url, options) => {
+    if (url === 'catalog.json') return Promise.resolve({ok: true, json: async () => catalog});
+    return new Promise((resolve, reject) => requests.push({
+      signal: options.signal,
+      finish: name => resolve({ok: true, blob: async () => ({size: 123, name})}),
+      reject
+    }));
+  };
+  for (const video of window.document.querySelectorAll('video')) {
+    video.play = async () => { played.push(video.src); };
+    video.load = () => {};
+  }
+  try {
+    window.eval(script);
+    const play = hash => window.showRecording(hash, true);
+    const cover = get('#startup .clip-cover');
+    const startup = get('#startup video');
+    assert.equal(requests.length, 0);
+    cover.click();
+    cover.click();
+    assert.equal(requests.length, 1);
+    assert.equal(cover.getAttribute('aria-busy'), 'true');
+    assert.match(cover.textContent, /Loading/);
+    play('#walkthrough');
+    assert.ok(requests[0].signal.aborted);
+    window.showRecording('#recordings');
+    assert.ok(requests[1].signal.aborted);
+    cover.click();
+    requests[0].finish('stale');
+    requests[1].reject(new Error('closed'));
+    await flush();
+    assert.deepEqual(played, []);
+    assert.equal(cover.getAttribute('aria-busy'), 'true');
+    requests[2].finish('current');
+    await flush();
+    assert.deepEqual(played, ['blob:current']);
+    assert.ok(!startup.hidden && !cover.hasAttribute('aria-busy'));
+    assert.ok(get('#startup a[download]').href.endsWith('media/installer-startup.mp4'));
+    play('#walkthrough');
+    assert.deepEqual(revoked, ['blob:current']);
+    assert.ok(startup.hidden && !startup.src && !cover.hidden);
+    requests[3].reject(new Error('fetch unavailable'));
+    await flush();
+    assert.ok(played[1].endsWith('media/station-walkthrough.mp4'));
+  } finally {
+    window.close();
+  }
+}
+
 async function run(offline, source = catalog) {
   const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'https://install.airframes.sh/#walkthrough' });
   const {window} = dom;
@@ -274,6 +333,7 @@ async function run(offline, source = catalog) {
 }
 const malformed = {...catalog, clients: [...catalog.clients, {id: 'xng;unexpected'}]};
 recordings()
+  .then(seekableRecordings)
   .then(() => run(false))
   .then(() => run(true))
   .then(() => run(false, malformed))
