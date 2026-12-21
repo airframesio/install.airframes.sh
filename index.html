@@ -82,8 +82,8 @@
           "sameAs": "https://github.com/airframesio/install.airframes.sh",
           "featureList": [
             "Interactive setup and plain terminal prompts",
-            "Automated xng setup with a mode for each radio",
-            "Station status, sign-in and updates",
+            "Multiple compatible xng modes and channels per radio",
+            "Station UUIDs, QUIC delivery, feed selection and catalog updates",
             "Native and Docker installation of community apps"
           ]
         },
@@ -106,12 +106,12 @@
             {
               "@type": "HowToStep",
               "url": "https://install.airframes.sh/#setup",
-              "text": "Choose xng, assign each radio a job and confirm your settings. Scan the sign-in code with your phone to link the station to your account."
+              "text": "Choose xng, select modes and channels for each radio and confirm your settings. Scan the sign-in code with your phone to link the station to your account."
             },
             {
               "@type": "HowToStep",
               "url": "https://install.airframes.sh/#status",
-              "text": "Use the Status command to check which feeds are running and when Airframes last received data."
+              "text": "Choose Manage, then run the status command to check which feeds are running and when Airframes last received data."
             }
           ]
         }
@@ -129,6 +129,8 @@
         <a href="https://airframes.io"><img src="images/logotype-bw.svg" width="166" height="26" alt="Airframes"></a>
         <span class="product">Installer</span>
         <nav aria-label="Resources">
+          <a href="#catalog">Catalog</a>
+          <a href="#guide">Station guide</a>
           <a href="https://docs.airframes.io/docs/feeding/how" aria-label="Docs"><svg class="line" aria-hidden="true"><use href="images/icons.svg#book"/></svg>Docs</a>
           <a href="https://discord.gg/airframes" aria-label="Discord"><svg aria-hidden="true"><use href="images/icons.svg#discord"/></svg><span>Discord</span></a>
           <a href="https://github.com/airframesio/install.airframes.sh" aria-label="GitHub"><svg aria-hidden="true"><use href="images/icons.svg#github"/></svg><span>GitHub</span></a>
@@ -143,17 +145,17 @@
         </div>
         <div class="wrap">
           <h1>Decode the <em>skies.</em></h1>
-          <p class="intro">Turn your software-defined radio into an Airframes station. Install xng and start sharing data with one command.</p>
+          <p class="intro">Set up a receiving station in your terminal. The installer finds your radios and guides you through decoders, channels and feeds.</p>
           <section class="terminal" aria-label="Installer commands" data-tabs>
             <div id="interactive">
-              <h2><svg class="line" aria-hidden="true"><use href="images/icons.svg#terminal"/></svg>Interactive</h2>
+              <h2><svg class="line" aria-hidden="true"><use href="images/icons.svg#terminal"/></svg>Guided setup</h2>
               <div class="command"><code>curl -sSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span></code></div>
-              <p>Run this in a terminal on the computer connected to your SDR.</p>
+              <p>Run on the computer connected to your SDR. <a href="#requirements">Check requirements</a></p>
             </div>
             <div id="automatic">
               <h2><svg class="line" aria-hidden="true"><use href="images/icons.svg#bolt"/></svg>Automatic</h2>
               <div class="command"><code>curl -sSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- -y xng --sign-in</code></div>
-              <p>Skip confirmations and let xng assign each radio a job. Sign in with the device code.</p>
+              <p>Skip confirmations and let xng select modes and channels for each radio. Sign in with the device code.</p>
             </div>
             <div id="plain">
               <h2><svg class="line" aria-hidden="true"><use href="images/icons.svg#list"/></svg>Plain text</h2>
@@ -161,8 +163,19 @@
               <p>Answer numbered questions in your terminal without opening the full-screen menu.</p>
             </div>
             <div id="status">
-              <h2><svg class="line" aria-hidden="true"><use href="images/icons.svg#pulse"/></svg>Status</h2>
-              <div class="command"><code>curl -sSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- status</code></div>
+              <h2><svg class="line" aria-hidden="true"><use href="images/icons.svg#pulse"/></svg>Manage</h2>
+              <label hidden>Station task
+                <select id="task">
+                  <option value="status">Check feed status</option>
+                  <option value="detect">Detect radios and software</option>
+                  <option value="catalog check">Check for updates</option>
+                  <option value="update">Update xng</option>
+                  <option value="reconfigure">Reconfigure xng</option>
+                  <option value="sign-in">Sign in to Airframes</option>
+                  <option value="fix">Review repairs</option>
+                </select>
+              </label>
+              <div class="command"><code>curl -fsSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- status</code></div>
               <p>Check what’s running and when Airframes last received data from each feed.</p>
             </div>
           </section>
@@ -172,10 +185,147 @@
             <li><svg aria-hidden="true"><use href="images/icons.svg#apple"/></svg>macOS</li>
             <li><svg aria-hidden="true"><use href="images/icons.svg#windows"/></svg>Windows (WSL)</li>
           </ul>
+          <div class="shortcuts">
+            <a href="#planner" hidden>Plan your station <svg class="line" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-7-7 7 7 7-7"/></svg></a>
+            <a href="#signals">Explore signals</a>
+            <a href="#catalog">Browse clients</a>
+          </div>
         </div>
       </div>
 
       <div class="wrap">
+        <section class="planner" aria-labelledby="planner" hidden>
+          <div class="section-heading">
+            <h2 id="planner">Plan your station</h2>
+            <button type="button" id="start-over">Start over</button>
+          </div>
+          <p class="catalog-intro">Set up xng by radio index or serial. Run the preview on your receiver to check compatibility.</p>
+          <div class="workbench">
+            <div id="settings">
+              <fieldset>
+                <legend>Radio assignments</legend>
+                <div id="assignments"></div>
+                <template id="assignment">
+                  <div class="assignment">
+                    <label>Index or serial<input class="selector" maxlength="64" spellcheck="false" autocomplete="off" required></label>
+                    <label>Signal preset
+                      <select class="profile">
+                        <option value="acars">ACARS</option>
+                        <option value="acars@131.55+131.725">ACARS · set channels</option>
+                        <option value="vdl2">VDL Mode 2</option>
+                        <option value="vdl2@136.975">VDL2 · set channels</option>
+                        <option value="acars@131.55+131.725:vdl2@136.975">ACARS + VDL2 · wideband</option>
+                        <option value="hfdl">HFDL · HF receiver</option>
+                        <option value="ais">AIS</option>
+                        <option value="ais:vdes">AIS + VDES</option>
+                        <option value="adsb">ADS-B · 1090 MHz</option>
+                        <option value="sonde">Weather balloons</option>
+                        <option value="iridium">Iridium · L-band</option>
+                        <option value="off">Leave unused</option>
+                      </select>
+                    </label>
+                    <button class="remove" type="button" aria-label="Remove radio"><svg class="line" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+                    <div class="channels"></div>
+                  </div>
+                </template>
+                <button type="button" id="add-radio"><svg class="line" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>Add radio</button>
+              </fieldset>
+              <fieldset>
+                <legend>Airframes feed</legend>
+                <label>Transport
+                  <select id="transport">
+                    <option value="auto">Automatic · try QUIC first</option>
+                    <option value="quic">QUIC · skip TLS retry</option>
+                    <option value="ports">Legacy · direct ports</option>
+                  </select>
+                </label>
+                <label class="partner" hidden><input id="partner" type="checkbox">Send ADS-B to Airplanes.Live</label>
+                <details id="identity">
+                  <summary>Station UUID and name</summary>
+                  <p>Already registered? Use your station UUID to keep the same identity when you change its name. You can also use a legacy ident on its own.</p>
+                  <label>Station UUID<input id="uuid" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" spellcheck="false" autocomplete="off" maxlength="36"></label>
+                  <label>Station name (ident)<input id="ident" placeholder="e.g. HILLS-01" spellcheck="false" autocomplete="off" maxlength="40"></label>
+                </details>
+              </fieldset>
+            </div>
+            <section class="preview" aria-labelledby="preview-title">
+              <h3 id="preview-title"><svg class="line" aria-hidden="true"><use href="images/icons.svg#terminal"/></svg>Station preview</h3>
+              <div class="readout">
+                <div id="radio-summary"></div>
+                <p id="radio-note"></p>
+              </div>
+              <p id="plan-error" role="status"></p>
+              <div id="plan-actions">
+                <div class="action-choice">
+                  <label><input type="radio" name="action" value="plan" checked>Preview only</label>
+                  <label><input type="radio" name="action" value="install">Install with review</label>
+                </div>
+                <div class="command"><code id="plan-command"></code></div>
+                <p class="hint" id="action-hint"></p>
+              </div>
+            </section>
+          </div>
+          <p class="hint">Replace sample frequencies with your local channels. Other connected radios may get automatic assignments. Choose “Leave unused” to exclude one. <a href="#channels">About shared receivers</a></p>
+        </section>
+
+        <section class="catalog" aria-labelledby="catalog">
+          <div class="section-heading">
+            <h2 id="catalog">Clients and feeds</h2>
+            <a href="catalog.json">Catalog JSON <svg class="line" aria-hidden="true"><use href="images/icons.svg#external"/></svg></a>
+          </div>
+          <p class="catalog-intro">Use xng for several signals or install individual decoders. Choose where to send each feed.</p>
+          <div class="filters" hidden>
+            <label><span class="sr-only">Search clients and feeds</span><input id="search" type="search" placeholder="Search clients and feeds" autocomplete="off"></label>
+            <label><span class="sr-only">Filter by role or install method</span>
+              <select id="filter">
+                <option value="all">All results</option>
+                <option value="client">Clients only</option>
+                <option value="feed">Feeds only</option>
+                <option value="native">Native clients</option>
+                <option value="docker">Docker clients</option>
+              </select>
+            </label>
+            <span id="result-count" role="status"></span>
+          </div>
+          <div id="results">
+            <div id="feed-list">
+              <h3>Feed destinations</h3>
+              <div class="entry" data-role="feed">
+                <strong>Airframes</strong>
+                <span>Use xng for ACARS, VDL2, HFDL, AIS and other supported messages. Classic clients use the legacy feeds.</span>
+                <code>airframes</code>
+              </div>
+              <div class="entry" data-role="feed">
+                <strong>Airplanes.Live</strong>
+                <span>ADS-B from a Beast source such as readsb or xng. Provide antenna coordinates and altitude to share your location for MLAT.</span>
+                <code>airplanes-live</code>
+              </div>
+              <div class="entry" data-role="feed">
+                <strong>Plane.Watch</strong>
+                <span>ADS-B from a Beast source. Use your Plane.Watch feeder key. MLAT requires Docker.</span>
+                <code>plane-watch</code>
+              </div>
+              <div class="entry" data-role="feed">
+                <strong>adsb.fi, ADSB.lol, TheAirTraffic</strong>
+                <span>1090 MHz via ADS-B Ultrafeeder in Docker. ADSB.lol accepts contributions under CC0.</span>
+                <code>adsb-fi, adsb-lol, theairtraffic</code>
+              </div>
+              <div class="entry" data-role="feed">
+                <strong>MarineTraffic, VesselFinder, AISHub</strong>
+                <span>Use AIS-Catcher with the UDP host and port each provider assigns to your station.</span>
+                <code>marinetraffic, vesselfinder, aishub</code>
+              </div>
+              <p class="hint">Use <code>--feeds</code> with comma-separated IDs. Include <code>airframes</code> for xng and classic clients. <a href="#destinations">See examples and requirements</a>.</p>
+            </div>
+            <div id="clients">
+              <h3>Decoder and app catalog</h3>
+              <p>Choose xng, acarsdec, dumpvdl2, dumphfdl or vdlm2dec. Community apps include readsb, AIS-Catcher, ADS-B Ultrafeeder, ACARS Hub, JAERO and SatDump.</p>
+              <p><a href="https://github.com/airframesio/install.airframes.sh#community-apps-native-or-docker">All clients and installation methods</a></p>
+            </div>
+          </div>
+          <button type="button" id="more" hidden>Show all clients</button>
+        </section>
+
         <section class="explore" aria-labelledby="signals">
           <div class="section-heading">
             <h2 id="signals">What you can receive</h2>
@@ -186,7 +336,7 @@
             <div id="aircraft">
               <h3><svg aria-hidden="true"><use href="images/signals.svg#aircraft"/></svg>Aircraft</h3>
               <p><strong>ACARS, VDL2 and HFDL</strong> carry messages between aircraft and ground stations. Track positions with Mode S and ADS-B at 1090 MHz, UAT at 978 MHz or ADS-L for light aircraft.</p>
-              <p>Choose xng or install <code>acarsdec</code>, <code>dumpvdl2</code>, <code>vdlm2dec</code> or <code>dumphfdl</code> separately. ADS-B data goes to <a href="#adsb">partner networks</a>.</p>
+              <p>Choose xng or install <code>acarsdec</code>, <code>dumpvdl2</code>, <code>vdlm2dec</code> or <code>dumphfdl</code> separately. ADS-B data can go to <a href="#adsb">partner networks</a>.</p>
               <dl><dt>In the installer</dt><dd><code>acars</code> <code>vdl2</code> <code>hfdl</code> <code>adsb</code> <code>uat</code> <code>ads-l</code></dd></dl>
             </div>
             <div id="ships">
@@ -268,8 +418,39 @@
               <summary itemprop="name">How do I install xng and start feeding Airframes?</summary>
               <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
                 <div itemprop="text">
-                  <p>Run the <a href="#interactive">interactive installer command</a> in a terminal on the computer connected to your SDR. Select <strong>xng</strong>, choose a job for each radio, review the settings and confirm. Scan the sign-in code with your phone to link your station.</p>
+                  <p>Run the <a href="#interactive">interactive installer command</a> in a terminal on the computer connected to your SDR. Select <strong>xng</strong>, choose modes for each radio, review the settings and confirm. Use <code>detect</code> from the Manage menu to check device serials first. Scan the sign-in code with your phone to link your station.</p>
                   <p>You can <a href="https://github.com/airframesio/install.airframes.sh/blob/main/installer">inspect the installer script</a> before running it.</p>
+                </div>
+              </div>
+            </details>
+            <details id="channels" itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
+              <summary itemprop="name">Can one SDR receive several modes or channels?</summary>
+              <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
+                <div itemprop="text">
+                  <p>Yes, when the channels fit inside the radio’s usable bandwidth and xng supports sharing that receiver. USB throughput and CPU load also matter. Reserve a separate SDR for ADS-B or UAT.</p>
+                  <p>This preview puts two ACARS channels and one VDL2 channel on a wideband radio such as an Airspy R2. Change the example frequencies to your local channels. Use <code>+</code> between channels, <code>:</code> between modes and a comma between radios.</p>
+                  <div class="command"><code>curl -fsSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- plan xng --modes '0=acars@131.55+131.725:vdl2@136.975'</code></div>
+                </div>
+              </div>
+            </details>
+            <details id="station-uuid" itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
+              <summary itemprop="name">Should I use a station UUID or an ident?</summary>
+              <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
+                <div itemprop="text">
+                  <p>For an existing xng station, enter its assigned UUID with <code>--station-uuid</code> and keep the readable name in <code>--station-id</code>. A UUID identifies the station across name changes. If you only have an ident, keep using it. Classic decoders continue to use idents.</p>
+                </div>
+              </div>
+            </details>
+            <details id="destinations" itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
+              <summary itemprop="name">How do I choose feeds and use QUIC?</summary>
+              <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
+                <div itemprop="text">
+                  <p>xng can send supported messages to Airframes over QUIC. Use <code>--transport auto</code> to try QUIC first with TLS and direct delivery as fallbacks. <code>quic</code> skips the TLS retry but can still fall back to direct ports. Use <code>ports</code> for legacy delivery.</p>
+                  <p>List available feeds and prerequisites on the receiver. Enter feeder keys and provider destinations there.</p>
+                  <div class="command"><code>curl -fsSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- feeds</code></div>
+                  <p>For a dedicated ADS-B radio, feed adsb.fi and ADSB.lol with Ultrafeeder in Docker.</p>
+                  <div class="command"><code>curl -fsSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- ultrafeeder --app-method docker --feeds adsb-fi,adsb-lol</code></div>
+                  <p>For a separate AIS-Catcher receiver, use <code>--feeds marinetraffic</code> and <code>--set ais-catcher.MARINETRAFFIC=HOST:PORT</code> with the address assigned by MarineTraffic.</p>
                 </div>
               </div>
             </details>
@@ -277,11 +458,15 @@
               <summary itemprop="name">How do I manage an existing station?</summary>
               <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
                 <div itemprop="text">
-                  <p>Run the <a href="#status">Status command</a> to check your feeds. To link an existing station to your account, run this command and scan the QR code.</p>
+                  <p>Open <a href="#status">Manage</a> and run <code>status</code> to check your feeds. To link an existing station, run this command and scan the QR code.</p>
                   <div class="command"><code>curl -sSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- sign-in</code></div>
-                  <p>Update xng while keeping your settings.</p>
+                  <p>Compare the installed version with the installer catalog before updating.</p>
+                  <div class="command"><code>curl -fsSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- catalog check</code></div>
+                  <p>Update xng while keeping your settings. Use <code>update APP</code> with a supported app ID to update an individual client.</p>
                   <div class="command"><code>curl -sSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- update</code></div>
-                  <p>Replace <code>update</code> with <code>auto-update on</code> for weekly updates on systemd, <code>fix</code> to review repairs or <code>uninstall</code> to remove xng.</p>
+                  <p>To change your station settings, start with your existing xng configuration.</p>
+                  <div class="command"><code>curl -fsSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- reconfigure</code></div>
+                  <p>Use <code>auto-update on</code> for weekly updates on systemd, <code>fix</code> to review repairs or <code>uninstall</code> to remove xng.</p>
                 </div>
               </div>
             </details>

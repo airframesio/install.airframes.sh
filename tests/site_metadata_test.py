@@ -74,6 +74,28 @@ class DiscoveryTest(unittest.TestCase):
         self.assertIn(f"{len(modes)} xng modes", self.page.meta("og:description"))
         self.assertIn(f"all {len(modes)} xng", (ROOT / "llms.txt").read_text())
 
+    def test_station_catalog_and_presets(self):
+        catalog = json.loads((ROOT / "catalog.json").read_text())
+        html = (ROOT / "index.html").read_text()
+        presets = re.search(r'<select class="profile">(.*?)</select>', html, re.S)[1]
+        modes = set(catalog["modes"]) | {"off"}
+        for spec in re.findall(r'<option value="([^"]+)">', presets):
+            for part in spec.split(":"):
+                self.assertIn(part.split("@")[0], modes)
+        self.assertEqual(catalog["schema"], 1)
+        self.assertTrue(any(t.get("href") == "catalog.json" for t in self.page.tags))
+        self.assertTrue(all(c["methods"] for c in catalog["clients"]))
+
+    def test_feeds_match_cli(self):
+        installer = (ROOT / "installer").read_text()
+        block = re.search(r"cmd_feeds\(\) \{(.*?)\nEOF", installer, re.S)[1]
+        cli_ids = re.findall(r"^  ([a-z0-9-]+)  +", block, re.M)
+        html = (ROOT / "index.html").read_text()
+        rows = re.findall(r'data-role="feed">.*?<code>([^<]+)</code>', html, re.S)
+        shown = [item.strip() for row in rows for item in row.split(",")]
+        self.assertEqual(shown[0], "airframes")
+        self.assertCountEqual(shown, [item for item in cli_ids if item != "none"])
+
     def test_answers_and_links(self):
         graph = {node["@type"]: node for node in self.page.graph}
         self.assertEqual(graph["SoftwareApplication"]["downloadUrl"], URL + "installer")

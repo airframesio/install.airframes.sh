@@ -4,6 +4,7 @@ use crate::ansi;
 use crate::catalog;
 use crate::engine::{self, Detect, Engine, Run};
 use crate::intro;
+use crate::radio;
 use crate::theme;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
@@ -31,6 +32,8 @@ pub enum Screen {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Action {
     Status,
+    Catalog,
+    Reconfigure,
     Update,
     Fix,
     SignIn,
@@ -75,26 +78,33 @@ pub struct Field {
 }
 
 impl Field {
-    fn header(label: &str) -> Field {
+    pub(crate) fn header(label: &str) -> Field {
         Field { id: String::new(), label: label.into(), value: String::new(), kind: FKind::Header, help: String::new(), required: false }
     }
-    fn text(id: &str, label: &str, value: &str, help: &str, required: bool) -> Field {
+    pub(crate) fn text(id: &str, label: &str, value: &str, help: &str, required: bool) -> Field {
         Field { id: id.into(), label: label.into(), value: value.into(), kind: FKind::Text, help: help.into(), required }
     }
-    fn choice(id: &str, label: &str, value: &str, options: Vec<(String, String)>, help: &str) -> Field {
+    pub(crate) fn choice(id: &str, label: &str, value: &str, options: Vec<(String, String)>, help: &str) -> Field {
         Field { id: id.into(), label: label.into(), value: value.into(), kind: FKind::Choice(options), help: help.into(), required: false }
     }
     fn shown(&self) -> String {
+        if self.id.starts_with("xng.sdr.") {
+            return radio::display(&self.value);
+        }
         match &self.kind {
             FKind::Choice(opts) => opts.iter().find(|(v, _)| *v == self.value).map(|(_, l)| l.clone()).unwrap_or_else(|| self.value.clone()),
             _ => self.value.clone(),
         }
+    }
+    fn secret(&self) -> bool {
+        self.id.ends_with("pwkey") || self.id.ends_with("API_KEY") || self.id.ends_with("PASSWORD")
     }
 }
 
 pub enum ConfirmAction {
     Run { title: String, args: Vec<String>, sudo: bool },
     Kill,
+    Rescan,
 }
 
 pub struct Confirm {
@@ -115,6 +125,7 @@ pub struct App {
     pub screen: Screen,
     pub started: Instant,
     pub quit: bool,
+    pub rescan: bool,
     pub message: String,
     pub confirm: Option<Confirm>,
     /// A run waiting for administrator rights (asked outside the TUI)
@@ -132,6 +143,9 @@ pub struct App {
     pub fcur: usize,
     fscroll: usize,
     pub editing: Option<String>,
+    picker: Option<radio::Picker>,
+    search: Option<String>,
+    preview: bool,
 
     run: Option<Run>,
     pub run_title: String,
@@ -262,6 +276,15 @@ fn opt(v: &str, l: &str) -> (String, String) {
     (v.to_string(), l.to_string())
 }
 
+fn valid_station_uuid(s: &str) -> bool {
+    s.len() == 36 && s.bytes().enumerate().all(|(n, b)| match n {
+        8 | 13 | 18 | 23 => b == b'-',
+        14 => matches!(b, b'1'..=b'8'),
+        19 => matches!(b, b'8' | b'9' | b'a' | b'A' | b'b' | b'B'),
+        _ => b.is_ascii_hexdigit(),
+    })
+}
+
 impl App {
     pub fn new(engine: Engine, version: &str) -> App {
         let now = Instant::now();
@@ -273,6 +296,7 @@ impl App {
             screen: Screen::Home,
             started: now,
             quit: false,
+            rescan: false,
             message: String::new(),
             confirm: None,
             pending_sudo: None,
@@ -287,6 +311,9 @@ impl App {
             fcur: 0,
             fscroll: 0,
             editing: None,
+            picker: None,
+            search: None,
+            preview: false,
             run: None,
             run_title: String::new(),
             log: Vec::new(),
@@ -312,10 +339,28 @@ impl App {
         self.build_items();
         if first {
             // A new machine: the station is the suggestion
-            self.sel_xng = self.det.xng.is_empty() && self.sel_dec.is_empty() && self.sel_apps.is_empty() && !self.sel_adsb;
+            self.sel_xng = self.det.xng.is_empty() && self.sel_dec.is_empty() && self.sel_apps.is_empty() && !self.sel_adsb
+                && self.det.sdrs.iter().any(|s| s.busy.is_empty());
             self.cursor = self.items.iter().position(|i| i.kind == Kind::Xng).unwrap_or(0);
         }
         self.cursor = self.cursor.min(self.items.len().saturating_sub(1));
+    }
+
+    pub fn refresh(&mut self, det: Detect) {
+        let returning = self.screen == Screen::Run;
+        self.sel_xng = false;
+        self.sel_adsb = false;
+        self.sel_dec.clear();
+        self.sel_apps.clear();
+        self.fields.clear();
+        self.cursor = 0;
+        self.set_detect(det);
+        if returning {
+            self.sel_xng = false;
+            self.cursor = self.items.iter().position(|i| i.kind == Kind::Action(Action::Status)).unwrap_or(1);
+        }
+        self.screen = Screen::Home;
+        self.message.clear();
     }
 
     fn app(&self, id: &str) -> Option<&catalog::App> {
@@ -330,7 +375,7 @@ impl App {
         } else {
             format!("installed {} · {}", d.xng_version, d.xng_state)
         };
-        items.push(Item { kind: Kind::Xng, title: "xng station".into(), tag: xng_tag });
+        items.push(Item { kind: Kind::Xng, title: if d.xng.is_empty() { "xng station" } else { "Reconfigure xng" }.into(), tag: xng_tag });
         items.push(Item { kind: Kind::Adsb, title: "ADS-B for Airframes' partners".into(), tag: String::new() });
         items.push(Item { kind: Kind::Header, title: "CLASSIC DECODERS".into(), tag: String::new() });
         for (id, name, _) in DECODERS {
@@ -362,7 +407,9 @@ impl App {
         items.push(Item { kind: Kind::Header, title: "THIS STATION".into(), tag: String::new() });
         let act = |a: Action, t: &str| Item { kind: Kind::Action(a), title: t.into(), tag: String::new() };
         items.push(act(Action::Status, "Status report"));
+        items.push(act(Action::Catalog, "Check catalog for updates"));
         if !d.xng.is_empty() {
+            items.push(act(Action::Reconfigure, "Reconfigure xng"));
             items.push(act(Action::Update, "Update xng"));
             items.push(act(Action::Fix, "Find and fix problems"));
             items.push(act(Action::SignIn, "Sign in to Airframes"));
@@ -434,11 +481,34 @@ impl App {
     fn sdr_key(&self, i: usize) -> String {
         let s = &self.det.sdrs[i];
         let unique = self.det.sdrs.iter().filter(|o| o.serial == s.serial).count() == 1;
-        if s.serial != "unknown" && !s.serial.is_empty() && unique {
+        if s.serial != "unknown" && !s.serial.is_empty() && !s.serial.contains(':') && unique {
             s.serial.clone()
         } else {
             i.to_string()
         }
+    }
+
+    pub(crate) fn field_index(&self, id: &str) -> usize {
+        self.fields.iter().position(|f| f.id == id).unwrap_or(0)
+    }
+
+    fn sdr_plan(&self, i: usize) -> String {
+        let mut mode = self.value(&format!("xng.sdr.{i}"));
+        let channel = self.value(&format!("xng.mhz.{i}"));
+        if !channel.is_empty() {
+            mode.push('@');
+            mode.push_str(&channel);
+        }
+        mode
+    }
+
+    fn saved_mode(&self, i: usize) -> &str {
+        self.det.modes.get(&self.sdr_key(i))
+            .or_else(|| self.det.modes.get(&i.to_string())).map(String::as_str)
+            .unwrap_or_else(|| {
+                let default = &self.det.sdrs[i].default_job;
+                if self.det.xng.is_empty() || default.starts_with("keep-") { default } else { "off" }
+            })
     }
 
     pub fn build_fields(&mut self) {
@@ -556,13 +626,24 @@ impl App {
             }
             f.push(Field::text(
                 "xng.station",
-                "Station ID",
+                "Station name (ident)",
                 &d.station,
-                &format!("Names your feed on Airframes; xng adds the mode, so ACARS feeds as <ID>-ACARS. Letters, digits, - and _. Leave it blank and the installer suggests one from your account and this machine's name ({}).", d.hostname.to_uppercase()),
+                &format!("Human-readable name. Use 2–40 letters, digits, - or _. Leave blank to derive a name from your account and receiver ({}). Older feeds add a mode suffix.", d.hostname.to_uppercase()),
                 false,
             ));
+            f.push(Field::text(
+                "xng.uuid", "Station UUID", &d.station_uuid,
+                "Use the UUID from your Airframes station. Leave blank for automatic identification. Enter legacy to use per-mode idents instead.", false,
+            ));
+            f.push(Field::choice(
+                "xng.transport", "Airframes feed",
+                match d.transport.as_str() { "ports" | "udp" => "ports", "quic" => "quic", _ => "auto" },
+                vec![opt("auto", "Auto · QUIC first"), opt("quic", "QUIC · skip TLS retry"), opt("ports", "Legacy ports")],
+                "Auto tries QUIC, then TLS. Direct ports can still carry supported modes if the gateway fails. Legacy ports omit gateway-only feeds. ADS-B goes to partners.",
+            ));
+            f.push(Field::header("Radio assignments"));
             if d.sdrs.is_empty() {
-                f.push(Field::choice("", "SDRs", "", vec![opt("", "None plugged in yet")], "xng is set up anyway. Plug an SDR in and run the installer again to choose its job."));
+                f.push(Field::choice("xng.empty", "SDRs", "", vec![opt("", "No SDR found")], "Connect a receiver and rescan before installing xng. Other apps can be selected independently."));
             }
             for (i, s) in d.sdrs.iter().enumerate() {
                 let mut opts = vec![opt(&s.default_job, job_label(&s.default_job))];
@@ -571,12 +652,18 @@ impl App {
                         opts.push(opt(j, job_label(j)));
                     }
                 }
-                let mut help = format!("What xng does with this {} (serial {}). For manual tuning, enter the receiver frequency in the next field.", s.name, s.serial);
+                let mut help = format!("Enter opens modes and channels for {} {}. Use Space to tick several modes and Tab to set MHz for each.", s.name, s.serial);
                 if !s.busy.is_empty() {
                     help.push_str(&format!(" {} is using it now.", s.busy));
                 }
-                f.push(Field::choice(&format!("xng.sdr.{i}"), &format!("{} {}", s.name, s.serial), &s.default_job, opts, &help));
+                if let Some(usb) = d.usb.get(&i) { help.push_str(&format!(" {usb}.")); }
+                let active = self.saved_mode(i);
+                f.push(Field::choice(&format!("xng.sdr.{i}"), &format!("{} {}", s.name, s.serial), active, opts, &help));
             }
+            if !d.airband.is_empty() && !d.modes.values().any(|v| v.contains("airband@")) {
+                f.push(Field::text("xng.airband", "Airband directory", &d.airband, "Saved directory channels in MHz. Use nearest to refresh. Manual radio channels take precedence.", false));
+            }
+            f.push(Field::header("Station service"));
             f.push(Field::choice(
                 "xng.autoupdate",
                 "Weekly updates",
@@ -584,7 +671,7 @@ impl App {
                 yes_no("Update xng automatically", "I'll update it myself"),
                 "A systemd timer moves xng to the newest release once a week and keeps your configuration.",
             ));
-            if !d.decoders.is_empty() {
+            if !d.decoders.is_empty() && d.xng.is_empty() {
                 f.push(Field::choice(
                     "xng.takeover",
                     "Decoders already here",
@@ -595,13 +682,15 @@ impl App {
             }
         }
 
+        crate::feeds::fields(self, &mut f);
+
         if wants_position {
             f.push(Field::header("Receiver position"));
             let need = self.sel_adsb;
-            f.push(Field::text("lat", "Latitude", "", "Decimal degrees, for example 38.6800. Puts the station on the map (rounded), finds airband channels near you and centers maps.", need));
-            f.push(Field::text("lon", "Longitude", "", "Decimal degrees, for example -120.9900. West is negative.", need));
-            if self.sel_adsb {
-                f.push(Field::text("alt", "Antenna altitude", "", "Above sea level, for example 120m or 394ft. MLAT needs it.", true));
+            f.push(Field::text("lat", "Latitude", &d.lat, "Decimal degrees, for example 38.6800. Puts the station on the map (rounded), finds airband channels near you and centers maps.", need));
+            f.push(Field::text("lon", "Longitude", &d.lon, "Decimal degrees, for example -120.9900. West is negative.", need));
+            if self.sel_adsb || self.sel_xng || self.sel_apps.contains("readsb") || self.sel_apps.contains("ultrafeeder") {
+                f.push(Field::text("alt", "Antenna altitude", "", "Above sea level, for example 120m or 394ft. MLAT needs it.", need));
             }
         }
 
@@ -629,7 +718,16 @@ impl App {
                 "Picks the frequencies to listen on.",
             ));
             f.push(Field::choice("dec.sdr", "SDR type", "rtlsdr", vec![opt("rtlsdr", "RTL-SDR"), opt("airspy", "Airspy"), opt("sdrplay", "SDRplay")], ""));
-            f.push(Field::text("dec.station", "Station ID", "", "From your station page on airframes.io. Blank feeds without one.", false));
+            let mut devices = vec![opt("", "Auto · free RTL-SDR")];
+            for (i, s) in d.sdrs.iter().enumerate().filter(|(_, s)| s.kind == "rtlsdr" && s.busy.is_empty()) {
+                devices.push((self.sdr_key(i), format!("{} {}", s.name, s.serial)));
+            }
+            if devices.len() > 1 {
+                for id in &self.sel_dec {
+                    f.push(Field::choice(&format!("device.{id}"), &format!("{id} radio"), "", devices.clone(), "RTL-SDR only. Each classic decoder needs a dedicated device. Leave at Auto to use an available one."));
+                }
+            }
+            f.push(Field::text("dec.station", "Station ident", &d.station, "Classic decoders use the ident from your Airframes station page. UUID and QUIC are available in xng.", false));
         }
 
         f.extend(app_fields);
@@ -642,8 +740,21 @@ impl App {
             vec![opt("no", "Don't send"), opt("yes", "Send it")],
             "Helps fix installs that fail. It holds the installer version, OS, architecture, SDR types, modes and the step that failed; nothing that identifies you or the station.",
         ));
-        f.push(Field { id: "install".into(), label: "Install now".into(), value: String::new(), kind: FKind::Button, help: "Starts the install. You can watch every step, and nothing is removed.".into(), required: false });
+        f.push(Field { id: "preview".into(), label: "Preview plan".into(), value: String::new(), kind: FKind::Button, help: "Check radio assignments, routes and settings with the installer. Nothing is installed. Return here to make changes.".into(), required: false });
+        let returning = self.sel_xng && !self.det.xng.is_empty();
+        f.push(Field { id: "install".into(), label: if returning { "Apply changes" } else { "Install now" }.into(), value: String::new(), kind: FKind::Button, help: if returning { "Updates the station configuration and restarts xng. Existing apps stay installed." } else { "Starts installation. Press P to check the plan without making changes." }.into(), required: false });
 
+        // Keep the draft when the operator returns to the catalog to add an app.
+        for prev in &self.fields {
+            if prev.id.is_empty() { continue; }
+            if let Some(field) = f.iter_mut().find(|field| field.id == prev.id) {
+                if let Some(index) = prev.id.strip_prefix("xng.sdr.").and_then(|n| n.parse::<usize>().ok()) {
+                    field.value = self.sdr_plan(index);
+                } else if field.kind == prev.kind {
+                    field.value.clone_from(&prev.value);
+                }
+            }
+        }
         self.fields = f;
         self.fcur = self.fields.iter().position(|x| x.kind != FKind::Header).unwrap_or(0);
         self.fscroll = 0;
@@ -668,7 +779,7 @@ impl App {
         }
     }
 
-    fn value(&self, id: &str) -> String {
+    pub(crate) fn value(&self, id: &str) -> String {
         self.fields.iter().find(|f| f.id == id).map(|f| f.value.trim().to_string()).unwrap_or_default()
     }
 
@@ -731,6 +842,9 @@ impl App {
             a.extend(["--lat".into(), lat, "--lon".into(), lon]);
         }
         if self.sel_xng {
+            if !self.det.xng.is_empty() {
+                a.push("reconfigure".into());
+            }
             a.push("xng".into());
             match self.value("xng.signin").as_str() {
                 "yes" => a.push("--sign-in".into()),
@@ -739,33 +853,70 @@ impl App {
             }
             let station = self.value("xng.station");
             if !station.is_empty() {
-                if !station.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') || station.len() > 40 {
+                if !station.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') || !(2..=40).contains(&station.len()) {
                     let i = self.fields.iter().position(|f| f.id == "xng.station").unwrap_or(0);
-                    return Err((i, "A station ID uses letters, digits, - and _ only (40 at most).".into()));
+                    return Err((i, "Use 2–40 letters, digits, - or _ for the station name.".into()));
                 }
                 a.extend(["--station-id".into(), station]);
             }
+            let uuid = self.value("xng.uuid").to_ascii_lowercase();
+            if !uuid.is_empty() {
+                if uuid != "legacy" && !valid_station_uuid(&uuid) {
+                    return Err((self.field_index("xng.uuid"), "Use a station UUID (8-4-4-4-12), legacy or blank.".into()));
+                }
+                a.extend(["--station-uuid".into(), uuid]);
+            }
+            a.extend(["--transport".into(), self.value("xng.transport")]);
             let taken: Vec<usize> = self.app_sdr_indexes().into_iter().map(|(i, _)| i).collect();
             let mut modes = Vec::new();
+            let mut changed = false;
+            let mut active = false;
+            let mut auto_airband = false;
+            let mut manual_airband = false;
             for (i, s) in self.det.sdrs.iter().enumerate() {
                 let v = self.value(&format!("xng.sdr.{i}"));
-                if taken.contains(&i) || v.is_empty() || v == s.default_job || v.starts_with("keep-") {
+                if taken.contains(&i) {
+                    if !self.det.xng.is_empty() && !self.saved_mode(i).starts_with("keep-") {
+                        changed |= self.saved_mode(i) != "off";
+                        modes.push(format!("{}=off", self.sdr_key(i)));
+                    }
                     continue;
                 }
-                let mut job = format!("{}={}", self.sdr_key(i), v);
-                if let Some(at) = self.fields.iter().position(|f| f.id == format!("xng.mhz.{i}")) {
-                    let freq = self.fields[at].value.trim();
-                    if !freq.chars().all(|c| c.is_ascii_digit() || c == '.')
-                        || !matches!(freq.parse::<f64>(), Ok(mhz) if mhz > 0.0 && mhz <= 6000.0) {
-                        return Err((at, "Enter the receiver frequency in MHz.".into()));
-                    }
-                    job.push('@');
-                    job.push_str(freq);
+                if v.is_empty() || v.starts_with("keep-") {
+                    continue;
                 }
-                modes.push(job);
+                let at = self.fields.iter().position(|f| f.id == format!("xng.mhz.{i}"))
+                    .unwrap_or_else(|| self.field_index(&format!("xng.sdr.{i}")));
+                let mut jobs = Vec::new();
+                for item in self.sdr_plan(i).split(':') {
+                    let (mode, raw) = item.split_once('@').unwrap_or((item, ""));
+                    if !s.jobs.iter().any(|j| j == mode) && mode != s.default_job && mode != "off" {
+                        return Err((at, format!("Choose a supported mode for {}.", s.name)));
+                    }
+                    let freq = radio::channels(mode, raw).map_err(|msg| (at, msg.to_owned()))?;
+                    auto_airband |= mode == "airband" && freq.is_empty();
+                    manual_airband |= mode == "airband" && !freq.is_empty();
+                    jobs.push(if freq.is_empty() { mode.to_owned() } else { format!("{mode}@{freq}") });
+                }
+                let selected = jobs.join(":");
+                active |= selected != "off";
+                changed |= selected != self.saved_mode(i);
+                // New installs keep implicit defaults so legacy decoder migration
+                // and unsigned airband fallback can still choose the right job.
+                if selected != s.default_job || !self.det.xng.is_empty() {
+                    modes.push(format!("{}={selected}", self.sdr_key(i)));
+                }
             }
-            if !modes.is_empty() {
+            if !active {
+                let id = if self.det.sdrs.is_empty() { "xng.empty" } else { "xng.sdr.0" };
+                return Err((self.field_index(id), "Assign a free SDR to xng or untick xng in the catalog.".into()));
+            }
+            if !modes.is_empty() && (self.det.xng.is_empty() || changed) {
                 a.extend(["--modes".into(), modes.join(",")]);
+            }
+            let airband = self.value("xng.airband");
+            if auto_airband && !manual_airband && !airband.is_empty() {
+                a.extend(["--airband".into(), airband]);
             }
             a.push(if self.value("xng.autoupdate") == "no" { "--no-auto-update".into() } else { "--auto-update".into() });
             if self.value("xng.takeover") == "no" {
@@ -787,6 +938,23 @@ impl App {
         if !self.sel_dec.is_empty() {
             a.extend(self.sel_dec.iter().cloned());
             a.extend(["--method".into(), self.value("dec.method"), "--region".into(), self.value("dec.region"), "--sdr".into(), self.value("dec.sdr")]);
+            let mut devices = Vec::new();
+            let mut used = BTreeSet::new();
+            for id in &self.sel_dec {
+                let field = format!("device.{id}");
+                let device = self.value(&field);
+                if device.is_empty() { continue; }
+                if self.value("dec.sdr") != "rtlsdr" {
+                    return Err((self.field_index(&field), "Use Auto for non-RTL decoders.".into()));
+                }
+                if !used.insert(device.clone()) || self.app_sdr_indexes().iter().any(|(i, _)| self.sdr_key(*i) == device) {
+                    return Err((self.field_index(&field), "Choose a separate radio for each decoder.".into()));
+                }
+                devices.push(format!("{id}={device}"));
+            }
+            if !devices.is_empty() {
+                a.extend(["--device".into(), devices.join(",")]);
+            }
             let station = self.value("dec.station");
             if !station.is_empty() && !self.sel_xng {
                 a.extend(["--station-id".into(), station]);
@@ -858,6 +1026,7 @@ impl App {
                 a.extend(["--set".into(), format!("{}.{}={}", id, cf.key, v)]);
             }
         }
+        crate::feeds::append(self, &mut a)?;
         Ok(a)
     }
 
@@ -883,16 +1052,7 @@ impl App {
             f.value = opts[(i + delta).rem_euclid(opts.len() as i32) as usize].0.clone();
             if let Some(index) = f.id.strip_prefix("xng.sdr.") {
                 let key = format!("xng.mhz.{index}");
-                let channel = match f.value.as_str() {
-                    "aero-l" => Some(("", "Enter the Aero L-band channel at your site, in MHz.")),
-                    "aero-c" => Some(("", "Enter the frequency at the SDR after downconversion, in MHz.")),
-                    "dme" => Some(("", "Enter the DME carrier in MHz, from 962 to 1213.")),
-                    "vor" => Some(("", "Enter the local VOR frequency in MHz, for example 113.2.")),
-                    "ils" => Some(("", "Enter the ILS localizer or glideslope in MHz, for example 110.3.")),
-                    "rid-bt" => Some(("2402", "Choose 2402, 2426 or 2480 MHz.")),
-                    "drone-rf" => Some(("2440", "Center of the 20 MHz capture.")),
-                    _ => None,
-                };
+                let channel = radio::channel_help(&f.value);
                 let at = self.fcur + 1;
                 if self.fields.get(at).is_some_and(|f| f.id == key) {
                     self.fields.remove(at);
@@ -923,8 +1083,8 @@ impl App {
         self.raw.clear();
         self.steps.clear();
         self.exit = None;
-        // A status report isn't an install: it leaves the result alone
-        self.run_counts = args.first().map(|a| a != "status").unwrap_or(true);
+        self.preview = args.first().is_some_and(|arg| arg == "plan");
+        self.run_counts = !matches!(args.first().map(String::as_str), Some("status" | "catalog" | "plan"));
         self.log_up = 0;
         self.log_path.clear();
         self.run_title = title.to_string();
@@ -976,8 +1136,8 @@ impl App {
                 self.result = code;
             }
             self.run_secs = self.run_started.elapsed().as_secs();
-            self.save_log();
-        } else if self.last_keepalive.elapsed().as_secs() >= 60 {
+            if !self.preview { self.save_log(); }
+        } else if self.run_counts && self.last_keepalive.elapsed().as_secs() >= 60 {
             self.last_keepalive = Instant::now();
             std::thread::spawn(engine::sudo_keepalive);
         }
@@ -1005,11 +1165,38 @@ impl App {
         }
     }
 
+    fn upgrade_target(&self) -> Option<&str> {
+        match &self.items[self.cursor].kind {
+            Kind::Xng if !self.det.xng.is_empty() => Some("xng"),
+            Kind::Decoder(id) | Kind::App(id) if self.det.profiles.contains(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    fn confirm_upgrade(&mut self, id: &str) {
+        self.confirm = Some(Confirm {
+            text: format!("Update {id} using its saved settings? The service may restart."),
+            action: ConfirmAction::Run {
+                title: format!("Updating {id}"),
+                args: vec!["-y".into(), "--no-report".into(), "update".into(), id.into()],
+                sudo: true,
+            },
+        });
+    }
+
     fn do_action(&mut self, a: Action) {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<String>>();
         match a {
             Action::Status => self.request_run("Status report", s(&["status"]), false),
-            Action::Update => self.request_run("Updating xng", s(&["-y", "--no-report", "update"]), true),
+            Action::Catalog => self.request_run("Checking catalog", s(&["catalog", "check"]), false),
+            Action::Reconfigure => {
+                self.sel_xng = true;
+                self.sel_dec.clear();
+                self.build_fields();
+                self.message.clear();
+                self.screen = Screen::Config;
+            }
+            Action::Update => self.confirm_upgrade("xng"),
             Action::Fix => self.request_run("Finding and fixing problems", s(&["-y", "--no-report", "fix"]), true),
             Action::SignIn => self.request_run("Signing in to Airframes", s(&["--no-report", "sign-in"]), true),
             Action::AutoUpdate(on) => self.request_run("Weekly updates", s(&["auto-update", if on { "on" } else { "off" }]), true),
@@ -1037,6 +1224,7 @@ impl App {
                 KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => match c.action {
                     ConfirmAction::Run { title, args, sudo } => self.request_run(&title, args, sudo),
                     ConfirmAction::Kill => self.kill(),
+                    ConfirmAction::Rescan => self.rescan = true,
                 },
                 _ => {}
             }
@@ -1054,8 +1242,47 @@ impl App {
             self.quit = true;
             return;
         }
+        if let Some(mut query) = self.search.take() {
+            match k.code {
+                KeyCode::Esc | KeyCode::Enter => { self.message.clear(); return; }
+                KeyCode::Backspace => { query.pop(); }
+                KeyCode::Char(c) if !c.is_control() => query.push(c),
+                _ => {}
+            }
+            self.search = Some(query);
+            let hits = self.search_hits();
+            let idx = hits.iter().position(|i| *i == self.cursor).unwrap_or(0);
+            let pos = match k.code {
+                KeyCode::Down => (idx + 1) % hits.len().max(1),
+                KeyCode::Up => idx.checked_sub(1).unwrap_or(hits.len().saturating_sub(1)),
+                _ => 0,
+            };
+            if let Some(hit) = hits.get(pos) { self.cursor = *hit; }
+            return;
+        }
+        self.message.clear();
         match k.code {
             KeyCode::Char('q') | KeyCode::Esc => self.quit = true,
+            KeyCode::Char('/') => self.search = Some(String::new()),
+            KeyCode::F(5) if !self.fields.is_empty() => {
+                self.confirm = Some(Confirm { text: "Discard these draft settings and rescan the receiver?".into(), action: ConfirmAction::Rescan });
+            }
+            KeyCode::F(5) => self.rescan = true,
+            KeyCode::Char('u' | 'U') => {
+                if let Some(id) = self.upgrade_target().map(str::to_owned) {
+                    self.confirm_upgrade(&id);
+                }
+            }
+            KeyCode::Char('c') => self.do_action(Action::Catalog),
+            KeyCode::Char('s') => self.do_action(Action::Status),
+            KeyCode::Char('r') if !self.det.xng.is_empty() => self.do_action(Action::Reconfigure),
+            KeyCode::Tab | KeyCode::BackTab => {
+                let delta = if k.code == KeyCode::Tab { 1 } else { -1 };
+                for _ in 0..self.items.len() {
+                    self.step_cursor(delta);
+                    if self.cursor > 0 && self.items[self.cursor - 1].kind == Kind::Header { break; }
+                }
+            }
             KeyCode::Up | KeyCode::Char('k') => self.step_cursor(-1),
             KeyCode::Down | KeyCode::Char('j') => self.step_cursor(1),
             KeyCode::PageUp => (0..8).for_each(|_| self.step_cursor(-1)),
@@ -1097,7 +1324,28 @@ impl App {
         }
     }
 
+    fn search_hits(&self) -> Vec<usize> {
+        let q = self.search.as_deref().unwrap_or("").to_lowercase();
+        self.items.iter().enumerate().filter_map(|(i, it)| {
+            let id = match &it.kind { Kind::App(id) => id.as_str(), _ => "" };
+            (it.kind != Kind::Header && (it.title.to_lowercase().contains(&q) || id.contains(&q))).then_some(i)
+        }).collect()
+    }
+
     fn key_config(&mut self, k: KeyEvent, ctrl_c: bool) {
+        if let Some(mut picker) = self.picker.take() {
+            match picker.key(k.code) {
+                radio::ResultKey::Continue if !ctrl_c => self.picker = Some(picker),
+                radio::ResultKey::Apply(value) => {
+                    self.fields[self.fcur].value = value;
+                    if self.fields.get(self.fcur + 1).is_some_and(|f| f.id.starts_with("xng.mhz.")) {
+                        self.fields.remove(self.fcur + 1);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         if let Some(mut buf) = self.editing.take() {
             match k.code {
                 KeyCode::Enter | KeyCode::Down | KeyCode::Tab => {
@@ -1128,13 +1376,36 @@ impl App {
         }
         self.message.clear();
         let kind = self.fields[self.fcur].kind.clone();
+        if let Some(i) = self.fields[self.fcur].id.strip_prefix("xng.sdr.").and_then(|id| id.parse::<usize>().ok()) {
+            if matches!(k.code, KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right | KeyCode::Char('h' | 'l')) {
+                if let Some((_, owner)) = self.app_sdr_indexes().iter().find(|(index, _)| *index == i) {
+                    self.message = format!("Choose a different SDR for {owner} first.");
+                    return;
+                }
+                if matches!(k.code, KeyCode::Enter | KeyCode::Char(' ')) {
+                    if let FKind::Choice(opts) = kind {
+                        let jobs = opts.into_iter().map(|(job, _)| job).collect();
+                        self.picker = Some(radio::Picker::new(&self.fields[self.fcur].label, jobs, &self.sdr_plan(i)));
+                    }
+                    return;
+                }
+            }
+        }
         match k.code {
             KeyCode::Esc | KeyCode::Char('q') => self.screen = Screen::Home,
             KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => self.step_field(-1),
             KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => self.step_field(1),
             KeyCode::Left | KeyCode::Char('h') => self.cycle(-1),
             KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ') if kind != FKind::Text && kind != FKind::Button => self.cycle(1),
-            KeyCode::Char('i') if kind != FKind::Text => self.install(),
+            KeyCode::Char('i') if kind != FKind::Text => self.fcur = self.fields.len() - 1,
+            KeyCode::Char('p') if kind != FKind::Text => self.preview_plan(),
+            KeyCode::PageDown | KeyCode::PageUp => {
+                let delta = if k.code == KeyCode::PageDown { 1 } else { -1 };
+                for _ in 0..self.fields.len() {
+                    self.step_field(delta);
+                    if self.fcur > 0 && self.fields[self.fcur - 1].kind == FKind::Header { break; }
+                }
+            }
             KeyCode::End => self.fcur = self.fields.len() - 1,
             KeyCode::Home => {
                 self.fcur = 0;
@@ -1143,6 +1414,7 @@ impl App {
             KeyCode::Enter => match kind {
                 FKind::Text => self.editing = Some(self.fields[self.fcur].value.clone()),
                 FKind::Choice(_) => self.cycle(1),
+                FKind::Button if self.fields[self.fcur].id == "preview" => self.preview_plan(),
                 FKind::Button => self.install(),
                 FKind::Header => {}
             },
@@ -1155,8 +1427,33 @@ impl App {
         }
     }
 
+    fn preview_plan(&mut self) {
+        match self.build_args() {
+            Ok(mut args) => {
+                args.insert(0, "plan".into());
+                self.request_run("Preview · no changes", args, false);
+            }
+            Err((i, msg)) => {
+                self.fcur = i;
+                self.message = msg;
+            }
+        }
+    }
+
     fn install(&mut self) {
         match self.build_args() {
+            Ok(args) if self.sel_apps.iter().chain(self.sel_dec.iter()).any(|id| self.det.profiles.contains(id)) => {
+                self.confirm = Some(Confirm {
+                    text: "Replace saved client settings and feeds with this plan? Services may restart.".into(),
+                    action: ConfirmAction::Run { title: "Applying station plan".into(), args, sudo: true },
+                });
+            }
+            Ok(args) if args.iter().any(|arg| arg == "reconfigure") => {
+                self.confirm = Some(Confirm {
+                    text: "Apply these changes and restart the xng station?".into(),
+                    action: ConfirmAction::Run { title: "Reconfiguring xng".into(), args, sudo: true },
+                });
+            }
             Ok(args) => self.request_run("Installing", args, true),
             Err((i, msg)) => {
                 self.fcur = i;
@@ -1185,16 +1482,16 @@ impl App {
             KeyCode::Char('q') => self.quit = true,
             _ if ctrl_c => self.quit = true,
             KeyCode::Enter | KeyCode::Esc => {
-                // Back to the start with a fresh look at the machine
-                let det = self.engine.detect();
-                self.sel_xng = false;
-                self.sel_adsb = false;
-                self.sel_dec.clear();
-                self.sel_apps.clear();
-                self.det = det;
-                self.build_items();
-                self.cursor = self.items.iter().position(|i| i.kind == Kind::Action(Action::Status)).unwrap_or(1);
-                self.screen = Screen::Home;
+                if self.preview {
+                    self.screen = Screen::Config;
+                    self.message = if self.exit == Some(0) { "Plan checked. No changes made." } else { "Adjust settings and preview again." }.into();
+                    return;
+                }
+                if !self.run_counts {
+                    self.screen = Screen::Home;
+                    return;
+                }
+                self.rescan = true;
             }
             _ => {}
         }
@@ -1204,6 +1501,7 @@ impl App {
 
     pub fn draw(&mut self, f: &mut Frame) {
         let area = f.area();
+        f.render_widget(Block::default().style(Style::default().bg(theme::navy())), area);
         if area.width < 60 || area.height < 16 {
             let p = Paragraph::new("The window is too small for the installer.\nMake it at least 60 by 16, or run it with --plain.")
                 .alignment(Alignment::Center)
@@ -1211,8 +1509,12 @@ impl App {
             f.render_widget(p, area);
             return;
         }
-        let [head, body, foot] = Layout::vertical([Constraint::Length(3), Constraint::Min(5), Constraint::Length(2)]).areas(area);
+        let [head, body, foot] = Layout::vertical([Constraint::Length(2), Constraint::Min(5), Constraint::Length(2)]).areas(area);
         self.draw_header(f, head);
+        if let Some(picker) = &self.picker {
+            picker.draw(f, Rect { height: body.height + foot.height, ..body });
+            return;
+        }
         match self.screen {
             Screen::Home => self.draw_home(f, body),
             Screen::Config => self.draw_config(f, body),
@@ -1241,10 +1543,12 @@ impl App {
     }
 
     fn draw_header(&self, f: &mut Frame, area: Rect) {
-        let t = self.started.elapsed().as_secs_f32();
+        let t = if self.running() { self.started.elapsed().as_secs_f32() } else { 0.0 };
         let crumb = match self.screen {
             Screen::Home => "Choose what to set up",
-            Screen::Config => "Settings",
+            Screen::Config if self.picker.is_some() => "Modes and channels",
+            Screen::Config if self.fields[self.fcur].kind == FKind::Button => "Review station",
+            Screen::Config => "Station settings",
             Screen::Run => self.run_title.as_str(),
         };
         let left = Line::from(vec![
@@ -1258,7 +1562,7 @@ impl App {
         f.render_widget(Paragraph::new(left), Rect { height: 1, ..area });
         let d = &self.det;
         if !d.os.is_empty() && area.width > 90 {
-            let right = format!("{} {} · {} ", d.distro, d.arch, d.hostname);
+            let right = format!("{} {} · {} ", d.distro, d.arch, d.hostname).chars().take(area.width.saturating_sub(60) as usize).collect::<String>();
             f.render_widget(Paragraph::new(Span::styled(right, Style::default().fg(theme::dim()))).alignment(Alignment::Right), Rect { height: 1, ..area });
         }
         intro::spectrum(f.buffer_mut(), Rect { y: area.y + 1, height: 1, ..area }, t);
@@ -1267,17 +1571,35 @@ impl App {
     fn draw_footer(&self, f: &mut Frame, area: Rect) {
         let key = |k: &str, what: &str| {
             vec![
-                Span::styled(format!(" {k} "), Style::default().fg(theme::navy()).bg(theme::faint()).add_modifier(Modifier::BOLD)),
-                Span::styled(format!(" {what}   "), Style::default().fg(theme::dim())),
+                Span::styled(format!(" {k} "), Style::default().fg(theme::navy()).bg(theme::cyan()).add_modifier(Modifier::BOLD)),
+                Span::styled(format!(" {what}  "), Style::default().fg(theme::text())),
             ]
         };
         let mut spans: Vec<Span> = Vec::new();
+        let mut hint = String::new();
         match self.screen {
+            Screen::Home if self.search.is_some() => {
+                hint = format!(" Find   /{}▏   {} matches", self.search.as_deref().unwrap_or(""), self.search_hits().len());
+                spans.extend(key("↑↓", "match"));
+                spans.extend(key("enter", "jump"));
+                spans.extend(key("esc", "close"));
+            }
             Screen::Home => {
+                hint = if self.det.xng.is_empty() { " C  Catalog    S  Status    F5  Rescan    Tab  Next group" }
+                    else { " R  Reconfigure   C  Catalog   S  Status   F5  Rescan   Tab  Groups" }.into();
                 spans.extend(key("↑↓", "move"));
-                spans.extend(key("space", "tick"));
+                if !matches!(self.items[self.cursor].kind, Kind::Action(_)) {
+                    spans.extend(key("space", "tick"));
+                }
                 let n = self.selected_count();
-                spans.extend(key("enter", &if n > 0 { format!("continue with {n}") } else { "choose".to_string() }));
+                let enter = if matches!(self.items[self.cursor].kind, Kind::Action(_)) { "open".into() }
+                    else if n > 0 { format!("continue with {n}") } else { "choose".into() };
+                spans.extend(key("enter", &enter));
+                if self.upgrade_target().is_some() {
+                    spans.extend(key("u", "update"));
+                    hint = " U  Update with saved settings    C  Check catalog    S  Status".into();
+                }
+                spans.extend(key("/", "find"));
                 if matches!(&self.items[self.cursor].kind, Kind::App(id) if self.det.app_how.contains_key(id)) {
                     spans.extend(key("d", "remove"));
                 }
@@ -1286,18 +1608,31 @@ impl App {
             Screen::Config => {
                 if self.editing.is_some() {
                     spans.extend(key("enter", "keep"));
+                    spans.extend(key("ctrl+u", "clear"));
                     spans.extend(key("esc", "cancel"));
                 } else {
+                    hint = " PgUp/PgDn  Change section    End  Review".into();
                     spans.extend(key("↑↓", "move"));
                     match self.fields[self.fcur].kind {
                         FKind::Text => {
-                            spans.extend(key("type", "to change"));
-                            spans.extend(key("end", "go to Install"));
+                            spans.extend(key("enter", "edit"));
+                            spans.extend(key("end", "review"));
                         }
-                        FKind::Button => spans.extend(key("enter", "install")),
+                        FKind::Button => {
+                            if self.fields[self.fcur].id == "preview" {
+                                spans.extend(key("enter", "preview"));
+                            } else {
+                                spans.extend(key("enter", "apply"));
+                                spans.extend(key("p", "preview"));
+                            }
+                        }
+                        _ if self.fields[self.fcur].id.starts_with("xng.sdr.") => {
+                            spans.extend(key("enter", "modes + MHz"));
+                            spans.extend(key("←→", "preset"));
+                        }
                         _ => {
                             spans.extend(key("←→", "change"));
-                            spans.extend(key("i", "install"));
+                            spans.extend(key("p", "preview"));
                         }
                     }
                     spans.extend(key("esc", "back"));
@@ -1308,12 +1643,13 @@ impl App {
                 if self.running() {
                     spans.extend(key("q", "stop"));
                 } else {
-                    spans.extend(key("enter", "back to the start"));
+                    spans.extend(key("enter", if self.preview { "back to settings" } else { "back to the start" }));
                     spans.extend(key("q", "quit"));
                 }
             }
         }
-        let msg = Line::from(Span::styled(format!(" {}", self.message), Style::default().fg(theme::amber())));
+        let msg = if self.message.is_empty() { Line::from(Span::styled(hint, Style::default().fg(theme::dim()))) }
+            else { Line::from(Span::styled(format!(" {}", self.message), Style::default().fg(theme::amber()))) };
         f.render_widget(Paragraph::new(vec![msg, Line::from(spans)]), area);
     }
 
@@ -1327,8 +1663,8 @@ impl App {
     }
 
     fn draw_home(&mut self, f: &mut Frame, area: Rect) {
-        let [left, right] = Layout::horizontal([Constraint::Percentage(48), Constraint::Percentage(52)]).areas(area);
-        let block = Self::panel("Set up");
+        let [left, right] = Layout::horizontal([Constraint::Percentage(49), Constraint::Percentage(51)]).areas(area);
+        let block = Self::panel(&format!("Station catalog · {} selected", self.selected_count()));
         let inner = block.inner(left);
         f.render_widget(block, left);
         let rows = inner.height as usize;
@@ -1351,7 +1687,7 @@ impl App {
                 (_, true) => "[✓]",
                 (_, false) => "[ ]",
             };
-            let base = if here { Style::default().fg(theme::navy()).bg(theme::amber()).add_modifier(Modifier::BOLD) } else { Style::default().fg(theme::text()) };
+            let base = if here { Style::default().fg(theme::navy()).bg(theme::cyan()).add_modifier(Modifier::BOLD) } else { Style::default().fg(theme::text()) };
             let mark_style = if here {
                 base
             } else if sel {
@@ -1369,29 +1705,30 @@ impl App {
                 Style::default().fg(theme::amber())
             };
             let w = inner.width as usize;
-            let title: String = it.title.chars().take(w.saturating_sub(6 + it.tag.chars().count() + 1)).collect();
-            let pad = w.saturating_sub(5 + title.chars().count() + it.tag.chars().count());
+            let tag = if it.title.chars().count() + it.tag.chars().count() + 7 > w { "" } else { it.tag.as_str() };
+            let title: String = it.title.chars().take(w.saturating_sub(5 + tag.chars().count())).collect();
+            let pad = w.saturating_sub(5 + title.chars().count() + tag.chars().count());
             lines.push(Line::from(vec![
                 Span::styled(if here { "❯" } else { " " }, base),
                 Span::styled(mark, mark_style),
                 Span::styled(format!(" {title}"), base),
                 Span::styled(" ".repeat(pad), base),
-                Span::styled(it.tag.clone(), tag_style),
+                Span::styled(tag.to_string(), tag_style),
             ]));
         }
         f.render_widget(Paragraph::new(lines), inner);
 
-        let [detail, machine] = Layout::vertical([Constraint::Min(6), Constraint::Length((self.det.sdrs.len() as u16 + 6).min(area.height / 2))]).areas(right);
+        let [detail, machine] = Layout::vertical([Constraint::Min(6), Constraint::Length((self.det.sdrs.len() as u16 + 8).min(area.height / 2))]).areas(right);
         let (title, body) = self.detail();
         f.render_widget(Paragraph::new(body).wrap(Wrap { trim: true }).block(Self::panel(&title)), detail);
-        f.render_widget(Paragraph::new(self.machine()).wrap(Wrap { trim: false }).block(Self::panel("This machine")), machine);
+        f.render_widget(Paragraph::new(self.machine()).wrap(Wrap { trim: false }).block(Self::panel(&format!("Receiver · {} SDRs", self.det.sdrs.len()))), machine);
     }
 
     fn machine(&self) -> Vec<Line<'static>> {
         let d = &self.det;
         let label = |s: &str| Span::styled(format!("{s:<9}"), Style::default().fg(theme::dim()));
         let val = |s: String| Span::styled(s, Style::default().fg(theme::text()));
-        let mut lines = vec![Line::from(vec![label("System"), val(format!("{} {} ({})", d.os, d.arch, d.distro))])];
+        let mut lines = Vec::new();
         if d.sdrs.is_empty() {
             lines.push(Line::from(vec![label("SDRs"), Span::styled("none found on USB", Style::default().fg(theme::amber()))]));
         }
@@ -1399,14 +1736,20 @@ impl App {
             let mut spans = vec![label(if i == 0 { "SDRs" } else { "" }), Span::styled("● ", Style::default().fg(theme::green())), val(format!("{} {}", s.name, s.serial))];
             if !s.busy.is_empty() {
                 spans.push(Span::styled(format!("  in use by {}", s.busy), Style::default().fg(theme::amber())));
+            } else if let Some(usb) = d.usb.get(&i) {
+                spans.push(Span::styled(format!("  {usb}"), Style::default().fg(theme::dim())));
             }
             lines.push(Line::from(spans));
+        }
+        for note in &d.hardware_notes {
+            lines.push(Line::from(Span::styled(format!("! {note}"), Style::default().fg(theme::amber()))));
         }
         let xng = if d.xng.is_empty() { "not installed".to_string() } else { format!("{} ({}), {}", d.xng_version, d.xng, d.xng_state) };
         lines.push(Line::from(vec![label("xng"), val(xng)]));
         if !d.station.is_empty() {
             lines.push(Line::from(vec![label("Station"), val(d.station.clone())]));
         }
+        lines.push(Line::from(vec![label("System"), val(format!("{} {} ({})", d.os, d.arch, d.distro))]));
         if !d.signin.is_empty() {
             lines.push(Line::from(vec![label("Account"), val(d.signin.clone())]));
         }
@@ -1428,21 +1771,25 @@ impl App {
         let title;
         match &it.kind {
             Kind::Xng => {
-                title = "xng station".to_string();
-                out.push(p("One program for every SDR here. xng decodes ACARS, VDL2, HFDL, AIS, airband voice, ADS-B, UAT, Iridium, radiosondes, paging, rail, LoRa meshes, drones and more: 43 modes in all."));
-                out.push(Line::default());
-                out.push(p("The installer gives each SDR a job, feeds Airframes under one station ID, installs xng as a service and checks that it is decoding. xng's own dashboard (live map, messages, airband audio) runs on port 8080."));
-                out.push(Line::default());
-                out.push(fact("Feeds", "Airframes (ACARS, VDL2, HFDL, AIS, airband, ...)".into()));
-                out.push(fact("Installs", "native package, or Docker where there is none".into()));
-                if !self.det.xng.is_empty() {
-                    out.push(Line::default());
-                    out.push(dim("It is already installed here. Ticking it sets the station up again with new choices; your sign-in is kept.".into()));
+                title = if self.det.xng.is_empty() { "Start with xng" } else { "Your xng station" }.to_string();
+                if self.det.sdrs.is_empty() {
+                    out.push(p("Connect an SDR, then press F5 to scan again. Other apps can be set up independently."));
+                } else if self.det.xng.is_empty() {
+                    out.push(p("Press Enter to set up xng. Choose compatible modes and channels on each radio, then check your plan."));
+                } else {
+                    out.push(p("Press R to edit this station. Check for updates with C or inspect reception with S."));
+                    out.push(fact("Name", self.det.station.clone()));
+                    if !self.det.station_uuid.is_empty() { out.push(fact("UUID", self.det.station_uuid.clone())); }
                 }
+                out.push(Line::default());
+                out.push(fact("Feeds", "Airframes · QUIC first by default".into()));
+                out.push(fact("Modes", "ACARS, VDL2, HFDL, AIS, ADS-B, airband, satellite and more".into()));
+                out.push(Line::default());
+                out.push(dim("Use Space to add apps. Choose a classic decoder to set it up in place of xng.".into()));
             }
             Kind::Adsb => {
                 title = "ADS-B for partners".to_string();
-                out.push(p("Airframes doesn't ingest ADS-B itself. This feeds your 1090 MHz data to its partners Airplanes.Live and Plane Watch, with MLAT."));
+                out.push(p("Send 1090 MHz data to Airplanes.Live with MLAT. Add a Plane.Watch key for a second feed. Airframes receives other signals directly."));
                 out.push(Line::default());
                 out.push(p("It uses the ADS-B decoder already running here (xng, readsb, PiAware, ...) or installs readsb when there is none."));
                 out.push(Line::default());
@@ -1458,6 +1805,10 @@ impl App {
             Kind::App(id) => {
                 let a = self.app(id).unwrap();
                 title = a.name.clone();
+                if self.det.profiles.contains(id) {
+                    out.push(p("U updates with saved settings. Selecting this app for setup replaces its settings and feeds."));
+                    out.push(Line::default());
+                }
                 out.push(p(&a.description));
                 out.push(Line::default());
                 if !a.web_port.is_empty() {
@@ -1497,6 +1848,8 @@ impl App {
             Kind::Action(a) => {
                 let (t, text) = match a {
                     Action::Status => ("Status report", "Checks the station and prints a report you can paste when asking for help. It holds no passwords or tokens, and changes nothing."),
+                    Action::Catalog => ("Check catalog", "Compare the installer and installed versions against the published catalog. No software is changed."),
+                    Action::Reconfigure => ("Reconfigure xng", "Edit saved station identity, radios, channels and routes. Existing apps stay installed until you remove them."),
                     Action::Update => ("Update xng", "Moves xng to the latest release and keeps its configuration."),
                     Action::Fix => ("Find and fix problems", "Looks for the common ones and repairs them: xng stopped or failed, SDR permissions, the TV tuner driver holding an SDR, a wrong clock, an SDR whose serial changed, the weekly update."),
                     Action::SignIn => ("Sign in", "Signs in to Airframes with a code on the website and puts this station on your account."),
@@ -1514,8 +1867,8 @@ impl App {
     }
 
     fn draw_config(&mut self, f: &mut Frame, area: Rect) {
-        let [left, right] = Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)]).areas(area);
-        let block = Self::panel("Settings");
+        let [left, right] = Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)]).areas(area);
+        let block = Self::panel(&format!("Settings · {} / {}", self.fcur + 1, self.fields.len()));
         let inner = block.inner(left);
         f.render_widget(block, left);
         let rows = inner.height as usize;
@@ -1527,7 +1880,7 @@ impl App {
         }
         let taken = self.app_sdr_indexes();
         let w = inner.width as usize;
-        let label_w = (w * 40 / 100).clamp(16, 30);
+        let label_w = (w * 45 / 100).clamp(14, 30);
         let mut lines: Vec<Line> = Vec::new();
         let mut cursor_at: Option<(u16, u16)> = None;
         for (i, fd) in self.fields.iter().enumerate().skip(self.fscroll).take(rows) {
@@ -1551,7 +1904,9 @@ impl App {
                         spans.push(Span::styled(format!("  used by {owner}"), Style::default().fg(theme::dim())));
                     } else if here && self.editing.is_some() {
                         let buf = self.editing.clone().unwrap_or_default();
-                        let shown: String = buf.chars().rev().take(room).collect::<Vec<_>>().into_iter().rev().collect();
+                        let shown: String = if fd.secret() { "•".repeat(buf.chars().count().min(room)) } else {
+                            buf.chars().rev().take(room).collect::<Vec<_>>().into_iter().rev().collect()
+                        };
                         cursor_at = Some((inner.x + 2 + label_w as u16 + shown.chars().count() as u16, inner.y + lines.len() as u16));
                         spans.push(Span::styled(format!("{shown:<room$}"), Style::default().fg(theme::text()).bg(theme::faint())));
                     } else if let FKind::Choice(opts) = &fd.kind {
@@ -1563,10 +1918,10 @@ impl App {
                         spans.push(Span::styled(if many && here { " ›" } else { "" }, Style::default().fg(theme::dim())));
                     } else {
                         let v = fd.shown();
-                        let secret = fd.id.ends_with("pwkey") || fd.id.ends_with("API_KEY") || fd.id.ends_with("PASSWORD");
                         let (text, st) = if v.is_empty() {
-                            (if fd.required { "needed".to_string() } else { "–".to_string() }, Style::default().fg(if fd.required { theme::amber() } else { theme::faint() }))
-                        } else if secret {
+                            let empty = if fd.required { "required" } else if matches!(fd.id.as_str(), "xng.uuid" | "xng.station") { "auto" } else { "optional" };
+                            (empty.to_string(), Style::default().fg(if fd.required { theme::amber() } else { theme::dim() }))
+                        } else if fd.secret() {
                             ("•".repeat(v.chars().count().min(room)), Style::default().fg(theme::text()))
                         } else {
                             (v.chars().take(room).collect(), Style::default().fg(theme::text()))
@@ -1584,9 +1939,22 @@ impl App {
         }
 
         let fd = &self.fields[self.fcur];
+        if fd.kind == FKind::Button {
+            self.draw_review(f, right);
+            return;
+        }
         let mut help: Vec<Line> = vec![Line::from(Span::styled(fd.help.clone(), Style::default().fg(theme::text())))];
+        if fd.id == "xng.uuid" && !fd.value.is_empty() {
+            help.insert(0, Line::from(Span::styled(fd.value.clone(), Style::default().fg(theme::cyan()))));
+        }
+        if fd.id.starts_with("xng.sdr.") {
+            help.insert(0, Line::from(Span::styled(fd.shown(), Style::default().fg(theme::cyan()))));
+            for note in &self.det.hardware_notes {
+                help.push(Line::from(Span::styled(note.clone(), Style::default().fg(theme::amber()))));
+            }
+        }
         if let FKind::Choice(opts) = &fd.kind {
-            if opts.len() > 1 {
+            if opts.len() > 1 && !fd.id.starts_with("xng.sdr.") {
                 help.push(Line::default());
                 // Keep the chosen option in view when the list is long
                 let room = (right.height.saturating_sub(self.selected_count() as u16 + 9) as usize).max(3);
@@ -1598,7 +1966,7 @@ impl App {
                 }
             }
         }
-        let [help_area, sum_area] = Layout::vertical([Constraint::Min(5), Constraint::Length(self.selected_count() as u16 + 2)]).areas(right);
+        let [help_area, sum_area] = Layout::vertical([Constraint::Min(5), Constraint::Length((self.selected_count() as u16 + 2).min(area.height / 3))]).areas(right);
         f.render_widget(Paragraph::new(help).wrap(Wrap { trim: true }).block(Self::panel(&fd.label.clone())), help_area);
         let mut sum: Vec<Line> = Vec::new();
         let dot = |s: String| Line::from(vec![Span::styled("● ", Style::default().fg(theme::green())), Span::styled(s, Style::default().fg(theme::text()))]);
@@ -1619,7 +1987,56 @@ impl App {
                 None => format!("{name} · left out"),
             }));
         }
-        f.render_widget(Paragraph::new(sum).block(Self::panel("Installing")), sum_area);
+        f.render_widget(Paragraph::new(sum).block(Self::panel("Selected")), sum_area);
+    }
+
+    fn draw_review(&self, f: &mut Frame, area: Rect) {
+        let mut lines = Vec::new();
+        let mut row = |label: &str, value: String| {
+            lines.push(Line::from(vec![
+                Span::styled(format!("{label:<10}"), Style::default().fg(theme::dim())),
+                Span::styled(value, Style::default().fg(theme::text())),
+            ]));
+        };
+        let args = self.build_args();
+        if self.sel_xng {
+            let ident = self.value("xng.station");
+            row("Station", if ident.is_empty() { "automatic name".into() } else { ident });
+            let uuid = self.value("xng.uuid");
+            row("Identity", if uuid.is_empty() {
+                if self.det.station_uuid.is_empty() { "automatic" } else { "keep UUID" }.into()
+            } else if uuid == "legacy" { "legacy idents".into() } else { format!("UUID {}…", uuid.chars().take(8).collect::<String>()) });
+            row("Airframes", self.value("xng.transport"));
+            let held = self.app_sdr_indexes();
+            for (i, _) in self.det.sdrs.iter().enumerate() {
+                let job = held.iter().find(|(index, _)| *index == i).map(|(_, name)| name.clone())
+                    .unwrap_or_else(|| radio::display(&self.sdr_plan(i)));
+                row(&self.sdr_key(i), job);
+            }
+            if self.det.sdrs.is_empty() { row("Radios", "No SDR plugged in".into()); }
+            row("Weekly", self.value("xng.autoupdate"));
+        }
+        if self.sel_adsb {
+            row("Partners", if self.value("adsb.pwkey").is_empty() { "Airplanes.Live" } else { "Airplanes.Live, Plane.Watch" }.into());
+        }
+        for id in &self.sel_dec { row("Decoder", id.clone()); }
+        for id in &self.sel_apps { row(self.app_runs(id).unwrap_or("skipped"), id.clone()); }
+        if let Ok(args) = &args {
+            if let Some(route) = args.windows(2).find(|a| a[0] == "--feeds") {
+                row("Routes", route[1].replace(',', ", "));
+            }
+        }
+        row("Report", self.value("report"));
+        let mut detail = vec![Line::from(Span::styled(self.fields[self.fcur].help.clone(), Style::default().fg(theme::cyan())))];
+        if let Err((_, message)) = args {
+            detail.insert(0, Line::from(Span::styled(message, Style::default().fg(theme::amber()))));
+        }
+        if self.value("xng.takeover") == "yes" {
+            detail.push(Line::from(Span::styled("Existing decoders will stop.", Style::default().fg(theme::amber()))));
+        }
+        detail.push(Line::default());
+        detail.extend(lines);
+        f.render_widget(Paragraph::new(detail).wrap(Wrap { trim: true }).block(Self::panel("Review")), area);
     }
 
     fn draw_run(&mut self, f: &mut Frame, area: Rect) {
@@ -1652,6 +2069,7 @@ impl App {
         }
         let (title, color) = match self.exit {
             None => (format!("{spin} {}", self.run_title), theme::amber()),
+            Some(0) if self.preview => ("✓ Plan checked · no changes made".to_string(), theme::green()),
             Some(0) => ("✓ Finished".to_string(), theme::green()),
             Some(c) => (format!("✗ Stopped with an error (exit {c})"), theme::red()),
         };

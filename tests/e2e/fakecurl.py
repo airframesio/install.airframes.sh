@@ -38,6 +38,9 @@ if url and url.startswith("http://127.0.0.1") and "/api/state" in url:
     if os.path.exists("/tmp/fake/state.json"):
         sys.stdout.write(open("/tmp/fake/state.json").read()); sys.exit(0)
     sys.exit(7)
+if url and url.startswith("http://127.0.0.1") and "/api/airframes" in url:
+    reply(200, {"enabled": True, "connected": True, "transport": "tcp",
+                "feeds": [{"mode": "acars", "state": "open"}]})
 if url == "https://install.airframes.sh/installer":
     sys.stdout.write(open(os.environ.get("INSTALLER", "/t/installer")).read()); sys.exit(0)
 if url and "api.github.com/repos/airframesio/xng/releases/latest" in url:
@@ -67,7 +70,8 @@ if url and "github.com/airframesio/install.airframes.sh/releases/download/instal
     if url.endswith("/SHA256SUMS"):
         import hashlib
         h = hashlib.sha256(open(src, "rb").read()).hexdigest() if os.environ.get("TUI_SUMS") != "bad" else "0" * 64
-        open(out, "w").write("%s  airframes-installer-tui-linux-amd64\n" % h); sys.exit(0)
+        open(out, "w").writelines("%s  airframes-installer-tui-linux-%s\n" % (h, arch) for arch in ("amd64", "arm64"))
+        sys.exit(0)
     shutil.copy(src, out); sys.exit(0)
 if url and url.endswith("/auto_rx/station.cfg.example") and out:
     # radiosonde_auto_rx's example settings; only its testing branch has MQTT
@@ -108,9 +112,12 @@ if url and url.startswith(api):
                     "user": {"id": 4242, "username": "semicolons"}})
     if path == "/feeder/station":
         body = json.loads(data)
+        if body.get("source_type") not in ("acars", "vdl", "hfdl", "ais", "aero-acars", "iridium-acars"):
+            reply(400, {"error": "invalid_source_type"})
         if body["ident"] in os.environ.get("TAKEN", "").split(","):
             reply(409, {"error": "station_ident_taken"})
-        reply(201, {"created": True, "claimed": False, "station": {"ident": body["ident"]}})
+        reply(201, {"created": True, "claimed": False, "station": {
+            "ident": body["ident"], "uuid": body.get("uuid", "57d0d635-68a8-4af2-b580-69e79a9be9a6")}})
     if path == "/installer/report":
         json.loads(data)
         open(state + "/report.json", "a").write(data + "\n")

@@ -13,14 +13,103 @@ Airframes' partners, satellite clients and community apps.
 
 | How | What you get |
 | --- | --- |
-| `installer` on a terminal | The full-screen interface: animated intro, tick what you want, one settings page, live install log |
+| `installer` on a terminal | Search clients, assign radios, select feeds, preview the plan and watch the live install log |
 | `installer --plain` | The same choices as numbered questions, one at a time (`--no-tui` works too) |
-| `installer -y xng ...` | No questions; everything comes from flags. See `installer --help` |
+| `installer -y xng ...` | Run unattended with flags. See `installer --help` |
 
 `--no-intro` skips the opening animation. If the full-screen program can't be
 fetched for a machine, the installer says so and carries on with the plain questions.
 
-## Community apps: native or Docker
+## Plan a station
+
+Run the installer on the receiver. The website can prepare a command in your
+browser. Only the receiver can check USB devices and existing services. In
+the examples below, use `./installer` from this checkout or put the arguments
+after `curl -sSL https://install.airframes.sh/installer | bash -s --` once released.
+
+| In the terminal | Keys |
+| --- | --- |
+| Select clients | `/` searches, `Tab` jumps to a group, `Space` selects, `Enter` continues |
+| Check hardware | `F5` rescans attached radios |
+| Configure a radio | `Enter` opens its modes, `Space` selects multiple modes, `Tab` edits the highlighted mode’s channels in MHz |
+| Review | `End` jumps to review, `P` previews, `Esc` returns to editing |
+| Manage a station | `S` shows status, `C` compares catalogs, `R` reconfigures xng, `U` updates the highlighted client with its saved settings |
+
+```bash
+installer detect
+installer plan xng --station-id SAC-RX --modes '0=ais:vdes,1=off'
+installer plan acarsdec dumpvdl2 --device acarsdec=RX1,dumpvdl2=RX2 --station-id SAC-RX
+```
+
+Replace indices and serials with those from `detect`. `plan` (also
+`--dry-run`) checks the setup without installing, signing in, registering a
+station or restarting services. Private saved settings may need administrator
+access. Linux exposes USB topology, serials and link speeds through sysfs.
+Bus and CPU warnings are estimates. Check actual sample loss after startup.
+
+### Station name, UUID and transport
+
+On a new signed-in station, the installer uses the UUID returned by Airframes
+for a supported xng feed. Keep the human-readable name in `--station-id`.
+If the station already has a UUID, supply it with `--station-uuid` or leave
+the saved value alone when renaming. Conflicting registration IDs stop setup.
+
+```bash
+installer plan xng --station-id SAC-RX --station-uuid "$STATION_UUID" --transport auto
+installer plan reconfigure xng --station-id SAC-ROOF
+installer status
+```
+
+Use `--station-uuid legacy` for older per-mode naming. Existing suffixed and
+individually named feeds retain their identities. Classic clients keep sending
+their ident on their own ports. xng needs 0.28+ for a configured UUID, 0.29+
+for the gateway and 0.31+ for shared radios. When switching between native
+and Docker, each installation keeps its own local xng state. Record any
+xng-managed station IDs before switching.
+
+| xng transport | Connection behavior |
+| --- | --- |
+| `auto` (default) | Try QUIC, allow TLS retry and fall back to direct feeds where supported |
+| `quic` | Skip TLS retry. Direct feed fallback is still possible |
+| `ports` | Use direct ingest ports, bypassing the gateway |
+
+### Check for updates and make changes
+
+```bash
+installer catalog --json
+installer catalog check
+installer update xng
+installer reconfigure xng --modes 'RX1=acars@131.55+131.725'
+installer update dumpvdl2
+installer update ais-catcher
+installer reconfigure tar1090 --set tar1090.BEASTHOST=receiver.local
+```
+
+`catalog` lists the 27 bundled clients offline. `catalog check --json`
+compares known versions with the catalog on installer.airframes.io, GitHub
+main or install.airframes.sh, in that order, and checks the xng release on
+GitHub. A missing catalog yields an offline result and a nonzero exit status.
+Only version data comes from the remote catalog. Use the latest installer to
+get updated recipes. A catalog version records the recipe for managed apps.
+A floating image tag or an upstream package may change independently.
+
+`update` defaults to xng and keeps the existing configuration and installation
+method. A managed xng replacement stages the release before stopping the
+service and restores the prior installation on a failed activation.
+`reconfigure` reuses saved settings and maps radios by serial. It keeps
+unlisted radios on their previous assignments and saves the previous TOML
+at `/opt/airframes/config/station.toml.previous`. If the installer cannot
+safely merge a custom file, it stops for review.
+
+Update one client at a time. Managed app profiles are private and include
+the feed settings needed for a restart. An app installed before profiles
+were introduced needs one setup with its existing settings first. Standard
+managed Docker app replacements can restart the old container if the new
+one fails to start. Third-party native installers, package changes and
+special satellite launchers have their own recovery procedures. Verify
+reception and feed delivery after an update.
+
+## Community apps on Linux
 
 The installer asks how the apps should run and never brings Docker in on its own.
 
@@ -51,8 +140,44 @@ Unattended: `--app-method native` (the default with `-y`), `docker`, or `auto`
 
 ### Radio channels in xng
 
-The installer offers all 43 built-in modes from xng v0.42.0 on compatible radios.
-Select a mode in the terminal UI or pass a serial or index in `--modes`.
+The installer offers all 43 built-in modes from xng v0.43.2 on compatible radios.
+Choose a receiver in the terminal interface, select its modes and enter any
+specific channels in MHz. Most modes have an automatic plan. xng opens a
+shared radio once and gives the same samples to all its sessions.
+
+Use `installer detect` to find a radio's serial or zero-based index. Prefer
+the serial so USB device order can change. Give each radio a unique serial.
+Use `installer plan xng` to review the assignments before installation.
+
+```bash
+# A marine receiver on an RTL-SDR, using the automatic channel plans
+installer plan xng --modes "0=ais:vdes"
+
+# One Airspy R2 sharing four channels between two modes, plus a marine radio
+installer plan xng --modes "0=acars@131.55+131.725:vdl2@136.65+136.975,1=ais:vdes"
+
+# Keep the second radio free for another program
+installer plan xng --modes "0=acars@131.55+131.725,1=off"
+```
+
+In `--modes`, separate receivers with `,`, modes on the same receiver with
+`:` and channels after `@` with `+`. Use `off` by itself. A fresh setup assigns
+defaults to unlisted radios. Reconfiguration retains their saved assignments.
+To apply a reviewed plan unattended, use `installer -y xng` with the same flags.
+
+All channels on one radio must fit in a single capture. The example with
+ACARS and VDL2 needs the R2's 10 MS/s capture. An RTL-SDR or Airspy Mini
+needs separate radios for those channels. ADS-B and UAT each require
+a dedicated receiver. The installer checks known limits and conflicts.
+xng determines the exact gain, sample rate and automatic channel selection
+at startup. If samples drop, reduce the number of channels or move wideband
+receivers onto separate USB buses.
+
+For voice, use `--modes "0=airband" --airband nearest` with a position, or
+specify channels on each receiver with `--modes "0=airband@121.5+121.8"`.
+Signed-in ATC feeds check new voice channels against the nearby directory.
+Reconfiguring a saved channel keeps its label even offline.
+
 For `aero-l`, `aero-c`, `vor`, `ils` and `dme`, append `@MHz` with the channel
 at the receiver. For C-band use your downconverter output. Example frequencies
 are illustrative. Use the channel at your site.
@@ -65,6 +190,63 @@ installer -y xng --modes "0=aero-l@1545.075"
 HackRF supports `rid-bt` (2402 MHz by default, also 2426 or 2480) and
 `drone-rf` (2440 MHz by default). Use `@MHz` to change either.
 FT8, FT4 and WSPR use xng's built-in HF plans and need an HF-capable radio.
+
+### Choose your feed networks
+
+Start with **Airframes** for supported xng and classic decoder data. For
+Airframes AIS, select the AIS mode in xng. Airframes does not ingest ADS-B.
+Choose a partner to share 1090 MHz traffic, or leave it local. Run
+`installer feeds` for the available routes and `installer plan` with your
+setup choices to review them before installing.
+
+```bash
+installer plan xng --modes RX01=ais --feeds airframes
+installer plan xng --modes RX01=acars,RX02=adsb --feeds airframes,airplanes-live
+installer plan readsb --feeds airplanes-live --lat 38.68001 --lon -120.99436 --alt 120m
+installer plan --feeds airplanes-live --set airplanes-live.BEASTHOST=receiver.local
+installer plan ultrafeeder --app-method docker --feeds adsb-fi,adsb-lol,theairtraffic
+```
+
+Substitute your serials and measured antenna position. Remove `plan` to
+apply. An explicit `--feeds` list must include `airframes` when using xng
+or classic decoders. Use `readsb` or xng ADS-B with that list instead of
+combining it with the older `adsb` shortcut.
+
+| Feed ID | Setup and what leaves the receiver |
+| --- | --- |
+| `airframes` | Supported xng or classic data. No ADS-B. |
+| `airplanes-live` | ADS-B from a Beast receiver, plus MLAT when an accurate position and altitude are provided. [Check reception](https://airplanes.live/myfeed). |
+| `plane-watch` | ADS-B from a Beast receiver. Enter the [feeder UUID key](https://atc.plane.watch) in the TUI or pass `--planewatch-key`. MLAT requires the Docker client. |
+| `adsb-fi`, `adsb-lol`, `theairtraffic` | 1090 MHz only through [Docker Ultrafeeder](https://github.com/sdr-enthusiasts/docker-adsb-ultrafeeder). Each network gets a separate, persistent identifier. Sending to adsb.lol contributes data under [CC0](https://www.adsb.lol/docs/privacy-license). |
+| `marinetraffic`, `vesselfinder`, `aishub` | Raw NMEA over UDP from [AIS-Catcher](https://jvde-github.github.io/AIS-catcher-docs/configuration/output/UDP/) to your assigned destinations. |
+
+**MLAT shares the antenna position** with the selected network. Use the
+antenna height above sea level in metres (`120m`) or feet (`394ft`).
+Omit altitude for ADS-B only, or turn MLAT off separately with
+`--set airplanes-live.ENABLE_MLAT=false` or `--set plane-watch.ENABLE_MLAT=false`.
+The Plane.Watch key is separate from your Airframes station UUID. Prefer
+the TUI on shared machines to avoid recording the key in shell history.
+
+**Marine networks** assign addresses per station. Register with
+[MarineTraffic](https://support.marinetraffic.com/en/articles/9552981-how-to-add-your-ais-station-and-share-data),
+[VesselFinder](https://stations.vesselfinder.com/become-partner) or
+[AISHub](https://www.aishub.net/join-us) first. Use their UDP host and
+port in place of each example below.
+
+```bash
+installer plan ais-catcher --feeds marinetraffic,vesselfinder,aishub \
+  --set ais-catcher.MARINETRAFFIC=first.example:10110 \
+  --set ais-catcher.VESSELFINDER=second.example:10120 \
+  --set ais-catcher.AISHUB=third.example:10130
+```
+
+`installer update ais-catcher` reuses the saved routes. To replace them,
+run `installer reconfigure ais-catcher` with the new list and each assigned
+endpoint. Use `--feeds none` with `reconfigure ais-catcher` or
+`reconfigure ultrafeeder` to clear that app's managed routes. Separate
+feeder apps remain installed until removed with `installer uninstall APP`.
+A running local service does not establish network receipt. Check the
+station page provided by each network.
 
 ### Satellite clients
 
@@ -170,12 +352,13 @@ installer uninstall tar1090
   and runs the engine with flags. One static binary per platform.
 - `tools/gen-catalog.py`: regenerates the app catalog in `installer` and `tui/src/catalog.json`
   from the Airwaves OS catalog (`airframesio/airwaves-os`, `.../airwaves-os/config/catalog.json`).
+- `tools/publish-catalog.py` builds `catalog.json` and the bundled catalog from the app metadata, classic build configuration and xng settings.
 - `tools/tui-shot.py`: drives the TUI on a pseudo-terminal and saves PNG screenshots.
 - `tests/e2e/`: end-to-end scenarios in containers with a stubbed API, Docker and systemd.
 - `index.html`, `style.css`, `site.js`: the static installer page. Preview it with
   `python3 -m http.server 8000 --bind 127.0.0.1` at <http://127.0.0.1:8000>.
   The copy buttons read the displayed commands. Keep them in sync with `installer --help`.
-  Check the signal catalog against [xng v0.42.0](https://github.com/airframesio/xng/blob/v0.42.0/crates/xng-types/src/mode.rs)
+  Check the signal catalog against [xng v0.43.2](https://github.com/airframesio/xng/blob/v0.43.2/crates/xng-types/src/mode.rs)
   and XNG_MODES_ALL, excluding the external decoder wrapper. Run
   `bash tests/satellite.sh` for offline channel and startup checks.
   Run the Satellite clients workflow to build, launch and remove each Docker
@@ -203,21 +386,28 @@ playwright screenshot --viewport-size 1200,630 --wait-for-timeout 500 "file://$P
 
 ```bash
 bash -n installer && shellcheck -S error installer
-(cd tui && cargo test)
+python3 tools/publish-catalog.py --check
+for suite in satellite sdr identity radio-plan feeds lifecycle; do bash "tests/$suite.sh"; done
+python3 tests/site_metadata_test.py
+node tests/site_dom_test.cjs     # needs jsdom
+(cd tui && cargo test --locked)
 # The TUI scenarios drive the static build
 pip install ziglang cargo-zigbuild
 (cd tui && cargo zigbuild --release --target x86_64-unknown-linux-musl)
 tests/e2e/run.sh                 # all scenarios (needs Docker)
+# Set E2E_TUI_BIN to the absolute path of a Linux build for a different host architecture.
 tests/e2e/run.sh apps-native tui # just some
 
 # Try the TUI against your working copy
-(cd tui && cargo run -- --engine ../installer)
+(cd tui && cargo run --locked -- --engine ../installer)
 ```
 
 ## Releasing
 
-Bump `VERSION` in `installer` and `version` in `tui/Cargo.toml` together. When that
-reaches `main`, the "TUI release" workflow builds the six binaries and publishes them
-as release `installer-v<VERSION>` with `SHA256SUMS`; the installer downloads its own
-version's binary from there and checks it. Until that release exists the one-liner
-uses the plain questions.
+Bump `VERSION` in `installer` and `version` in `tui/Cargo.toml` together.
+Refresh `tui/Cargo.lock` with `(cd tui && cargo check)`, then run
+`python3 tools/publish-catalog.py`. Include both generated catalog copies.
+On `main`, the TUI release workflow publishes the six binaries and
+`SHA256SUMS` as `installer-v<VERSION>`. The installer downloads and checks
+the matching binary. Until that release exists, the one-liner falls back
+to plain questions.

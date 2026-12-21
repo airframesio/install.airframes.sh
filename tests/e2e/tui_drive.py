@@ -35,7 +35,9 @@ for s in steps:
     if s in KEYS:
         os.write(fd, KEYS[s]); alive = pump(0.3)
         continue
-    pat = re.compile(s.replace("\\|", "|").encode())
+    # Redrawing an unchanged space moves the cursor without emitting a
+    # space byte, especially after a hardware scan. Wait for the words.
+    pat = re.compile(s.replace("\\|", "|").replace(" ", " *").encode())
     while alive and s and not pat.search(text(buf[seen:])):
         if time.time() > deadline:
             os.kill(pid, 9); sys.stdout.write(text(buf).decode(errors="replace")); print("\nTIMEOUT waiting for", s); sys.exit(124)

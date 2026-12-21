@@ -36,10 +36,19 @@ pub struct Detect {
     pub xng_version: String,
     pub xng_state: String,
     pub station: String,
+    pub station_uuid: String,
+    pub transport: String,
+    pub modes: BTreeMap<String, String>,
+    pub airband: String,
+    pub lat: String,
+    pub lon: String,
+    pub usb: BTreeMap<usize, String>,
+    pub hardware_notes: Vec<String>,
     pub auto_update: bool,
     pub apps: BTreeMap<String, String>,
     /// How each installed app runs: native or docker
     pub app_how: BTreeMap<String, String>,
+    pub profiles: Vec<String>,
     /// Apps with a native install on this machine
     pub app_native: Vec<String>,
     /// Native app installs work here (Debian family with systemd)
@@ -87,8 +96,8 @@ impl Engine {
             .stderr(Stdio::null())
             .output();
         let text = match out {
-            Ok(o) => String::from_utf8_lossy(&o.stdout).into_owned(),
-            Err(_) => String::new(),
+            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
+            _ => String::new(),
         };
         parse_detect(&text)
     }
@@ -163,8 +172,30 @@ pub fn parse_detect(text: &str) -> Detect {
             "xng_version" => d.xng_version = v.into(),
             "xng_state" => d.xng_state = v.into(),
             "station" => d.station = v.into(),
+            "station_uuid" => d.station_uuid = v.into(),
+            "transport" => d.transport = v.into(),
+            "modes" => {
+                for (sdr, modes) in v.split(',').filter_map(|s| s.split_once('=')) {
+                    d.modes.insert(sdr.into(), modes.into());
+                }
+            }
+            "airband" => d.airband = v.into(),
+            "lat" => d.lat = v.into(),
+            "lon" => d.lon = v.into(),
+            "usb" => {
+                let mut parts = v.split('|');
+                if let (Some(Ok(index)), Some(port), Some(speed)) = (parts.next().map(str::parse), parts.next(), parts.next()) {
+                    let mut label = format!("USB {port}");
+                    if !speed.is_empty() {
+                        label.push_str(&format!(" · {speed} Mb/s"));
+                    }
+                    d.usb.insert(index, label);
+                }
+            }
+            "hardware_note" => d.hardware_notes.push(v.into()),
             "auto_update" => d.auto_update = v == "true",
             "region" => d.region = v.into(),
+            "app_profile" => d.profiles.push(v.into()),
             "app" => {
                 // id|state|how|native install here (yes/no)
                 let f: Vec<&str> = v.split('|').collect();

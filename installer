@@ -44,7 +44,7 @@ fi
 # Section 2: Constants & version
 # ===========================================================================
 
-VERSION="4.2.0"
+VERSION="5.0.0"
 API_BASE="https://app.airframes.io/api/v1"
 AIRFRAMES_FEED_HOST="feed.airframes.io"
 # Private per-run build directory. A fixed path under /tmp let any other local
@@ -116,6 +116,8 @@ declare -A APP_SDR_TAKEN=() # index in XNG_SDRS -> app that uses the SDR
 AUTO_YES=false
 TOKEN=""
 SELECTED_DECODERS=()
+METHOD_SPECIFIED=false
+SDR_TYPE_SPECIFIED=false
 SELECTED_METHOD="binary" # binary, source, docker, package
 SELECTED_REGION=""
 SELECTED_SDR="rtlsdr"
@@ -138,6 +140,14 @@ ADSB_NAME=""
 ADSB_SDR_DEVICE=""
 PLANEWATCH_KEY=""
 STATION_IDENT=""
+STATION_UUID=""
+FEED_TRANSPORT=auto
+FEED_TRANSPORT_SET=false
+FEEDS_ARG=""
+PLAN_ONLY=false
+RECONFIGURE=false
+CATALOG_ACTION=list
+JSON_OUTPUT=false
 FEED_HOST=""
 FEED_PORT=""
 FREQUENCIES=""
@@ -606,33 +616,63 @@ ui_spin() {
 declare -A SDR_VIDPID_MAP=(
   ["0bda:2838"]="rtlsdr"
   ["0bda:2832"]="rtlsdr"
-  ["1d50:604b"]="airspy"
-  ["1d50:60a1"]="airspy_hf"
+  ["1d50:60a1"]="airspy"
+  ["03eb:800c"]="airspyhf"
+  ["1d50:6089"]="hackrf"
+  ["1d50:cc15"]="hackrf"
   ["1df7:2500"]="sdrplay"
   ["1df7:3000"]="sdrplay"
   ["1df7:3010"]="sdrplay"
   ["1df7:3020"]="sdrplay"
   ["1df7:3030"]="sdrplay"
+  ["1df7:3050"]="sdrplay"
+  ["1df7:3060"]="sdrplay"
 )
 
 declare -A SDR_VIDPID_NAMES=(
   ["0bda:2838"]="RTL-SDR (RTL2838)"
   ["0bda:2832"]="RTL-SDR (RTL2832)"
-  ["1d50:604b"]="Airspy Mini/R2"
-  ["1d50:60a1"]="Airspy HF+"
+  ["1d50:60a1"]="Airspy R2/Mini"
+  ["03eb:800c"]="Airspy HF+"
+  ["1d50:6089"]="HackRF"
+  ["1d50:cc15"]="HackRF"
   ["1df7:2500"]="SDRplay RSP1"
   ["1df7:3000"]="SDRplay RSP1A"
   ["1df7:3010"]="SDRplay RSP2"
   ["1df7:3020"]="SDRplay RSPduo"
   ["1df7:3030"]="SDRplay RSPdx"
+  ["1df7:3050"]="SDRplay RSP1B"
+  ["1df7:3060"]="SDRplay RSPdx-R2"
 )
+
+# The serial is a driver selector, part of a pipe-separated detect record
+# and potentially part of a service command. Never pass through raw USB text.
+sdr_driver_serial() {
+  local serial="$1"
+  if [[ "${serial^^}" =~ ^AIRSPY.*SN:[[:space:]]*([0-9A-F]+)$ ]]; then
+    serial="${BASH_REMATCH[1]}"
+  fi
+  [[ "$serial" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$ ]] || serial=unknown
+  printf '%s\n' "$serial"
+}
 
 detect_sdrs() {
   DETECTED_SDRS=()
 
   if [ "$OS" = "linux" ]; then
+    # Same inventory and ordering as xng. The classic menu only offers
+    # drivers its run commands know about.
+    detect_xng_sdrs
+    local sdr kind vidpid
+    for sdr in "${XNG_SDRS[@]}"; do
+      kind=$(sdr_field "$sdr" 0)
+      case "$kind" in
+        rtlsdr|airspy|sdrplay) DETECTED_SDRS+=("$kind:$(sdr_field "$sdr" 3) $(sdr_field "$sdr" 1)") ;;
+      esac
+    done
+    [ ${#DETECTED_SDRS[@]} -eq 0 ] || return 0
     if ! command -v lsusb >/dev/null 2>&1; then
-      return
+      return 0
     fi
 
     local lsusb_output
@@ -641,6 +681,7 @@ detect_sdrs() {
     for vidpid in "${!SDR_VIDPID_MAP[@]}"; do
       if echo "$lsusb_output" | grep -qi "$vidpid"; then
         local sdr_type="${SDR_VIDPID_MAP[$vidpid]}"
+        case "$sdr_type" in rtlsdr|airspy|sdrplay) ;; *) continue ;; esac
         local sdr_name="${SDR_VIDPID_NAMES[$vidpid]}"
         DETECTED_SDRS+=("${sdr_type}:${sdr_name}")
       fi
@@ -715,7 +756,7 @@ detect_rtlsdr_serials() {
     while IFS= read -r line; do
       # "  0:  Realtek, RTL2838UHIDIR, SN: 00001090"
       if [[ "$line" =~ ^[[:space:]]*[0-9]+:.*SN:[[:space:]]*([^[:space:]]*) ]]; then
-        RTLSDR_SERIALS+=("${BASH_REMATCH[1]:-unknown}")
+        RTLSDR_SERIALS+=("$(sdr_driver_serial "${BASH_REMATCH[1]:-unknown}")")
       fi
     done < <(timeout 5 rtl_test -d 9999 2>&1 || true)
     if [ ${#RTLSDR_SERIALS[@]} -gt 0 ]; then
@@ -730,10 +771,10 @@ detect_rtlsdr_serials() {
     [ -f "$dev/idVendor" ] && [ -f "$dev/idProduct" ] || continue
     vid=$(cat "$dev/idVendor" 2>/dev/null) || continue
     pid=$(cat "$dev/idProduct" 2>/dev/null) || continue
-    case "${vid}:${pid}" in
+    case "${vid,,}:${pid,,}" in
       0bda:2838|0bda:2832)
         serial=$(cat "$dev/serial" 2>/dev/null || true)
-        RTLSDR_SERIALS+=("${serial:-unknown}")
+        RTLSDR_SERIALS+=("$(sdr_driver_serial "$serial")")
         ;;
     esac
   done
@@ -765,7 +806,10 @@ detect_adsb_devices() {
 detect_existing_setup() {
   ADSB_SOFTWARE=()
   ACARS_SOFTWARE=()
-  [ "$OS" = "linux" ] || return 0
+  if [ "$OS" != linux ]; then
+    if [ -n "${AIRFRAMES_SYSFS_USB:-}" ]; then detect_rtlsdr_serials; fi
+    return 0
+  fi
 
   local name
   for name in piaware dump1090-fa dump1090-mutability dump1090 readsb dump978-fa \
@@ -816,60 +860,82 @@ rtlsdr_used_by_adsb() {
   return 1
 }
 
-# Choose which RTL-SDR the Airframes decoder should open, leaving the ADS-B
-# dongle alone. Sets SDR_DEVICE to an index (librtlsdr numbering).
-# Returns 1 when ADS-B appears to use every RTL-SDR, 2 when ADS-B runs but
-# we can't tell which dongle it holds.
-pick_sdr_device() {
-  if [ "$SDR_DEVICE_SET_BY_USER" = true ]; then
-    resolve_sdr_device
-    return 0
-  fi
-  [ "${SELECTED_SDR:-rtlsdr}" = "rtlsdr" ] || return 0
+# Reserve explicit classic decoder assignments before auto-assigning apps.
+# RTL-SDRs come first in XNG_SDRS, so these indexes refer to the same radios.
+declare -A CLASSIC_INDEX=() CLASSIC_TAKEN=() CLASSIC_RUNNING=()
 
-  local count=${#RTLSDR_SERIALS[@]}
-  if [ "$count" -eq 0 ]; then
-    SDR_DEVICE="0"
-    resolve_sdr_device
-    return 0
-  fi
-
-  local adsb_active=false
-  { [ ${#ADSB_SOFTWARE[@]} -gt 0 ] || [ "$WANT_ADSB" = true ]; } && adsb_active=true
-
-  local i free_idx="" claimed=0
-  for i in "${!RTLSDR_SERIALS[@]}"; do
-    if [ "$adsb_active" = true ] && rtlsdr_used_by_adsb "$i" "${RTLSDR_SERIALS[$i]}"; then
-      claimed=$((claimed + 1))
-      continue
-    fi
-    [ -z "$free_idx" ] && free_idx="$i"
+# A later setup can add one decoder without taking a running decoder's
+# receiver. Read only the saved selector, never the stored command.
+detect_classic_devices() {
+  CLASSIC_RUNNING=()
+  local client name file dev idx
+  for name in "${ACARS_SOFTWARE[@]}"; do
+    client="${name#docker:airframes-}"
+    case "$client" in acarsdec|dumpvdl2|dumphfdl|vdlm2dec) ;; *) continue ;; esac
+    file="$CONFIG_DIR/$client.json"
+    [ -r "$file" ] || continue
+    grep -Eq '"sdrType"[[:space:]]*:[[:space:]]*"rtlsdr"' "$file" || continue
+    dev=$(sed -nE 's/^[[:space:]]*"device"[[:space:]]*:[[:space:]]*"([A-Za-z0-9._-]+)".*/\1/p' "$file") || continue
+    [ -n "$dev" ] || continue
+    idx=$(app_find_sdr "$dev")
+    [ -n "$idx" ] && [ "$idx" -lt ${#RTLSDR_SERIALS[@]} ] || continue
+    CLASSIC_RUNNING[$idx]="$client"
   done
+}
 
-  if [ -z "$free_idx" ]; then
-    SDR_DEVICE=""
-    return 1
+reserve_classic_devices() {
+  CLASSIC_INDEX=()
+  CLASSIC_TAKEN=()
+  [ "$SDR_DEVICE_SET_BY_USER" = true ] || return 0
+  [ "$SELECTED_SDR" = rtlsdr ] || { err "--device selects RTL-SDRs only."; exit 1; }
+  local spec="$SDR_DEVICE" item decoder dev idx
+  local -a items=()
+  [[ "$spec" == *=* ]] || spec="${SELECTED_DECODERS[0]}=$spec"
+  if [[ "$spec" == *$'\n'* || "$spec" == *, || "$spec" == ,* || "$spec" == *,,* ]]; then
+    err "Invalid --device list."; exit 1
   fi
-
-  # A running ADS-B decoder holds one of several dongles: be sure which.
-  if [ ${#ADSB_SOFTWARE[@]} -gt 0 ] && [ "$count" -ge 2 ]; then
-    # Nothing names the ADS-B dongle (Docker, or a config without a device)
-    [ "$claimed" -eq 0 ] && return 2
-    # A config names it by index, and the index order is a guess
-    if [ "$RTLSDR_ORDER_KNOWN" != true ]; then
-      local d s known
-      for d in "${ADSB_DEVICES[@]}"; do
-        [[ "$d" =~ ^[0-9]+$ ]] || continue
-        known=false
-        for s in "${RTLSDR_SERIALS[@]}"; do [ "$s" = "$d" ] && known=true; done
-        [ "$known" = true ] || return 2
-      done
+  IFS=, read -ra items <<< "$spec"
+  for item in "${items[@]}"; do
+    decoder="${item%%=*}"; dev="${item#*=}"
+    if ! [[ "$item" =~ ^[a-z0-9]+=[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$ ]] ||
+       [[ " ${SELECTED_DECODERS[*]} " != *" $decoder "* || -n "${CLASSIC_INDEX[$decoder]:-}" ]]; then
+      err "Use --device SERIAL or --device acarsdec=SERIAL,dumpvdl2=SERIAL2 for selected decoders."; exit 1
     fi
-  fi
+    # Keep offline setup of one classic client possible.
+    if [ ${#RTLSDR_SERIALS[@]} -eq 0 ] && [ ${#SELECTED_DECODERS[@]} -eq 1 ]; then
+      SDR_DEVICE="$dev"
+      return 0
+    fi
+    idx=$(app_find_sdr "$dev")
+    if [ -z "$idx" ] || [ "$idx" -ge ${#RTLSDR_SERIALS[@]} ]; then
+      err "--device $decoder=$dev needs a unique detected RTL-SDR serial or index."; exit 1
+    fi
+    if [ -n "${CLASSIC_TAKEN[$idx]:-}" ]; then
+      err "$decoder and ${CLASSIC_TAKEN[$idx]} both need RTL-SDR $idx. Use separate receivers or xng."; exit 1
+    fi
+    CLASSIC_INDEX[$decoder]="$idx"
+    CLASSIC_TAKEN[$idx]="$decoder"
+  done
+}
 
-  SDR_DEVICE="$free_idx"
-  resolve_sdr_device
-  return 0
+# For a classic client or a new readsb, exclude other services and sessions.
+rtl_reserved() {
+  local idx="$1" sdr="${XNG_SDRS[$1]}"
+  if [ -n "${CLASSIC_RUNNING[$idx]:-}" ] && [ "${CLASSIC_RUNNING[$idx]}" != "${2:-}" ]; then return 0; fi
+  [ -n "${APP_SDR_TAKEN[$idx]:-}" ] || [ "${XNG_JOBS[$idx]:-off}" != off ] ||
+    { [ "$WANT_XNG" = false ] && xng_keeps_sdr "$sdr"; }
+}
+
+# Resolve once per decoder, before building a command, compose file or unit.
+CLASSIC_SERVICE=no
+select_decoder_sdr() {
+  CLASSIC_SERVICE=no
+  local idx="${CLASSIC_INDEX[$1]:-}"
+  [ -n "$idx" ] || return 0
+  SDR_DEVICE="$idx"; SDR_INDEX="$idx"; SDR_SERIAL=""
+  if rtlsdr_serial_unique "${RTLSDR_SERIALS[$idx]}"; then
+    SDR_SERIAL="${RTLSDR_SERIALS[$idx]}"
+  fi
 }
 
 # Is serial $1 one only one dongle has?
@@ -971,83 +1037,94 @@ check_existing_setup() {
   show_existing_setup
 }
 
-# Once the decoders are chosen: pick the RTL-SDR for the ACARS/VDL2/HFDL
-# decoders, leaving ADS-B dongles alone. Asks when it can't tell; an
-# unattended run stops instead of guessing (--device overrides).
+# Classic decoder processes each open a receiver. Never generate services
+# that compete for the same dongle, even when --device mixes indexes and IDs.
 check_sdr_for_decoders() {
   report_step sdr-check
   [ ${#SELECTED_DECODERS[@]} -gt 0 ] || return 0
-  if [ "${SELECTED_SDR:-rtlsdr}" != "rtlsdr" ]; then
-    [ -n "$SDR_DEVICE" ] || SDR_DEVICE="0"
+  if [[ "$STATION_IDENT" =~ [[:cntrl:]] ]] || [[ -n "$FREQUENCIES" && ! "$FREQUENCIES" =~ ^[0-9.]+(\ +[0-9.]+)*$ ]]; then
+    err "Use a single-line station name and space-separated numeric frequencies."; exit 1
+  fi
+  local n=${#RTLSDR_SERIALS[@]} decoder idx i known=false
+  local -a choices=()
+  if [ "$SELECTED_SDR" != rtlsdr ]; then
+    if [ ${#SELECTED_DECODERS[@]} -gt 1 ] && [ "$NO_SERVICE" != true ]; then
+      err "Set up one classic $SELECTED_SDR client at a time, or use xng to share a receiver."; exit 1
+    fi
+    [ -n "$SDR_DEVICE" ] || SDR_DEVICE=0
     return 0
   fi
 
-  local interactive=false
-  [ "$IS_TTY" = true ] && [ "$AUTO_YES" = false ] && interactive=true
-
-  local rc=0
-  pick_sdr_device || rc=$?
-  local n=${#RTLSDR_SERIALS[@]}
-
-  if [ "$rc" -eq 2 ]; then
-    warn "Found ${n} RTL-SDRs and ADS-B software (${ADSB_SOFTWARE[*]}), but can't tell which dongle ADS-B uses."
-    if [ "$interactive" = true ]; then
-      local -a opts=()
-      local i
+  detect_xng_sdrs
+  reserve_satellites
+  reserve_classic_devices
+  if [ "$n" -eq 0 ]; then
+    if { [ ${#SELECTED_DECODERS[@]} -gt 1 ] || [ "$WANT_ADSB" = true ]; } &&
+       { [ "$NO_SERVICE" != true ] || [ "$SELECTED_METHOD" = docker ]; }; then
+      err "Plug in a separate RTL-SDR for each decoder, or choose xng to share a receiver."; exit 1
+    fi
+    SDR_DEVICE="${SDR_DEVICE:-0}"
+    resolve_sdr_device
+    warn "No RTL-SDR detected. Check the receiver selection before starting."
+    return 0
+  fi
+  for i in "${!RTLSDR_SERIALS[@]}"; do
+    if rtlsdr_used_by_adsb "$i" "${RTLSDR_SERIALS[$i]}"; then known=true; fi
+  done
+  # A config naming an index is ambiguous without librtlsdr enumeration.
+  if [ "$RTLSDR_ORDER_KNOWN" != true ] && [ "$n" -gt 1 ]; then
+    for i in "${ADSB_DEVICES[@]}"; do
+      if [[ "$i" =~ ^[0-9]+$ ]] && ! rtlsdr_serial_unique "$i"; then known=false; fi
+    done
+  fi
+  for decoder in "${SELECTED_DECODERS[@]}"; do
+    idx="${CLASSIC_INDEX[$decoder]:-}"
+    if [ -z "$idx" ]; then
+      choices=()
       for i in "${!RTLSDR_SERIALS[@]}"; do
-        opts+=("Device ${i}, serial ${RTLSDR_SERIALS[$i]}")
+        [ -z "${CLASSIC_TAKEN[$i]:-}" ] || continue
+        rtl_reserved "$i" "$decoder" && continue
+        if [ ${#ADSB_SOFTWARE[@]} -gt 0 ] || [ "$WANT_ADSB" = true ]; then
+          rtlsdr_used_by_adsb "$i" "${RTLSDR_SERIALS[$i]}" && continue
+          if [ -n "$ADSB_SDR_DEVICE" ] && [ "$(app_find_sdr "$ADSB_SDR_DEVICE")" = "$i" ]; then continue; fi
+        fi
+        if [ "$n" -gt 1 ] && ! rtlsdr_serial_unique "${RTLSDR_SERIALS[$i]}"; then continue; fi
+        if [ "${CLASSIC_RUNNING[$i]:-}" = "$decoder" ]; then
+          choices=("Device $i, serial ${RTLSDR_SERIALS[$i]}" "${choices[@]}")
+        else
+          choices+=("Device $i, serial ${RTLSDR_SERIALS[$i]}")
+        fi
       done
-      local pick
-      pick=$(ui_choose "Which RTL-SDR should ${SELECTED_DECODERS[*]} use (not the ADS-B one)?" "${opts[@]}")
-      pick="${pick#Device }"
-      SDR_DEVICE="${pick%%,*}"
-      resolve_sdr_device
-      ok "${SELECTED_DECODERS[*]} will use RTL-SDR $(sdr_device_label)"
-      return 0
-    fi
-    err "Stopped so the ADS-B dongle isn't taken. Pass --device <index|serial> to choose one."
-    exit 1
-  fi
-
-  # A new ADS-B decoder installed in this run needs a dongle too
-  local adsb_needs_sdr=false
-  if [ "$WANT_ADSB" = true ] && ! adsb_source_ready; then
-    adsb_needs_sdr=true
-  fi
-
-  local blocked=false
-  if [ "$rc" -eq 1 ]; then
-    warn "Found ${n} RTL-SDR(s) (serial $(join_by ', ' "${RTLSDR_SERIALS[@]}")), and ADS-B appears to use all of them."
-    warn "Plug in another SDR for ${SELECTED_DECODERS[*]}, or pass --device <index|serial> if this is wrong."
-    blocked=true
-  elif [ "$adsb_needs_sdr" = true ] && [ "$n" -lt 2 ] && [ "$SDR_DEVICE_SET_BY_USER" = false ]; then
-    warn "ADS-B and ${SELECTED_DECODERS[*]} each need their own SDR, and only ${n} RTL-SDR is plugged in."
-    blocked=true
-  elif [ "$SDR_DEVICE_SET_BY_USER" = true ]; then
-    info "${SELECTED_DECODERS[*]} will use RTL-SDR $(sdr_device_label), as set with --device."
-  elif [ "$n" -gt 0 ] && { [ ${#ADSB_SOFTWARE[@]} -gt 0 ] || [ "$adsb_needs_sdr" = true ]; }; then
-    ok "RTL-SDRs: $(join_by ', ' "${RTLSDR_SERIALS[@]}"). ${SELECTED_DECODERS[*]} will use $(sdr_device_label), leaving ADS-B its own."
-  fi
-
-  if [ "$blocked" = true ]; then
-    if [ "$interactive" = true ]; then
-      echo
-      if ! ui_confirm "Install anyway (you can plug in another SDR later)?" "yes"; then
-        REPORT_ARMED=false; info "Stopped. Nothing was installed."
-        exit 0
+      if [ ${#choices[@]} -eq 0 ]; then
+        if [ "$NO_SERVICE" = true ] && [ "$SELECTED_METHOD" != docker ]; then
+          warn "$decoder has no free dedicated radio. Run these commands one at a time."
+          CLASSIC_INDEX[$decoder]="${CLASSIC_INDEX[${SELECTED_DECODERS[0]}]:-0}"
+          continue
+        fi
+        err "No free, uniquely identifiable RTL-SDR for $decoder. Connect another receiver or share one with xng."; exit 1
       fi
-    else
-      err "Stopped so the ADS-B dongle isn't taken. Pass --device <index|serial> to use one anyway."
-      exit 1
+      if [ ${#ADSB_SOFTWARE[@]} -gt 0 ] && [ "$known" = false ] &&
+         { [ "$IS_TTY" != true ] || [ "$AUTO_YES" = true ]; }; then
+        err "Can't tell which SDR ADS-B uses. Choose a free one with --device $decoder=SERIAL."; exit 1
+      fi
+      local pick="${choices[0]}"
+      if [ "$IS_TTY" = true ] && [ "$AUTO_YES" = false ]; then
+        pick=$(ui_choose "Which free RTL-SDR should $decoder use?" "${choices[@]}")
+      fi
+      pick="${pick#Device }"; idx="${pick%%,*}"
     fi
-  fi
-  [ -n "$SDR_DEVICE" ] || SDR_DEVICE="0"
-  resolve_sdr_device
-  if [[ " ${SELECTED_DECODERS[*]} " == *" dumphfdl "* ]] && [ -z "$SDR_SERIAL" ] && [ "${SDR_INDEX:-0}" != "0" ]; then
-    warn "dumphfdl (SoapySDR) picks an RTL-SDR by serial, and the serial of device ${SDR_INDEX} isn't known."
-    warn "It will open the first free RTL-SDR; pass --device <serial> to be sure."
-  fi
-  return 0
+    if rtl_reserved "$idx" "$decoder" || sdr_used_by_adsb "${XNG_SDRS[$idx]}"; then
+      err "RTL-SDR $idx is already reserved. Choose a different device for $decoder."; exit 1
+    fi
+    CLASSIC_INDEX[$decoder]="$idx"; CLASSIC_TAKEN[$idx]="$decoder"
+    select_decoder_sdr "$decoder"
+    if [ "$n" -gt 1 ] && [ -z "$SDR_SERIAL" ] &&
+       { [ "$decoder" = dumphfdl ] || [ "$SELECTED_METHOD" = docker ]; }; then
+      err "$decoder needs a unique RTL-SDR serial when multiple radios are connected."; exit 1
+    fi
+    info "$decoder will use RTL-SDR $(sdr_device_label)."
+  done
+  select_decoder_sdr "${SELECTED_DECODERS[0]}"
 }
 
 # ===========================================================================
@@ -1140,34 +1217,47 @@ adsb_collect_location() {
     info "Plane Watch needs a free API key: create a feeder at ${BOLD}https://atc.plane.watch${RESET}"
     PLANEWATCH_KEY=$(ui_input "Plane Watch API key (leave blank to skip)")
   fi
+  if ! xng_has_job adsb && ! adsb_source_ready; then
+    if app_selected readsb || app_selected ultrafeeder; then
+      err "Use --feeds airplanes-live with your selected ADS-B receiver, or choose adsb on its own."
+      exit 1
+    fi
+    adsb_pick_device
+  fi
   return 0
 }
 
 # RTL-SDR for a readsb/ultrafeeder installed here: --adsb-device, else a
 # serial that says 1090, else the first one the other decoders don't use.
 # readsb reads an all-digit value as an index, so such serials become one.
+ADSB_PLANNED=false
 adsb_pick_device() {
-  [ -n "$ADSB_SDR_DEVICE" ] && return 0
-  local i serial taken
+  [ "$ADSB_PLANNED" = false ] || return 0
+  local i idx="" explicit=""
+  if [ ${#XNG_SDRS[@]} -eq 0 ]; then detect_xng_sdrs; fi
+  reserve_satellites
+  if [ -n "$ADSB_SDR_DEVICE" ]; then
+    [[ "$ADSB_SDR_DEVICE" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$ ]] ||
+      { err "Invalid --adsb-device. Use an RTL-SDR serial or index."; exit 1; }
+    explicit=$(app_find_sdr "$ADSB_SDR_DEVICE")
+    if [ -z "$explicit" ] || [ "$explicit" -ge ${#RTLSDR_SERIALS[@]} ]; then
+      err "--adsb-device must name a detected RTL-SDR by unique serial or index."; exit 1
+    fi
+  fi
   for i in "${!RTLSDR_SERIALS[@]}"; do
-    taken=false
-    if [ ${#SELECTED_DECODERS[@]} -gt 0 ] &&
-       { [ "$i" = "$SDR_INDEX" ] || { [ -n "$SDR_SERIAL" ] && [ "${RTLSDR_SERIALS[$i]}" = "$SDR_SERIAL" ]; }; }; then
-      taken=true
-    fi
-    serial="${RTLSDR_SERIALS[$i]}"
-    if [[ "$serial" == *1090* ]] && [ "$taken" = false ]; then
-      adsb_set_device "$i"; return 0
-    fi
+    [ -z "$explicit" ] || [ "$i" = "$explicit" ] || continue
+    [ -z "${CLASSIC_TAKEN[$i]:-}" ] || continue
+    rtl_reserved "$i" && continue
+    if [ -z "$idx" ]; then idx="$i"; fi
+    if [[ "${RTLSDR_SERIALS[$i]}" == *1090* ]]; then idx="$i"; break; fi
   done
-  for i in "${!RTLSDR_SERIALS[@]}"; do
-    if [ ${#SELECTED_DECODERS[@]} -gt 0 ] &&
-       { [ "$i" = "$SDR_INDEX" ] || { [ -n "$SDR_SERIAL" ] && [ "${RTLSDR_SERIALS[$i]}" = "$SDR_SERIAL" ]; }; }; then
-      continue
-    fi
-    adsb_set_device "$i"; return 0
-  done
-  ADSB_SDR_DEVICE="0"
+  if [ -z "$idx" ]; then
+    err "ADS-B needs a free RTL-SDR or a local Beast stream. Choose an ADS-B session in xng or free another receiver."
+    exit 1
+  fi
+  adsb_set_device "$idx"
+  ADSB_PLANNED=true
+  info "ADS-B will use RTL-SDR $idx (serial ${RTLSDR_SERIALS[$idx]})."
 }
 
 adsb_set_device() {
@@ -1380,7 +1470,7 @@ AIRFRAMES_API="${AIRFRAMES_API:-https://api.airframes.io}"
 AIRFRAMES_APP="${AIRFRAMES_APP:-https://app.airframes.io}"
 XNG_CONFIG_DIR="${XNG_CONFIG_DIR:-/etc/xng}"
 XNG_IMAGE_REPO="ghcr.io/airframesio/xng"
-XNG_VERSION_FALLBACK="0.42.0"
+XNG_VERSION_FALLBACK="0.43.2"
 FEEDER_CLIENT_ID="airframes-feeder"
 FEEDER_SCOPE="atc:feed"
 # One radio hears airband channels within 2 MHz of each other (xng captures
@@ -1389,9 +1479,8 @@ AIRBAND_MAX_SPAN_KHZ=2000
 
 # SDRs found for xng: "kind|serial|index|name" (index counts within a kind)
 declare -a XNG_SDRS=()
-# Job per SDR, same order as XNG_SDRS: acars, vdl2, hfdl, airband, ais, adsb,
-# uat, sonde, iridium, keep-adsb (left to the ADS-B decoder), keep-old (left
-# to a decoder set up before, see offer_old_decoder_switch) or off
+# Jobs per SDR, in XNG_SDRS order. A colon joins sessions sharing one capture.
+# keep-adsb, keep-old and off leave the receiver to its current owner.
 declare -a XNG_JOBS=()
 # Airband channels picked from the directory: "mhz|label"
 declare -a AIRBAND_CHANNELS=()
@@ -1424,7 +1513,7 @@ print(v if not isinstance(v, (dict, list)) else json.dumps(v))
 
 ensure_python3() {
   command -v python3 >/dev/null 2>&1 && return 0
-  substep "Installing python3 (used to read Airframes API replies)"
+  substep "Installing python3 for station settings and API replies"
   pkg_install python3 >/dev/null 2>&1 || true
   command -v python3 >/dev/null 2>&1 || { err "python3 is needed and could not be installed"; return 1; }
 }
@@ -1670,19 +1759,136 @@ detect_station_location() {
   fi
 }
 
-# A station ident Airframes accepts: letters, digits, '-' and '_', at most 40.
+# Airframes matches a station by UUID first, then by this display ident.
 normalize_station_ident() {
   local id
-  id=$(echo "$1" | tr '[:lower:]' '[:upper:]' | tr -d '[:space:]')
-  [[ "$id" =~ ^[A-Z0-9_-]{1,40}$ ]] || return 1
+  id=$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]' | tr -d '[:space:]')
+  [[ "$id" =~ ^[A-Z0-9_-]{2,40}$ ]] || return 1
   echo "$id"
+}
+
+valid_station_uuid() {
+  [[ "$1" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[1-8][[:xdigit:]]{3}-[89aAbB][[:xdigit:]]{3}-[[:xdigit:]]{12}$ ]]
+}
+
+# Only read the base station. An airband credential, a session override or
+# a per-mode UUID must never become the identity for every other feed.
+station_identity_lines() {
+  [ -r "${XNG_CONFIG_DIR}/station.toml" ] || return 0
+  awk '
+    /^[ \t]*\[/ { section=$0; sub(/[ \t]*#.*/, "", section); gsub(/[ \t]/, "", section); next }
+    section == "" || section == "[outputs.airframes]" {
+      key=$0; sub(/=.*/, "", key); gsub(/[ \t]/, "", key)
+      val=$0; sub(/^[^=]*=[ \t]*/, "", val); sub(/[ \t]*#.*/, "", val)
+      gsub(/^[\047"]|[\047" \t]+$/, "", val)
+      if (key == "station-uuid") uuid=tolower(val)
+      if (section == "[outputs.airframes]" && key == "transport") transport=val
+      if (section == "[outputs.airframes]" && key == "auto-suffix") suffix=val
+    }
+    END {
+      if (transport == "" || transport == "quic") transport="auto"
+      else if (transport == "quic-only") transport="quic"
+      else if (transport != "ports") transport="custom"
+      if (uuid != "" && uuid !~ /^[0-9a-f-]+$/) uuid="invalid"
+      print "station_uuid=" uuid
+      print "transport=" transport
+      print "auto_suffix=" (suffix == "true" ? "true" : "false")
+    }
+  ' "${XNG_CONFIG_DIR}/station.toml"
+}
+
+STATION_SUFFIX=true
+STATION_LEGACY=false
+load_station_identity() {
+  local key val
+  while IFS='=' read -r key val; do
+    case "$key" in
+      station_uuid) [ -n "$STATION_UUID" ] || STATION_UUID="$val" ;;
+      transport) [ "$FEED_TRANSPORT_SET" = true ] || FEED_TRANSPORT="$val" ;;
+      auto_suffix) STATION_SUFFIX="$val" ;;
+    esac
+  done < <(station_identity_lines)
+  [ -n "$STATION_IDENT" ] || STATION_IDENT=$(toml_value station-id)
+}
+
+validate_station_identity() {
+  # Updates keep the original TOML byte for byte, including custom transports.
+  [ "$COMMAND" != update ] || return 0
+  if [ "$WANT_XNG" != true ] && [ "$COMMAND" != signin ]; then
+    if [ -n "$STATION_UUID" ] || [ "$FEED_TRANSPORT_SET" = true ]; then
+      err "Use --station-uuid and --transport with xng. Classic decoders feed by --station-id on their own ports."
+      return 1
+    fi
+    return 0
+  fi
+  if [ "$STATION_UUID" = legacy ]; then
+    STATION_UUID=""
+    STATION_LEGACY=true
+    STATION_SUFFIX=true
+  elif [ -n "$STATION_UUID" ]; then
+    valid_station_uuid "$STATION_UUID" || { err "Use a valid Airframes station UUID or --station-uuid legacy."; return 1; }
+    STATION_UUID="${STATION_UUID,,}"
+    # xng deliberately ignores a base UUID when it derives one station per mode.
+    STATION_SUFFIX=false
+  fi
+  if [ -n "$STATION_IDENT" ]; then
+    STATION_IDENT=$(normalize_station_ident "$STATION_IDENT") || {
+      err "Use 2–40 letters, digits, hyphens or underscores for the station name."; return 1
+    }
+  fi
+  case "$FEED_TRANSPORT" in
+    auto|quic|ports) ;;
+    udp) FEED_TRANSPORT=ports ;;
+    *) err "Choose --transport auto, quic or ports."; return 1 ;;
+  esac
+  if [ -n "$XNG_VERSION" ]; then validate_xng_identity_version "$XNG_VERSION" || return 1; fi
+  return 0
+}
+
+# Old releases deny unknown TOML keys. Keep pinned legacy installs usable,
+# but never silently drop a requested UUID or gateway connection.
+XNG_CAN_UUID=true
+XNG_CAN_GATEWAY=true
+validate_xng_identity_version() {
+  local ver="${1#v}"
+  XNG_CAN_UUID=true
+  XNG_CAN_GATEWAY=true
+  if [[ "$ver" =~ ^0\.([0-9]+)\. ]]; then
+    local minor=$((10#${BASH_REMATCH[1]}))
+    if (( minor < 28 )); then XNG_CAN_UUID=false; fi
+    if (( minor < 29 )); then XNG_CAN_GATEWAY=false; fi
+  fi
+  if [ "$XNG_CAN_UUID" = false ] && [ -n "$STATION_UUID" ]; then
+    err "Station UUIDs need xng 0.28.0 or newer."; return 1
+  fi
+  if [ "$XNG_CAN_GATEWAY" = false ] && [ "$FEED_TRANSPORT" = quic ]; then
+    err "The QUIC gateway needs xng 0.29.0 or newer."; return 1
+  fi
+  if [ "$COMMAND" = update ] && [ "$XNG_CAN_GATEWAY" = false ] &&
+     grep -Eq '^[[:space:]]*(transport|station-uuid|airframes-station-uuid)[[:space:]]*=' "${XNG_CONFIG_DIR}/station.toml"; then
+    err "xng $ver cannot read the station's current feed settings. Choose a newer version."; return 1
+  fi
+  return 0
+}
+
+station_identity_summary() {
+  if [ -n "$STATION_UUID" ]; then
+    echo "  UUID:       $STATION_UUID"
+  elif [ "$STATION_SUFFIX" = true ]; then
+    echo "  Identity:   per-mode station names and xng-managed UUIDs"
+  fi
+  case "$FEED_TRANSPORT" in
+    ports) echo "  Airframes:  direct ingest ports only" ;;
+    quic) echo "  Airframes:  QUIC preferred, direct feeds where available (no TLS retry)" ;;
+    auto) echo "  Airframes:  QUIC with TLS and direct feed fallback where available" ;;
+  esac
 }
 
 choose_station_ident() {
   local id suggestion host
   if [ -n "$STATION_IDENT" ]; then
     id=$(normalize_station_ident "$STATION_IDENT") || {
-      err "Station ID '${STATION_IDENT}' may only use letters, digits, '-' and '_' (40 at most)."
+      err "Use 2–40 letters, digits, hyphens or underscores for the station name."
       exit 1
     }
     STATION_IDENT="$id"
@@ -1694,15 +1900,14 @@ choose_station_ident() {
                normalize_station_ident "$host" 2>/dev/null || echo "STATION")
   if [ "$IS_TTY" = true ] && [ "$AUTO_YES" = false ]; then
     echo
-    info "Pick a station ID. It names your feed on Airframes; xng adds the mode,"
-    info "so ACARS feeds as ${suggestion}-ACARS."
+    info "Pick a station name for Airframes. xng uses a UUID to track each station across renames."
     if [ "$MIGRATING" = true ]; then
       info "SDRs xng takes over keep the names their decoders fed under."
     fi
     while true; do
       id=$(ui_input "Station ID" "$suggestion")
       if id=$(normalize_station_ident "$id"); then break; fi
-      warn "Use letters, digits, '-' and '_' only (40 at most)."
+      warn "Use 2–40 letters, digits, hyphens or underscores."
     done
   elif [ "$AUTO_YES" = true ]; then
     id="$suggestion"
@@ -1717,41 +1922,96 @@ station_page_url() {
   echo "${AIRFRAMES_APP}/stations/$1"
 }
 
-# Register the station on the signed-in account (needs the access token from
-# this run's sign-in). Asks for another ID when the ident is someone else's.
+# The feeder API expects a feed type, not the name of the decoder. As in
+# xng's station_link, ATC, sonde and ADS-B do not create a generic station.
+station_registration_mode() {
+  local mode
+  for mode in acars vdl2 hfdl ais aero-l aero-c iridium; do
+    if [ "$COMMAND" = signin ]; then
+      grep -Eq "^mode *= *\"$mode\"" "${XNG_CONFIG_DIR}/station.toml" || continue
+    else
+      xng_has_job "$mode" || continue
+    fi
+    echo "$mode"
+    return 0
+  done
+  return 1
+}
+
+# A fresh sign-in can bind one base UUID. On an existing suffixed station,
+# register its first actual feed here and let xng sync the rest by slot.
+# Migrated or individually named sessions are synchronized by xng itself.
 register_station() {
   [ -n "$AF_ACCESS_TOKEN" ] || return 0
-  local body resp status
+  local body resp status mode source ident uuid name per_mode=false
+  mode=$(station_registration_mode) || return 0
+  case "$mode" in
+    vdl2) source=vdl ;;
+    aero-*) source=aero-acars ;;
+    iridium) source=iridium-acars ;;
+    *) source="$mode" ;;
+  esac
+  if [ -z "$STATION_UUID" ] && [ "$STATION_SUFFIX" = true ]; then
+    if [ "$MIGRATING" = true ] || grep -Eq '^(airframes-station-id|\[outputs\.airframes\.)' "${XNG_CONFIG_DIR}/station.toml" 2>/dev/null; then
+      info "xng will link your individually named feeds after startup."
+      return 0
+    fi
+    if [ -e "${XNG_CONFIG_DIR}/station.toml" ] || [ "$STATION_LEGACY" = true ] || [ "$XNG_CAN_UUID" = false ]; then
+      per_mode=true
+    fi
+  fi
   while true; do
-    body="{\"ident\": $(json_str "$STATION_IDENT"), \"source_type\": \"xng\""
+    ident="$STATION_IDENT"
+    if [ "$per_mode" = true ]; then ident=$(xng_auto_ident "$ident" "$mode"); fi
+    body="{\"ident\": $(json_str "$ident"), \"source_type\": \"$source\""
+    if [ -n "$STATION_UUID" ]; then body+=", \"uuid\": $(json_str "$STATION_UUID")"; fi
     if [ -n "$STATION_LAT" ] && [ -n "$STATION_LON" ]; then
-      body+=", \"latitude\": ${STATION_LAT}, \"longitude\": ${STATION_LON}"
+      body+=", \"latitude\": $(json_str "$STATION_LAT"), \"longitude\": $(json_str "$STATION_LON")"
     fi
     body+="}"
     af_post "/feeder/station" "$body" "$AF_ACCESS_TOKEN" || true
     resp="$AF_BODY"
     case "$AF_HTTP" in
       200|201)
+        uuid=$(json_field "d['station'].get('uuid')" <<< "$resp") || uuid=""
+        name=$(json_field "d['station']['ident']" <<< "$resp") || name=""
+        if ! [[ "$name" =~ ^[A-Za-z0-9_-]{2,40}$ ]] || { [ -n "$uuid" ] && ! valid_station_uuid "$uuid"; }; then
+          err "Airframes returned an invalid station identity. Check the station before retrying."
+          return 1
+        fi
+        if [ -n "$STATION_UUID" ] && [ "${uuid,,}" != "$STATION_UUID" ]; then
+          err "Airframes returned a different station UUID. Check --station-uuid and --station-id before retrying."
+          return 1
+        fi
+        if [ "$per_mode" = false ] && [ -n "$uuid" ] && [ "$XNG_CAN_UUID" = true ]; then
+          STATION_UUID="${uuid,,}"
+          STATION_IDENT="$name"
+          STATION_SUFFIX=false
+        fi
         if [ "$(json_field "d.get('created')" <<< "$resp")" = "True" ]; then status="created on your account"
         elif [ "$(json_field "d.get('claimed')" <<< "$resp")" = "True" ]; then status="claimed for your account"
         else status="already on your account"; fi
-        ok "Station ${BOLD}${STATION_IDENT}${RESET} ${status}"
-        substep "Its page: $(station_page_url "$STATION_IDENT")"
-        STATION_REGISTERED="$STATION_IDENT"
+        ok "Station ${BOLD}${name}${RESET} ${status}"
+        substep "Its page: $(station_page_url "$name")"
+        STATION_REGISTERED="$name"
         return 0
         ;;
       409)
-        warn "Station ID ${STATION_IDENT} belongs to someone else."
+        if [ -n "$STATION_UUID" ] || [ "$(json_field "d.get('error')" <<< "$resp" || true)" = station_uuid_taken ]; then
+          err "This station UUID or name belongs to another station. Verify your account and UUID."
+          return 1
+        fi
+        warn "Station ID ${ident} belongs to someone else."
         if [ "$IS_TTY" = true ] && [ "$AUTO_YES" = false ]; then
           STATION_IDENT=""
           choose_station_ident
           continue
         fi
         err "Pick another with --station-id."
-        exit 1
+        return 1
         ;;
       *)
-        warn "Couldn't register the station (HTTP ${AF_HTTP}); it appears once data arrives."
+        warn "Couldn't register the station (HTTP ${AF_HTTP}). Check the feed after startup."
         return 0
         ;;
     esac
@@ -1762,54 +2022,149 @@ register_station() {
 
 # Every SDR on USB, for xng: kind, serial, per-kind index, name. RTL-SDRs
 # come in librtlsdr order (see detect_rtlsdr_serials).
+declare -a SDR_USB_PORT=() SDR_USB_SPEED=()
 detect_xng_sdrs() {
   XNG_SDRS=()
+  SDR_USB_PORT=()
+  SDR_USB_SPEED=()
   local i
   for i in "${!RTLSDR_SERIALS[@]}"; do
     XNG_SDRS+=("rtlsdr|${RTLSDR_SERIALS[$i]}|${i}|RTL-SDR")
   done
+  detect_classic_devices
   local usb="${AIRFRAMES_SYSFS_USB:-/sys/bus/usb/devices}"
   [ -d "$usb" ] || return 0
-  local dev vid pid serial kind name
+  local dev vid pid serial kind name port speed product idx rtl=0
   declare -A seen=()
   for dev in "$usb"/*; do
     [ -f "$dev/idVendor" ] && [ -f "$dev/idProduct" ] || continue
     vid=$(cat "$dev/idVendor" 2>/dev/null) || continue
     pid=$(cat "$dev/idProduct" 2>/dev/null) || continue
-    case "${vid}:${pid}" in
-      1d50:60a1) kind=airspy;   name="Airspy R2/Mini" ;;
-      03eb:800c) kind=airspyhf; name="Airspy HF+" ;;
-      1d50:6089|1d50:cc15|1fc9:000c) kind=hackrf; name="HackRF" ;;
-      1df7:*)    kind=sdrplay;  name="SDRplay RSP" ;;
-      *) continue ;;
+    local id="${vid,,}:${pid,,}"
+    kind="${SDR_VIDPID_MAP[$id]:-}"
+    [ -n "$kind" ] || continue
+    name="${SDR_VIDPID_NAMES[$id]}"
+    serial=$(sdr_driver_serial "$(cat "$dev/serial" 2>/dev/null || true)")
+    product=$(cat "$dev/product" 2>/dev/null || true)
+    case "$kind:${product,,}" in
+      rtlsdr:*blog*v4*) name="RTL-SDR Blog V4" ;;
+      rtlsdr:*blog*v3*) name="RTL-SDR Blog V3" ;;
+      rtlsdr:*pro*stick*) name="FlightAware Pro Stick" ;;
+      rtlsdr:*) name="RTL-SDR" ;;
+      airspy:*mini*) name="Airspy Mini" ;;
+      airspy:*r2*) name="Airspy R2" ;;
+      hackrf:*pro*) name="HackRF Pro" ;;
     esac
-    serial=$(cat "$dev/serial" 2>/dev/null || echo unknown)
-    local n=${seen[$kind]:-0}
-    seen[$kind]=$((n + 1))
-    XNG_SDRS+=("${kind}|${serial}|${n}|${name}")
+    if [ "$kind" = rtlsdr ]; then
+      if [ "$RTLSDR_ORDER_KNOWN" = true ]; then
+        # rtl_test order need not match sysfs. Never guess a port when
+        # multiple dongles report the same factory serial.
+        rtlsdr_serial_unique "$serial" || continue
+        for idx in "${!RTLSDR_SERIALS[@]}"; do
+          [ "${RTLSDR_SERIALS[$idx]}" != "$serial" ] || break
+        done
+      else
+        idx=$rtl; rtl=$((rtl + 1))
+        [ "${RTLSDR_SERIALS[$idx]:-}" = "$serial" ] || continue
+      fi
+      XNG_SDRS[$idx]="rtlsdr|${serial}|${idx}|${name}"
+    else
+      idx=${#XNG_SDRS[@]}
+      local n=${seen[$kind]:-0}
+      seen[$kind]=$((n + 1))
+      XNG_SDRS+=("${kind}|${serial}|${n}|${name}")
+    fi
+    port="${dev##*/}"
+    [[ "$port" =~ ^[0-9]+-[0-9]+([.][0-9]+)*$ ]] || continue
+    SDR_USB_PORT[$idx]="$port"
+    speed=$(cat "$dev/speed" 2>/dev/null || true)
+    if [[ "$speed" =~ ^[0-9]+([.][0-9]+)?$ ]]; then SDR_USB_SPEED[$idx]="$speed"; fi
   done
+  return 0
+}
+
+# Negotiated link speeds are in Mbit/s. A shared bus is a planning hint,
+# not proof of saturation. Don't multiply USB traffic by xng channel count.
+sdr_hardware_notes() {
+  local usb="${AIRFRAMES_SYSFS_USB:-/sys/bus/usb/devices}" i port bus speed serial cpus load
+  local -A counts=() serials=()
+  if [ "$RTLSDR_ORDER_KNOWN" = false ] && [ ${#RTLSDR_SERIALS[@]} -gt 1 ]; then
+    echo "RTL-SDR indexes follow USB order. Verify index-based clients with rtl_test before starting them."
+  fi
+  for i in "${!XNG_SDRS[@]}"; do
+    serial=$(sdr_field "${XNG_SDRS[$i]}" 1)
+    if [ "$serial" = unknown ]; then
+      echo "SDR $i has no usable serial. Assign a unique serial for stable selection."
+    elif [ -n "${serials[$serial]:-}" ]; then
+      echo "SDR $i and SDR ${serials[$serial]} both report $serial. Give each a unique serial."
+    else
+      serials[$serial]="$i"
+    fi
+    port="${SDR_USB_PORT[$i]:-}"
+    [ -n "$port" ] || continue
+    bus="${port%%-*}"
+    counts[$bus]=$((${counts[$bus]:-0} + 1))
+    speed="${SDR_USB_SPEED[$i]:-}"
+    if [ -n "$speed" ] && [ "${speed%%.*}" -le 12 ]; then
+      echo "SDR $i negotiated only $speed Mbit/s. Try a high-speed USB port or another cable."
+    fi
+  done
+  for bus in "${!counts[@]}"; do
+    [ "${counts[$bus]}" -gt 1 ] || continue
+    speed=$(cat "$usb/usb$bus/speed" 2>/dev/null || true)
+    local budget=""
+    # Airwaves OS usb_buses.rs uses 35 MB/s for a USB 2.0 root hub.
+    if [ "$speed" = 480 ]; then budget=" (about 35 MB/s practical throughput)"; fi
+    echo "${counts[$bus]} radios share USB bus $bus$budget. Spread wideband captures across buses if samples drop."
+  done
+  if [ -r /proc/loadavg ] && [ ${#XNG_SDRS[@]} -gt 0 ]; then
+    read -r load _ < /proc/loadavg || return 0
+    cpus=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || return 0
+    if [[ "$load" =~ ^[0-9]+[.][0-9]+$ && "$cpus" =~ ^[1-9][0-9]*$ ]] && [ "${load%%.*}" -ge "$cpus" ]; then
+      echo "High system load ($load over 1 minute, $cpus logical CPUs). Start with fewer channels and check for dropped samples."
+    fi
+  fi
+  return 0
+}
+
+sdr_detect_lines() {
+  local i note
+  for i in "${!SDR_USB_PORT[@]}"; do
+    echo "usb=$i|${SDR_USB_PORT[$i]}|${SDR_USB_SPEED[$i]:-}"
+  done
+  while IFS= read -r note; do echo "hardware_note=$note"; done < <(sdr_hardware_notes)
+}
+
+sdr_advisories() {
+  local note
+  while IFS= read -r note; do warn "$note"; done < <(sdr_hardware_notes)
 }
 
 sdr_field() { local IFS='|'; local -a f; read -ra f <<< "$1"; echo "${f[$2]}"; }
 
-# xng's selector for an SDR
+# xng groups sessions by their exact selector. Never alias two physical radios.
 xng_sdr_selector() {
-  local kind serial idx
-  kind=$(sdr_field "$1" 0); serial=$(sdr_field "$1" 1); idx=$(sdr_field "$1" 2)
-  local count
-  count=$(printf '%s\n' "${XNG_SDRS[@]}" | grep -c "^${kind}|")
-  if [ "$serial" != "unknown" ] &&
-     [ "$(printf '%s\n' "${XNG_SDRS[@]}" | grep -c "^${kind}|${serial}|")" -eq 1 ]; then
+  local kind serial dev count=0 matches=0
+  IFS='|' read -r kind serial _ <<< "$1"
+  for dev in "${XNG_SDRS[@]}"; do
+    [[ "$dev" == "$kind|"* ]] || continue
+    count=$((count + 1))
+    if [[ "$dev" == "$kind|$serial|"* ]]; then matches=$((matches + 1)); fi
+  done
+  if [[ "$serial" != unknown && "$serial" =~ ^[a-zA-Z0-9._:-]+$ && "$matches" == 1 ]]; then
     echo "driver=${kind},serial=${serial}"
-  elif [ "$count" -le 1 ]; then
+  elif [ "$count" -eq 1 ]; then
     echo "driver=${kind}"
   else
-    echo "driver=${kind},serial=${serial}"
+    err "Ambiguous $kind serial '$serial'. Assign each receiver a unique serial before using it with xng."
+    return 1
   fi
 }
 
-# xng v0.42.0. Modes without a built-in plan get a receiver channel below.
+# XNG_MHZ[index,mode] holds a '+' list in MHz. The plain index remains
+# present for explicitly claimed radios, even those using automatic channels.
 declare -A XNG_MHZ=()
+declare -A XNG_SAVED_AIRBAND=() XNG_AIRBAND_LABELS=()
 XNG_MODES_ALL="acars vdl2 hfdl airband ais adsb uat sonde iridium std-c ads-l vdes dsc navtex sarsat aprs meshtastic meshcore fanet pocsag flex eot atcs itc time rid-wifi dji-droneid drone-link fpv analog-video ble ble5 bt-classic rid-bt drone-rf aero-l aero-c dme vor ils ft8 ft4 wspr"
 
 # Jobs an SDR can do, best first: the modes whose band the radio can tune.
@@ -1829,6 +2184,7 @@ sdr_jobs_for() {
 
 job_label() {
   case "$1" in
+    *:*) echo "${1//:/ + } (one shared capture)" ;;
     acars)     echo "ACARS (VHF 129-131 MHz), fed to Airframes" ;;
     vdl2)      echo "VDL Mode 2 (VHF 136 MHz), fed to Airframes" ;;
     hfdl)      echo "HFDL (HF 3-22 MHz), fed to Airframes" ;;
@@ -1887,6 +2243,7 @@ sdr_used_by_adsb() {
 # RTL-SDRs take ACARS, VDL2, airband, AIS in turn (as Airwaves OS does).
 default_jobs() {
   XNG_JOBS=()
+  XNG_MHZ=()
   local i rtl_n=0 sdr
   local -a rtl_cycle=(acars vdl2 airband ais)
   for i in "${!XNG_SDRS[@]}"; do
@@ -1901,7 +2258,12 @@ default_jobs() {
         serial=$(sdr_field "$sdr" 1)
         if [[ "$serial" == *1090* ]] && [ ${#ADSB_SOFTWARE[@]} -eq 0 ]; then XNG_JOBS+=("adsb")
         elif [[ "$serial" == *978* ]]; then XNG_JOBS+=("uat")
-        else XNG_JOBS+=("${rtl_cycle[$((rtl_n % 4))]}"); rtl_n=$((rtl_n + 1)); fi
+        else
+          XNG_JOBS+=("${rtl_cycle[$((rtl_n % 4))]}")
+          # Directory channels are station-wide and cannot be duplicated.
+          if [ "$rtl_n" -eq 2 ]; then rtl_cycle[2]=vdl2; fi
+          rtl_n=$((rtl_n + 1))
+        fi
         ;;
       *) XNG_JOBS+=("vdl2") ;;
     esac
@@ -1916,7 +2278,7 @@ default_jobs() {
   return 0
 }
 
-# One receiver frequency per manually tuned session, in MHz. Validate
+# One receiver frequency from a manually tuned session, in MHz. Validate
 # before writing TOML or making any changes to the station.
 valid_channel() {
   [[ "$2" =~ ^[0-9]{1,4}([.][0-9]{1,6})?$ ]] || return 1
@@ -1931,66 +2293,209 @@ valid_channel() {
     if (mode == "aero-l") exit !(mhz >= 1525 && mhz <= 1559)
     if (mode == "aero-c") exit !(mhz > 0 && mhz <= 6000)
     if (mode == "rid-bt") exit !(mhz == 2402 || mhz == 2426 || mhz == 2480)
-    if (mode == "drone-rf") exit !(mhz > 0 && mhz <= 6000)
-    exit 1
+    if (mode == "airband") exit !(mhz >= 118 && mhz <= 137)
+    if (mode == "acars" || mode == "vdl2") exit !(mhz >= 118 && mhz <= 138)
+    if (mode == "hfdl") exit !(mhz >= 2 && mhz <= 30)
+    if (mode == "ais" || mode == "vdes") exit !(mhz >= 156 && mhz <= 163)
+    if (mode == "adsb") exit !(mhz == 1090)
+    if (mode == "uat") exit !(mhz == 978)
+    exit !(mhz > 0 && mhz <= 6000)
   }'
 }
 
-plan_channels() {
-  local i mode freq
-  for i in "${!XNG_SDRS[@]}"; do
-    mode="${XNG_JOBS[$i]}"
-    freq="${XNG_MHZ[$i]:-}"
-    case "$mode" in
-      rid-bt|drone-rf)
-        [ "$(sdr_field "${XNG_SDRS[$i]}" 0)" = hackrf ] || { err "$mode requires a HackRF here."; exit 1; }
-        if [ "$mode" = rid-bt ]; then freq="${freq:-2402}"; else freq="${freq:-2440}"; fi ;;
-      aero-l|aero-c|dme|vor|ils)
-        if [ -z "$freq" ] && [ "$IS_TTY" = true ] && [ "$AUTO_YES" = false ]; then
-          freq=$(ui_input "SDR $i, $(job_label "$mode")" "")
-        fi ;;
-      *) continue ;;
-    esac
-    if [ "$mode" = aero-c ] && [ "$(sdr_field "${XNG_SDRS[$i]}" 0)" = rtlsdr ] &&
-       ! LC_ALL=C awk -v f="$freq" 'BEGIN{exit !(f>=24 && f<=1766)}'; then
-      err "Enter the downconverted C-band frequency at RTL-SDR $i in MHz (24 to 1766)."; exit 1
-    fi
-    if ! valid_channel "$mode" "$freq"; then
-      err "SDR $i needs a valid $mode channel in MHz. Use --modes $i=$mode@MHz."
-      exit 1
-    fi
-    XNG_MHZ[$i]="$freq"
+# Round-trip a station assignment for review and subsequent reconfiguration.
+xng_job_spec() {
+  local i="$1" mode mhz spec=""
+  local -a modes
+  IFS=: read -ra modes <<< "${XNG_JOBS[$i]}"
+  for mode in "${modes[@]}"; do
+    mhz="${XNG_MHZ[$i,$mode]:-}"
+    spec+="${spec:+:}$mode${mhz:+@$mhz}"
   done
+  printf '%s\n' "$spec"
 }
 
-# --modes "00000001=acars,00000002=airband,1=vdl2": serial or index (RTL)
+# A lower bound on capture width. Each automatic session needs at least
+# one of its plan channels; every explicit channel has to fit. Leave exact
+# sample rates, filters and CPU budgets to xng's own hardware probe.
+check_capture() {
+  local i="$1" kind="$2" mode mhz c
+  local -a modes channels=()
+  IFS=: read -ra modes <<< "${XNG_JOBS[$i]}"
+  for mode in "${modes[@]}"; do
+    mhz="${XNG_MHZ[$i,$mode]:-}"
+    if [ -z "$mhz" ] && [ "${MIG_MODE[$i]:-}" = "$mode" ]; then
+      mhz="${MIG_CHANNELS[$i]:-}"; mhz="${mhz//,/+}"
+    fi
+    if [ "$mode" = airband ] && [ -z "$mhz" ]; then
+      for c in "${AIRBAND_CHANNELS[@]}"; do mhz+="${mhz:++}${c%%|*}"; done
+    fi
+    channels+=("$mode=$mhz")
+  done
+  python3 - "$i" "$kind" "$(sdr_field "${XNG_SDRS[$i]}" 3)" "${channels[@]}" <<'PY'
+import sys
+
+index, kind, model = sys.argv[1:4]
+def fail(reason):
+    sys.exit("[airframes] SDR %s (%s): %s" % (index, kind, reason))
+
+# MHz limits of the auto plans in xng src/commands/scan.rs. Broad ranges
+# can underestimate the required width, so these are rejection checks only.
+plans = {
+    "acars": (129.125, 131.85), "vdl2": (136.65, 136.975), "airband": (118, 137),
+    "ais": (156.775, 162.025), "vdes": (161.95, 162), "hfdl": (2.941, 21.997),
+    "sonde": (402.7, 405), "iridium": (1626.104, 1626.437), "std-c": (1537.1, 1541.45),
+    "ads-l": (868.2, 869.525), "dsc": (2.1875, 156.525), "navtex": (.49, 4.2095),
+    "sarsat": (406.025, 406.05), "aprs": (144.39, 145.825), "meshtastic": (906.875, 906.875),
+    "meshcore": (910.525, 910.525), "fanet": (868.2, 920.8), "pocsag": (466.075, 931),
+    "flex": (929, 931), "eot": (452.937, 457.937), "atcs": (896, 900), "itc": (220, 222),
+    "time": (2.5, 20), "ft8": (1.84, 50.313), "ft4": (3.575, 50.318), "wspr": (1.8366, 50.293),
+    "rid-wifi": (2437, 2437), "dji-droneid": (2399.5, 5831.5),
+    "ble": (2402, 2480), "ble5": (2402, 2402), "bt-classic": (2424, 2426),
+}
+# Airwaves OS sdr-models.json. HF on an RTL still requires an appropriate
+# model or direct sampling. Some units report only a generic USB product.
+bands = {"rtlsdr": (0, 1766), "airspy": (24, 1700 if model == "Airspy Mini" else 1800),
+         "airspyhf": (.0005, 260), "sdrplay": (.001, 2000),
+         "hackrf": (.1 if model == "HackRF Pro" else 1, 6000)}
+lo, hi = bands.get(kind, (0, 6000))
+bounds = []
+for item in sys.argv[4:]:
+    mode, raw = item.split("=", 1)
+    if not raw:
+        if mode in plans:
+            bounds.append(plans[mode])
+        continue
+    # Legacy dumphfdl supplied kHz in the migration table.
+    values = [float(s[:-1])/1000 if s.endswith("k") else float(s) for s in raw.split("+")]
+    if len(set(values)) != len(values):
+        fail("duplicate %s channel" % mode)
+    for mhz in values:
+        if not lo <= mhz <= hi or (kind == "airspyhf" and 31 < mhz < 60):
+            fail("%g MHz is outside this receiver's tuning range." % mhz)
+        bounds.append((mhz, mhz))
+
+if not bounds:
+    sys.exit(0)
+span = max(0, max(b[0] for b in bounds) - min(b[1] for b in bounds))
+shared = len(sys.argv[4:]) > 1
+# xng shared_capture uses 80% of the sample rate; a single session's
+# auto-tune uses 90%. Mini and R2 share a USB ID.
+rate = {"rtlsdr": 2.4 if shared else 3.2, "airspy": 6 if model == "Airspy Mini" else 10,
+        "airspyhf": .912, "sdrplay": 10.66, "hackrf": 20}.get(kind)
+usable = .8 if shared else .9
+if rate and span > rate * usable + 1e-6:
+    fail("the channel span needs at least %.3f MHz, above %.3f MHz usable. "
+         "Choose closer channels or move a mode to another receiver." %
+         (span, rate * usable))
+if model == "Airspy R2/Mini" and (span > 6 * usable or max(b[0] for b in bounds) > 1700):
+    print("[airframes] SDR %s needs an Airspy R2 for this plan. USB identification "
+          "cannot rule out a Mini. Check the radio before installing." % index, file=sys.stderr)
+PY
+}
+
+plan_channels() {
+  local i mode freq channel kind supported active=0
+  local -a modes channels
+  for i in "${!XNG_SDRS[@]}"; do
+    case "${XNG_JOBS[$i]}" in off|keep-old|keep-adsb|"") continue ;; esac
+    active=$((active+1))
+    xng_sdr_selector "${XNG_SDRS[$i]}" >/dev/null || exit 1
+    if sdr_used_by_adsb "${XNG_SDRS[$i]}" || { [ -n "${MIG_FROM[$i]:-}" ] && [ "$MIGRATING" = false ]; }; then
+      err "SDR $i is already in use. Use --modes $i=off or stop its other decoder first."; exit 1
+    fi
+    kind=$(sdr_field "${XNG_SDRS[$i]}" 0)
+    supported=" $(sdr_jobs_for "${XNG_SDRS[$i]}") "
+    IFS=: read -ra modes <<< "${XNG_JOBS[$i]}"
+    if [ "${#modes[@]}" -gt 1 ] && [[ "$XNG_VERSION" =~ ^0\.([0-9]+)\. ]] && (( 10#${BASH_REMATCH[1]} < 31 )); then
+      err "Sharing SDR $i requires xng 0.31.0 or newer."; exit 1
+    fi
+    for mode in "${modes[@]}"; do
+      [[ "$supported" == *" $mode "* ]] || { err "SDR $i ($kind) cannot run $mode."; exit 1; }
+      freq="${XNG_MHZ[$i,$mode]:-}"
+      case "$mode" in
+        rid-bt) freq="${freq:-2402}" ;;
+        drone-rf) freq="${freq:-2440}" ;;
+        aero-l|aero-c|dme|vor|ils)
+          if [ -z "$freq" ] && [ "$IS_TTY" = true ] && [ "$AUTO_YES" = false ]; then
+            freq=$(ui_input "SDR $i, $(job_label "$mode"), join channels with +" "")
+          fi
+          [ -n "$freq" ] || { err "SDR $i needs a $mode channel. Use --modes $i=$mode@MHz."; exit 1; } ;;
+      esac
+      case "$mode" in
+        adsb|uat|drone-rf|drone-link|analog-video|fpv|rid-bt)
+          if [ "${#modes[@]}" -gt 1 ] || [[ "$freq" == *+* ]]; then
+            err "SDR $i needs a dedicated receiver and one center frequency for $mode."; exit 1
+          fi ;;
+      esac
+      [ -n "$freq" ] || continue
+      [[ "$freq" != +* && "$freq" != *+ ]] || { err "Empty channel for $mode on SDR $i."; exit 1; }
+      IFS=+ read -ra channels <<< "$freq"
+      for channel in "${channels[@]}"; do
+        if ! valid_channel "$mode" "$channel" ||
+           { [ "$mode" = aero-c ] && [ "$kind" = rtlsdr ] && ! LC_ALL=C awk -v f="$channel" 'BEGIN{exit !(f>=24 && f<=1766)}'; }; then
+          err "Invalid $mode channel on SDR $i. Use receiver frequencies in MHz, joined by +."; exit 1
+        fi
+      done
+      XNG_MHZ[$i,$mode]="$freq"
+      if [ "${#modes[@]}" -eq 1 ]; then XNG_MHZ[$i]="$freq"; fi
+    done
+    check_capture "$i" "$kind" || exit 1
+  done
+  if [ "$active" -eq 0 ]; then
+    err "xng needs at least one available SDR. Connect a radio or select a mode before installing."
+    exit 1
+  fi
+}
+
+# SERIAL=mode@MHz+MHz:mode,INDEX=mode. Resolve actual serials first so
+# zero-padded numeric serials never turn into a different RTL-SDR index.
 apply_modes_arg() {
   [ -n "$XNG_MODES_ARG" ] || return 0
-  local item key mode i matched freq
+  local item key spec part mode freq i index known=" ${XNG_MODES_ALL} off "
+  local -a items parts
+  local -A assigned=()
+  if [[ "$XNG_MODES_ARG" == *$'\n'* || "$XNG_MODES_ARG" == ,* || "$XNG_MODES_ARG" == *, || "$XNG_MODES_ARG" == *,,* ]]; then
+    err "Malformed --modes. Assign each SDR once, e.g. 0=ais:vdes,1=acars."; exit 1
+  fi
   IFS=', ' read -ra items <<< "$XNG_MODES_ARG"
   for item in "${items[@]}"; do
-    [ -n "$item" ] || continue
-    key="${item%%=*}"; mode="${item#*=}"
-    freq=""
-    if [[ "$mode" == *@* ]]; then
-      freq="${mode#*@}"; mode="${mode%%@*}"
-      valid_channel "$mode" "$freq" || { err "Invalid $mode channel '$freq'. Enter a receiver frequency in MHz."; exit 1; }
+    key="${item%%=*}"; spec="${item#*=}"
+    if [[ "$item" != *=* || -z "$key" || -z "$spec" || "$spec" == :* || "$spec" == *: || "$spec" == *::* ]]; then
+      err "Malformed --modes assignment. Use SERIAL=mode@MHz+MHz:mode."; exit 1
     fi
-    local known=" ${XNG_MODES_ALL} off "
-    case "$known" in
-      *" $mode "*) ;;
-      *) err "--modes: unknown mode '${mode}'. Modes: ${XNG_MODES_ALL// /, }, off"; exit 1 ;;
-    esac
-    matched=false
+    index=""
     for i in "${!XNG_SDRS[@]}"; do
-      if [ "$(sdr_field "${XNG_SDRS[$i]}" 1)" = "$key" ]; then XNG_JOBS[$i]="$mode"; XNG_MHZ[$i]="$freq"; matched=true; fi
+      [ "$(sdr_field "${XNG_SDRS[$i]}" 1)" = "$key" ] || continue
+      if [ -n "$index" ] || [ "$key" = unknown ]; then err "Ambiguous SDR serial '$key'."; exit 1; fi
+      index="$i"
     done
-    if [ "$matched" = false ] && [[ "$key" =~ ^[0-9]+$ ]] && [ "$((10#$key))" -lt ${#XNG_SDRS[@]} ]; then
-      key=$((10#$key))
-      XNG_JOBS[$key]="$mode"; XNG_MHZ[$key]="$freq"; matched=true
+    if [ -z "$index" ] && [[ "$key" =~ ^(0|[1-9][0-9]{0,5})$ ]] && [ "$key" -lt "${#XNG_SDRS[@]}" ]; then
+      index="$key"
     fi
-    [ "$matched" = true ] || { err "--modes: no SDR with serial or number '${key}'"; exit 1; }
+    [ -n "$index" ] || { err "--modes: no SDR with serial or number '$key'"; exit 1; }
+    if [ -n "${assigned[$index]:-}" ]; then err "SDR $index assigned twice. Join its modes with a colon."; exit 1; fi
+    assigned[$index]=1
+    XNG_JOBS[$index]=""
+    XNG_MHZ[$index]=""
+    IFS=: read -ra parts <<< "$spec"
+    for part in "${parts[@]}"; do
+      mode="${part%%@*}"; freq=""
+      if [[ "$part" == *@* ]]; then
+        freq="${part#*@}"
+        [[ "$freq" =~ ^[0-9.]+([+][0-9.]+)*$ ]] || { err "Invalid channel list for $mode."; exit 1; }
+      fi
+      [[ "$known" == *" $mode "* ]] || { err "--modes: unknown mode '$mode'. Modes: ${XNG_MODES_ALL// /, }, off"; exit 1; }
+      [[ "$mode" != off || "$part" == "$spec" && -z "$freq" ]] || { err "Use off by itself."; exit 1; }
+      if [[ ":${XNG_JOBS[$index]}:" == *":$mode:"* ]]; then
+        err "SDR $index repeats $mode. Join its channels with +."; exit 1
+      fi
+      XNG_JOBS[$index]+="${XNG_JOBS[$index]:+:}$mode"
+      XNG_MHZ[$index,$mode]="$freq"
+    done
+    if [ "${#parts[@]}" -eq 1 ]; then XNG_MHZ[$index]="$freq"; fi
   done
+  [ "${#assigned[@]}" -gt 0 ] || { err "Empty --modes."; exit 1; }
 }
 
 # Ask what each SDR should do.
@@ -2031,7 +2536,7 @@ tui_assign_jobs() {
 
 xng_has_job() {
   local j
-  for j in "${XNG_JOBS[@]}"; do [ "$j" = "$1" ] && return 0; done
+  for j in "${XNG_JOBS[@]}"; do [[ ":$j:" == *":$1:"* ]] && return 0; done
   return 1
 }
 
@@ -2085,16 +2590,88 @@ airband_fit_span() {
   printf '%s\n' "${out[@]}"
 }
 
+# Match by carrier, preserving names when a station is edited offline.
+saved_airband_labels() {
+  python3 - "$1" <<'PY'
+import json, sys
+for c in json.loads(sys.argv[1]):
+    raw = str(c["freq"]).lower()
+    for suffix, scale in (("mhz", 1e6), ("khz", 1e3), ("hz", 1), ("m", 1e6), ("k", 1e3)):
+        if raw.endswith(suffix):
+            hz = float(raw[:-len(suffix)]) * scale
+            break
+    else:
+        hz = float(raw)
+        if hz < 10000:
+            hz *= 1e6
+    print("%d|%s" % (round(hz), " ".join(c.get("label", "").splitlines())))
+PY
+}
+
 choose_airband_channels() {
-  xng_has_job airband || return 0
   AIRBAND_CHANNELS=()
+  XNG_AIRBAND_LABELS=()
+  xng_has_job airband || return 0
+  local i freq hz label auto="" loaded=false line
+  local -a channels dir=()
+  local -A saved=() seen=()
+  for i in "${!XNG_JOBS[@]}"; do
+    [[ ":${XNG_JOBS[$i]}:" == *:airband:* ]] || continue
+    if [ -z "${XNG_MHZ[$i,airband]:-}" ]; then
+      if [ -n "$auto" ]; then err "Choose different explicit airband channels on each radio."; exit 1; fi
+      auto="$i"; continue
+    fi
+    if [ -n "${XNG_SAVED_AIRBAND[$i]:-}" ]; then
+      while IFS='|' read -r hz label; do saved[$i,$hz]="$label"; done < <(saved_airband_labels "${XNG_SAVED_AIRBAND[$i]}")
+    fi
+    IFS=+ read -ra channels <<< "${XNG_MHZ[$i,airband]}"
+    for freq in "${channels[@]}"; do
+      hz=$(LC_ALL=C awk -v f="$freq" 'BEGIN {printf "%.0f", f*1e6}')
+      [ -z "${seen[$hz]:-}" ] || { err "Airband $freq MHz assigned twice."; exit 1; }
+      seen[$hz]=1
+      if [ -n "$AF_USERNAME" ] && [ -z "${saved[$i,$hz]+known}" ]; then
+        if [ "$loaded" = false ]; then
+          mapfile -t dir < <(fetch_airband_directory 2>/dev/null || true)
+          loaded=true
+        fi
+        for line in "${dir[@]}"; do
+          if [ "$(LC_ALL=C awk -v f="${line%%|*}" 'BEGIN {printf "%.0f", f*1e6}')" = "$hz" ]; then
+            label="${line#*|}"; saved[$i,$hz]="${label%|*}"; break
+          fi
+        done
+        if [ -z "${saved[$i,$hz]+known}" ]; then
+          err "Can't verify $freq MHz in the nearby Airframes ATC directory. Check your position or use --airband nearest."; exit 1
+        fi
+      fi
+      XNG_AIRBAND_LABELS[$i,$freq]="${saved[$i,$hz]:-}"
+    done
+  done
+  if [ -z "$auto" ]; then
+    if [ -n "$XNG_AIRBAND_ARG" ] && [ "$XNG_AIRBAND_ARG" != nearest ]; then
+      err "Choose airband@MHz or --airband for the same receiver, not both."; exit 1
+    fi
+    return 0
+  fi
+  directory_airband_channels "$auto"
+  for line in "${AIRBAND_CHANNELS[@]}"; do
+    hz=$(LC_ALL=C awk -v f="${line%%|*}" 'BEGIN {printf "%.0f", f*1e6}')
+    [ -z "${seen[$hz]:-}" ] || { err "Airband ${line%%|*} MHz assigned twice."; exit 1; }
+    seen[$hz]=1
+  done
+  check_capture "$auto" "$(sdr_field "${XNG_SDRS[$auto]}" 0)" || exit 1
+}
+
+directory_airband_channels() {
+  local index="$1"
   local -a dir=()
   mapfile -t dir < <(fetch_airband_directory 2>/dev/null || true)
   if [ ${#dir[@]} -eq 0 ]; then
     warn "No airband channels found near your position in the Airframes directory."
-    warn "The airband SDR goes to VDL2 instead; add the position and run this again to change it."
-    local i
-    for i in "${!XNG_JOBS[@]}"; do if [ "${XNG_JOBS[$i]}" = "airband" ]; then XNG_JOBS[$i]="vdl2"; fi; done
+    if [ -n "${XNG_MHZ[$index]+assigned}" ] || [ "${XNG_JOBS[$index]}" != airband ]; then
+      err "Check your position or select local airband channels in MHz with --modes $index=airband@MHz."; exit 1
+    fi
+    warn "The automatic airband assignment goes to VDL2 instead. Set the position to receive voice."
+    XNG_JOBS[$index]=vdl2
     return 0
   fi
 
@@ -2109,7 +2686,7 @@ choose_airband_channels() {
       for line in "${dir[@]}"; do
         [ "${line%%|*}" = "$m" ] && { AIRBAND_CHANNELS+=("${line%|*}"); found=true; break; }
       done
-      [ "$found" = true ] || warn "${m} MHz isn't in the Airframes directory near you; skipped."
+      [ "$found" = true ] || { err "${m} MHz isn't in the Airframes directory near you."; exit 1; }
     done
   elif [ "$IS_TTY" = true ] && [ "$AUTO_YES" = false ] && [ -z "$XNG_AIRBAND_ARG" ]; then
     local -a opts=() line
@@ -2133,11 +2710,6 @@ choose_airband_channels() {
     local -a near=()
     for line in "${dir[@]:0:12}"; do near+=("${line%|*}"); done
     mapfile -t AIRBAND_CHANNELS < <(airband_fit_span "${near[@]}" | head -8)
-  else
-    local before=${#AIRBAND_CHANNELS[@]}
-    mapfile -t AIRBAND_CHANNELS < <(airband_fit_span "${AIRBAND_CHANNELS[@]}")
-    [ ${#AIRBAND_CHANNELS[@]} -ge "$before" ] ||
-      warn "Kept the channels within 2 MHz of ${AIRBAND_CHANNELS[0]%%|*} MHz: one radio can't hear wider than that."
   fi
   local c
   info "Airband channels: $(for c in "${AIRBAND_CHANNELS[@]}"; do printf '%s (%s)  ' "${c%%|*}" "${c#*|}"; done)"
@@ -2153,6 +2725,7 @@ render_station_toml() {
   echo "# Written by the Airframes installer (install.airframes.sh) v${VERSION}."
   echo "# Run the installer again to change it; xng reads it at start."
   echo "station-id = $(toml_str "$STATION_IDENT")"
+  if [ -n "$STATION_UUID" ]; then echo "station-uuid = $(toml_str "$STATION_UUID")"; fi
   echo
   echo "[outputs]"
   echo "feed-airframes = true"
@@ -2165,7 +2738,14 @@ render_station_toml() {
   echo
   echo "[outputs.airframes]"
   echo "enabled = true"
-  echo "auto-suffix = true"
+  echo "auto-suffix = $STATION_SUFFIX"
+  if [ "$XNG_CAN_GATEWAY" = true ]; then
+    case "$FEED_TRANSPORT" in
+      auto) echo 'transport = "quic"' ;;
+      quic) echo 'transport = "quic-only"' ;;
+      ports) echo 'transport = "ports"' ;;
+    esac
+  fi
   if xng_has_job airband && [ -n "$AF_USERNAME" ]; then
     echo
     echo "[outputs.airband.atc]"
@@ -2173,34 +2753,51 @@ render_station_toml() {
     echo "station-name = $(toml_str "$STATION_IDENT")"
     echo "location-precision-m = 500"
   fi
-  local i sdr job c
+  local i selector job c freq
+  local -a modes channels
   for i in "${!XNG_SDRS[@]}"; do
-    sdr="${XNG_SDRS[$i]}"; job="${XNG_JOBS[$i]}"
-    case "$job" in off|keep-adsb|keep-old|"") continue ;; esac
-    echo
-    echo "[[session]]"
-    echo "sdr = $(toml_str "$(xng_sdr_selector "$sdr")")"
-    echo "mode = \"${job}\""
-    if [ -n "${XNG_MHZ[$i]:-}" ]; then
-      echo "channels = [\"${XNG_MHZ[$i]}\"]"
-      case "$job" in
-        drone-rf|rid-bt)
-          echo "center = \"${XNG_MHZ[$i]}\""
-          if [ "$job" = drone-rf ]; then echo "sample-rate = 20000000"; else echo "sample-rate = 4000000"; fi ;;
-      esac
-    fi
-    render_migrated_settings "$i" "$job"
-    [ -n "$pos" ] && echo "receiver-pos = \"${pos}\""
-    if [ "$job" = "airband" ]; then
-      for c in "${AIRBAND_CHANNELS[@]}"; do
-        echo
-        echo "[[session.airband.channel]]"
-        echo "freq = \"${c%%|*}\""
-        if [ -n "${c#*|}" ]; then echo "label = $(toml_str "${c#*|}")"; fi
-      done
-    fi
+    case "${XNG_JOBS[$i]}" in off|keep-adsb|keep-old|"") continue ;; esac
+    selector=$(xng_sdr_selector "${XNG_SDRS[$i]}") || return 1
+    IFS=: read -ra modes <<< "${XNG_JOBS[$i]}"
+    for job in "${modes[@]}"; do
+      echo
+      echo "[[session]]"
+      echo "sdr = $(toml_str "$selector")"
+      echo "mode = \"$job\""
+      freq="${XNG_MHZ[$i,$job]:-}"
+      if [ -n "$freq" ] && [ "$job" != airband ]; then
+        # Numeric MHz only, validated by plan_channels.
+        printf 'channels = ["%s"]\n' "${freq//+/\", \"}"
+        case "$job" in
+          drone-rf|rid-bt)
+            echo "center = \"$freq\""
+            if [ "$job" = drone-rf ]; then echo "sample-rate = 20000000"; else echo "sample-rate = 4000000"; fi ;;
+        esac
+      fi
+      render_migrated_settings "$i" "$job"
+      [ -n "$pos" ] && echo "receiver-pos = \"${pos}\""
+      if [ "$job" = "airband" ]; then
+        if [ -n "$freq" ]; then
+          IFS=+ read -ra channels <<< "$freq"
+          for c in "${channels[@]}"; do
+            render_voice_channel "$c" "${XNG_AIRBAND_LABELS[$i,$c]:-}"
+          done
+        else
+          for c in "${AIRBAND_CHANNELS[@]}"; do
+            render_voice_channel "${c%%|*}" "${c#*|}"
+          done
+        fi
+      fi
+    done
   done
   return 0
+}
+
+render_voice_channel() {
+  echo
+  echo "[[session.airband.channel]]"
+  echo "freq = \"$1\""
+  if [ -n "$2" ]; then echo "label = $(toml_str "$2")"; fi
 }
 
 # --- Installing xng ------------------------------------------------------------
@@ -2216,7 +2813,9 @@ xng_latest_version() {
     case "$tag" in */releases/tag/*) tag="${tag##*/}" ;; *) tag="" ;; esac
   fi
   tag="${tag#v}"
-  echo "${tag:-$XNG_VERSION_FALLBACK}"
+  if valid_release "$tag"; then echo "$tag"
+  elif [ "${1:-}" = online ]; then return 1
+  else echo "$XNG_VERSION_FALLBACK"; fi
 }
 
 # Refresh apt's package lists once per run (a fresh system has none)
@@ -2263,8 +2862,7 @@ blacklist_dvb() {
 # builds for glibc 2.35 and up (Bookworm, Ubuntu 22.04, Pi OS 32-bit).
 XNG_BIN=/usr/local/bin/xng
 # Check a downloaded release file against the release's SHA256SUMS.
-# Stops the installer on a mismatch; carries on (with a note) when the
-# release publishes no checksums (xng before 0.24.0).
+# Missing checksums are allowed only on releases before xng 0.24.0.
 verify_release_file() {
   local base="$1" name="$2" file="$3" sums="${XNG_SUMS_FILE:-}" want got
   [ "$sums" = none ] && return 0
@@ -2272,6 +2870,11 @@ verify_release_file() {
     sums=$(mktemp)
     if ! curl -fsSL "${base}/SHA256SUMS" -o "$sums" 2>/dev/null || [ ! -s "$sums" ]; then
       rm -f "$sums"
+      local v="${base##*/v}"
+      if ! valid_release "$v" || ! version_before "$v" 0.24.0; then
+        warn "Cannot verify $name without SHA256SUMS. Download rejected."
+        return 1
+      fi
       XNG_SUMS_FILE=none
       substep "This xng release has no SHA256SUMS; not checking the download"
       return 0
@@ -2280,8 +2883,8 @@ verify_release_file() {
   fi
   want=$(awk -v n="$name" '$2 == n || $2 == "*"n {print $1}' "$sums" | head -1)
   if [ -z "$want" ]; then
-    substep "SHA256SUMS doesn't list ${name}; not checking it"
-    return 0
+    warn "SHA256SUMS does not list $name. Download rejected."
+    return 1
   fi
   if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum "$file" | awk '{print $1}')
   else got=$(shasum -a 256 "$file" | awk '{print $1}'); fi
@@ -2306,7 +2909,7 @@ install_xng_native() {
   local tmp base="https://github.com/airframesio/xng/releases/download/v${ver}"
   tmp=$(mktemp -d)
 
-  if [ "$PKG" = "apt" ] && command -v dpkg >/dev/null 2>&1 &&
+  if [ "${2:-}" != stage ] && [ "$PKG" = "apt" ] && command -v dpkg >/dev/null 2>&1 &&
      [ "$(dpkg --print-architecture 2>/dev/null)" = "$debarch" ]; then
     substep "Downloading xng ${ver} (${debarch}.deb)"
     if curl -fsSL "${base}/xng-${ver}-${debarch}.deb" -o "${tmp}/xng.deb" 2>/dev/null; then
@@ -2353,7 +2956,16 @@ install_xng_native() {
     substep "The xng ${ver} binary doesn't run on this system${why:+ (${why})}"
     rm -rf "$tmp"; return 1
   fi
-  sudo install -m 755 "$bin" /usr/local/bin/xng
+  if [ "${2:-}" = stage ]; then
+    local actual
+    actual=$("$bin" --version 2>/dev/null | awk 'NR==1{print $NF}')
+    if [ "${actual#v}" != "$ver" ]; then rm -rf "$tmp"; err "Unexpected xng binary version."; return 1; fi
+    XNG_STAGED="$BUILD_DIR/xng-$ver"
+    cp "$bin" "$XNG_STAGED" || return 1
+    rm -rf "$tmp"
+    return 0
+  fi
+  sudo install -m 755 "$bin" /usr/local/bin/xng || return 1
   XNG_BIN=/usr/local/bin/xng
   rm -rf "$tmp"
   ok "Installed $("$XNG_BIN" --version 2>/dev/null | head -1)"
@@ -2381,7 +2993,7 @@ install_xng_service_native() {
   sudo usermod -aG plugdev xng 2>/dev/null || true
   sudo mkdir -p /var/lib/xng /var/cache/xng
   sudo chown -R xng: "$XNG_CONFIG_DIR" /var/lib/xng /var/cache/xng 2>/dev/null || true
-  sudo tee /etc/systemd/system/xng-station.service >/dev/null << EOF
+  sudo tee /etc/systemd/system/xng-station.service >/dev/null << EOF || return 1
 [Unit]
 Description=xng station (Airframes feeder)
 After=network-online.target
@@ -2394,6 +3006,8 @@ RestartSec=10
 User=xng
 Group=plugdev
 Environment=XDG_CACHE_HOME=/var/cache/xng
+Environment=XNG_STATE_DIR=${XNG_CONFIG_DIR}
+Environment=XDG_CONFIG_HOME=${XNG_CONFIG_DIR%/*}
 NoNewPrivileges=true
 ProtectSystem=strict
 ReadWritePaths=${XNG_CONFIG_DIR} /var/lib/xng /var/cache/xng
@@ -2404,9 +3018,9 @@ WantedBy=multi-user.target
 EOF
   [ -f "$SDR_UDEV_RULE" ] || install_sdr_udev_rule
   if have_systemd; then
-    sudo systemctl daemon-reload
-    sudo systemctl enable xng-station >/dev/null 2>&1
-    sudo systemctl restart xng-station
+    sudo systemctl daemon-reload || return 1
+    sudo systemctl enable xng-station >/dev/null 2>&1 || return 1
+    sudo systemctl restart xng-station || return 1
     ok "xng is running as the xng-station service"
   else
     warn "systemd isn't running here. Start xng with: xng station ${XNG_CONFIG_DIR}/station.toml"
@@ -2418,13 +3032,16 @@ install_xng_docker() {
   ensure_docker || return 1
   local compose_dir="${CONFIG_DIR}/xng"
   sudo mkdir -p "$compose_dir"
-  sudo tee "${compose_dir}/docker-compose.yml" >/dev/null << EOF
+  sudo tee "${compose_dir}/docker-compose.yml" >/dev/null << EOF || return 1
 services:
   xng:
     image: ${XNG_IMAGE_REPO}:${ver}
     container_name: xng-station
     restart: unless-stopped
     network_mode: host
+    environment:
+      XDG_CONFIG_HOME: "${XNG_CONFIG_DIR%/*}"
+      XNG_STATE_DIR: /var/cache/xng
     devices:
       - /dev/bus/usb:/dev/bus/usb
     volumes:
@@ -2434,7 +3051,7 @@ services:
 volumes:
   xng-cache:
 EOF
-  if ! (cd "$compose_dir" && sudo docker compose pull -q && sudo docker compose up -d); then
+  if ! (cd "$compose_dir" && { [ "${2:-}" = staged ] || sudo docker compose pull -q; } && sudo docker compose up -d); then
     err "Couldn't start the xng container (${compose_dir}/docker-compose.yml)"
     return 1
   fi
@@ -2856,7 +3473,7 @@ xng_auto_ident() {
   local base="$1" suffix last alpha
   case "$2" in
     acars) suffix=ACARS ;; vdl2) suffix=VDL2 ;; hfdl) suffix=HFDL ;; ais) suffix=AIS ;;
-    iridium) suffix=IRDM ;; adsb) suffix=ADSB ;; uat) suffix=UAT ;; sonde) suffix=SONDE ;;
+    iridium) suffix=IRDM ;; aero-l|aero-c) suffix=IMSL ;; adsb) suffix=ADSB ;; uat) suffix=UAT ;; sonde) suffix=SONDE ;;
     *) echo "$base"; return 0 ;;
   esac
   if [[ "$base" == *-* ]]; then
@@ -2918,6 +3535,21 @@ old_decoder_line() {
 # should take them over, and suggest the station ID they fed under.
 find_old_decoders() {
   collect_old_decoders
+  # The managed AIS app still owns its serial and can have configured
+  # third-party outputs. Migrating it as a legacy client would stop it
+  # while the app reservation keeps xng off its radio.
+  if [ -r "$APPS_DIR/ais-catcher/serial" ]; then
+    local existing
+    local -a unmanaged=()
+    for existing in "${OLD_DECODERS[@]}"; do
+      case "$(old_field "$existing" 0):$(old_field "$existing" 1)" in
+        docker:airframes-ais-catcher|systemd:ais-catcher)
+          info "Keeping managed AIS-Catcher and its receiver. Use installer uninstall ais-catcher before moving its radio to xng." ;;
+        *) unmanaged+=("$existing") ;;
+      esac
+    done
+    OLD_DECODERS=("${unmanaged[@]}")
+  fi
   [ ${#OLD_DECODERS[@]} -gt 0 ] || return 0
   local r stem
   echo
@@ -3014,12 +3646,16 @@ apply_old_decoders() {
 # The IDs the sessions feed Airframes under, for the summary
 xng_feed_idents() {
   local i job id out=()
+  local -a modes
   for i in "${!XNG_SDRS[@]}"; do
-    job="${XNG_JOBS[$i]}"
-    case "$job" in acars|vdl2|hfdl|ais|iridium) ;; *) continue ;; esac
-    id=$(xng_auto_ident "$STATION_IDENT" "$job")
-    if [ "${MIG_MODE[$i]:-}" = "$job" ] && [ -n "${MIG_IDENT[$i]:-}" ]; then id="${MIG_IDENT[$i]}"; fi
-    out+=("$id")
+    IFS=: read -ra modes <<< "${XNG_JOBS[$i]}"
+    for job in "${modes[@]}"; do
+      case "$job" in acars|vdl2|hfdl|ais|iridium) ;; *) continue ;; esac
+      id="$STATION_IDENT"
+      if [ "$STATION_SUFFIX" = true ]; then id=$(xng_auto_ident "$STATION_IDENT" "$job"); fi
+      if [ "${MIG_MODE[$i]:-}" = "$job" ] && [ -n "${MIG_IDENT[$i]:-}" ]; then id="${MIG_IDENT[$i]}"; fi
+      out+=("$id")
+    done
   done
   join_by ', ' "${out[@]}"
 }
@@ -3033,7 +3669,7 @@ render_migrated_settings() {
     [[ "$g" == *.* ]] || g="${g}.0"
     echo "gain = ${g}"
   fi
-  if [ -n "${MIG_CHANNELS[$i]:-}" ]; then
+  if [ -n "${MIG_CHANNELS[$i]:-}" ] && [ -z "${XNG_MHZ[$i,$job]:-}" ]; then
     printf 'channels = ['
     IFS=',' read -ra chans <<< "${MIG_CHANNELS[$i]}"
     for c in "${chans[@]}"; do
@@ -3044,7 +3680,7 @@ render_migrated_settings() {
   fi
   # Keep the station name the old decoder fed under when xng's would differ
   local ident="${MIG_IDENT[$i]:-}"
-  if [ -n "$ident" ] && [ "$ident" != "$(xng_auto_ident "$STATION_IDENT" "$job")" ]; then
+  if [ -n "$ident" ] && { [ "$STATION_SUFFIX" = false ] || [ "$ident" != "$(xng_auto_ident "$STATION_IDENT" "$job")" ]; }; then
     echo "airframes-station-id = $(toml_str "$ident")"
   fi
   return 0
@@ -3168,15 +3804,22 @@ cmd_restore_decoders() {
 setup_xng_station() {
   step "Setting up the xng station"
   ensure_python3 || exit 1
-  register_station
-  stop_old_decoders
-  local ver="${XNG_VERSION:-$(xng_latest_version)}"
-  # Stop an earlier xng so it lets go of the SDRs, the sign-in and its ports
-  if have_systemd && systemctl is-active --quiet xng-station 2>/dev/null; then
-    sudo systemctl stop xng-station
+  local ver="$XNG_VERSION" where config="$BUILD_DIR/station.toml"
+  where=$(xng_runs_where)
+  if [ -z "$ver" ] && [ -n "$where" ]; then
+    ver=$(xng_installed_version || true)
+    valid_release "$ver" || { err "Cannot determine the installed version. Choose --xng-version."; return 1; }
   fi
-  if command -v docker >/dev/null 2>&1 && sudo docker inspect xng-station >/dev/null 2>&1; then
-    sudo docker stop xng-station >/dev/null 2>&1 || true
+  [ -n "$ver" ] || ver=$(xng_latest_version)
+  validate_xng_identity_version "$ver" || return 1
+  register_station || return 1
+  if [ -n "$where" ]; then
+    prepare_station_config "$config" || return 1
+    xng_has_job adsb && XNG_SERVES_BEAST=true
+    stop_old_decoders || return 1
+    activate_station "$where" "${XNG_METHOD:-$where}" "$ver" "$config" || return 1
+    XNG_HTTP_PORT=$(xng_http_addr); XNG_HTTP_PORT="${XNG_HTTP_PORT##*:}"
+    return 0
   fi
   # PiAware's SkyAware and others use 8080; take the next free port
   if ! XNG_HTTP_PORT=$(xng_free_port 8080); then
@@ -3188,13 +3831,9 @@ setup_xng_station() {
     warn "Ports 9090-9099 are all taken; xng's metrics won't start"
   fi
   [ "$XNG_HTTP_PORT" = 8080 ] || substep "Port 8080 is taken; the xng dashboard uses ${XNG_HTTP_PORT}"
-  sudo mkdir -p "$XNG_CONFIG_DIR"
-  local tmp
-  tmp=$(mktemp)
-  render_station_toml > "$tmp"
-  sudo install -m 644 "$tmp" "${XNG_CONFIG_DIR}/station.toml"
-  rm -f "$tmp"
-  substep "Wrote ${XNG_CONFIG_DIR}/station.toml"
+  prepare_station_config "$config" || return 1
+  stop_old_decoders || return 1
+  install_station_config "$config" || return 1
   blacklist_dvb
 
   xng_has_job adsb && XNG_SERVES_BEAST=true
@@ -3204,7 +3843,7 @@ setup_xng_station() {
     report_step xng-install-native
     if install_xng_native "$ver"; then
       report_step xng-service
-      install_xng_service_native
+      install_xng_service_native || return 1
       return 0
     fi
     [ "$method" = "native" ] && { err "xng ${ver} has no build that runs here; try --xng-method docker."; return 1; }
@@ -3231,7 +3870,9 @@ xng_summary() {
   if [ -n "$STATION_REGISTERED" ]; then
     echo -e "  On Airframes: ${CYAN}$(station_page_url "$STATION_REGISTERED")${RESET} (signed in as ${AF_USERNAME})"
   else
-    if [ ${#OLD_UNITS[@]} -gt 0 ] || [ "$MIGRATING" = true ]; then
+    if [ -n "$STATION_UUID" ]; then
+      echo "  On Airframes: $STATION_IDENT ($STATION_UUID)"
+    elif [ ${#OLD_UNITS[@]} -gt 0 ] || [ "$MIGRATING" = true ]; then
       echo -e "  On Airframes: your feeds keep their names: $(xng_feed_idents)"
     else
       echo -e "  On Airframes: your feed shows up as ${STATION_IDENT}-ACARS, -VDL2, ... once data arrives."
@@ -3289,22 +3930,233 @@ preflight_checks() {
   return 0
 }
 
+# Read installer-written TOML as data, matching sessions by physical radio
+# and mode. Keep unowned lines in their original tables. Unsupported shapes
+# fail closed rather than rewriting an operator's custom station.
+station_settings() {
+  python3 - "$1" "$XNG_CONFIG_DIR/station.toml" "${2:-}" "$STATION_UUID" \
+    "$XNG_MODES_ARG" "$XNG_AIRBAND_ARG" "${XNG_SDRS[@]}" <<'PY'
+import json, re, sys
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
+
+action, path, candidate, uuid, overrides, airband, *hardware = sys.argv[1:]
+radios = [r.split("|")[:2] for r in hardware]
+
+def stop(reason):
+    sys.exit("Cannot reuse station.toml: " + reason + ". Original file left in place.")
+
+def frequency(raw):
+    f = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)(m|mhz|k|khz|hz)?", str(raw).lower())
+    if not f:
+        stop("unsupported channel format")
+    n, scale = float(f[1]), f[2]
+    if scale in ("k", "khz"):
+        n /= 1000
+    elif scale == "hz" or (not scale and n >= 10000):
+        n /= 1000000
+    return ("%.6f" % n).rstrip("0").rstrip(".")
+
+def parse(text):
+    if tomllib:
+        try:
+            tomllib.loads(text)
+        except ValueError:
+            stop("invalid TOML")
+    tables = []
+    for line in [""] + text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[") or not tables:
+            name = stripped.split("#", 1)[0].strip()
+            if name and not re.fullmatch(r"\[{1,2}[\w.-]+\]{1,2}", name):
+                stop("unsupported table syntax")
+            rows, values = [], {}
+            tables.append((name, rows, values))
+            continue
+        key = ""
+        if stripped and not stripped.startswith("#"):
+            key, sep, raw = stripped.partition("=")
+            key = key.strip()
+            if not sep or not re.fullmatch(r"[\w.-]+", key) or key in values:
+                stop("multiline or ambiguous settings")
+            try:
+                values[key] = json.JSONDecoder().raw_decode(raw.strip())[0]
+            except ValueError:
+                values[key] = raw.strip().strip("'")
+        rows.append((key, line))
+    result, session = {}, None
+    for name, rows, values in tables:
+        if name == "[[session]]":
+            session = (values.get("sdr"), values.get("mode"))
+            if not all(isinstance(v, str) and v for v in session):
+                stop("missing SDR or mode")
+        if not name.lstrip("[").startswith("session"):
+            session = None
+        channel = frequency(values.get("freq")) if name == "[[session.airband.channel]]" else ""
+        key = (session, name, channel)
+        if key in result:
+            stop("ambiguous repeated tables")
+        result[key] = (rows, values)
+    return result
+
+old = parse(open(path).read())
+if action == "merge":
+    new = parse(open(candidate).read())
+    # These fields belong to setup. Retain custom addresses, tuning,
+    # alternate outputs and per-mode station names on matching sessions.
+    owned = {"": {"station-id", "station-uuid"},
+             "[outputs.airframes]": {"station-uuid", "auto-suffix", "transport"},
+             "[outputs.airband.atc]": {"station-name"},
+             "[[session]]": {"sdr", "mode", "channels", "receiver-pos"},
+             "[[session.airband.channel]]": {"freq"}}
+    sessions = {s for s, _, _ in new if s}
+    for key in old:
+        session, name, ch = key
+        if key in new or ch or (session and session not in sessions):
+            continue
+        if name == "[outputs.airband.atc]" and not any(s[1] == "airband" for s in sessions):
+            continue
+        if session:
+            stop("nested custom session table " + name)
+        new[key] = ([], {})
+    lines = []
+    for table, (rows, values) in new.items():
+        session, name, ch = table
+        prior, previous = old.get(table, ([], {}))
+        replace = set(owned.get(name, ()))
+        if name == "[[session]]" and session[1] in ("drone-rf", "rid-bt"):
+            replace.update(("center", "sample-rate"))
+        if name == "[outputs]" and "beast" not in values:
+            for k, v in [("beast", "0.0.0.0:30005"), ("sbs", "0.0.0.0:30003")]:
+                if previous.get(k) == v:
+                    replace.add(k)
+        if name:
+            lines += ["", name]
+        lines.extend(line for k, line in rows if line and (k in replace or k not in previous))
+        lines.extend(line for k, line in prior if line.strip() and k not in replace
+                     and not line.startswith(("# Written by the Airframes installer", "# Run the installer again")))
+    text = "\n".join(lines) + "\n"
+    parse(text)
+    print(text, end="")
+    sys.exit(0)
+
+modes = [[] for _ in radios]
+labels, position, missing = {}, "", False
+for (session, name, ch), (_, values) in old.items():
+    if not session:
+        continue
+    selector, mode = session
+    parts = dict(s.split("=", 1) for s in selector.split(",") if "=" in s)
+    matches = [i for i, (kind, serial) in enumerate(radios) if kind == parts.get("driver")
+               and parts.get("serial", serial) == serial]
+    if len(matches) != 1:
+        missing = True
+        continue
+    i = matches[0]
+    if name == "[[session]]":
+        if not re.fullmatch("[a-z0-9-]+", mode):
+            stop("invalid mode")
+        position = position or values.get("receiver-pos", "")
+        channels = values.get("channels", [])
+        if not isinstance(channels, list):
+            stop("unsupported channel list")
+        modes[i].append([mode, [frequency(c) for c in channels]])
+    elif ch:
+        labels.setdefault(i, []).append({"freq": ch, "label": values.get("label", "")})
+        modes[i][-1][1].append(ch)
+
+if missing:
+    if action == "restore" and not overrides:
+        stop("a previously assigned SDR is missing or ambiguous. Reconnect it or specify --modes")
+    print("hardware_note=A saved SDR is missing or ambiguous. Check the radio assignments.")
+if re.fullmatch(r"-?\d+(\.\d+)?,-?\d+(\.\d+)?", position):
+    print("lat=" + position.split(",")[0])
+    print("lon=" + position.split(",")[1])
+if labels:
+    print("airband=" + ",".join(c["freq"] for chans in labels.values() for c in chans))
+    if action == "restore":
+        for i, chans in labels.items():
+            print("saved_" + str(i) + "=" + json.dumps(chans))
+args = []
+for i, ((kind, serial), jobs) in enumerate(zip(radios, modes)):
+    key = serial if serial != "unknown" and re.fullmatch(r"[A-Za-z0-9_.-]+", serial) else str(i)
+    if sum(1 for r in radios if r[1] == serial) > 1:
+        key = str(i)
+    spec = ":".join(mode + ("@" + "+".join(freqs) if freqs and not (mode == "airband" and airband) else "")
+                    for mode, freqs in jobs)
+    args.append(key + "=" + (spec or "off"))
+if action == "restore" and overrides:
+    # Explicit choices replace the selected radios. Preserve all others.
+    for part in re.split("[, ]+", overrides):
+        key = part.split("=")[0]
+        match = [n for n, r in enumerate(radios) if r[1] == key]
+        if not match and re.fullmatch("0|[1-9][0-9]{0,5}", key):
+            match = [int(key)]
+        if len(match) == 1 and match[0] < len(args):
+            args[match[0]] = ""
+    args = [overrides] + [s for s in args if s]
+print("modes=" + ",".join(args))
+PY
+}
+
+STATION_PLAN_LOADED=false
+restore_station_plan() {
+  [ "$RECONFIGURE" = true ] && [ "$STATION_PLAN_LOADED" = false ] || return 0
+  local key value
+  station_settings restore > "$BUILD_DIR/saved" || exit 1
+  while IFS='=' read -r key value; do
+    case "$key" in
+      modes) XNG_MODES_ARG="$value" ;;
+      lat) [ -n "$ADSB_LAT" ] || STATION_LAT="$value" ;;
+      lon) [ -n "$ADSB_LON" ] || STATION_LON="$value" ;;
+      saved_*) XNG_SAVED_AIRBAND[${key#saved_}]="$value" ;;
+      hardware_note) warn "$value" ;;
+    esac
+  done < "$BUILD_DIR/saved"
+  STATION_PLAN_LOADED=true
+}
+
+prepare_station_config() {
+  render_station_toml > "$BUILD_DIR/generated.toml" || return 1
+  if [ "$RECONFIGURE" = true ]; then
+    station_settings merge "$BUILD_DIR/generated.toml" > "$1" || return 1
+  else
+    cp "$BUILD_DIR/generated.toml" "$1" || return 1
+  fi
+  grep -qxF '[[session]]' "$1" || { err "Assign at least one radio to xng."; return 1; }
+}
+
 # Whole xng flow, after the menu: sign in, station, hardware, jobs.
 plan_xng_station() {
   report_step xng-prepare
+  if [ -z "$XNG_VERSION" ] && [ -n "$(xng_runs_where)" ]; then
+    XNG_VERSION=$(xng_installed_version || true)
+    valid_release "$XNG_VERSION" || { err "Cannot determine the installed version. Choose --xng-version."; exit 1; }
+    validate_xng_identity_version "$XNG_VERSION" || exit 1
+  fi
+  if [ "$PLAN_ONLY" = true ] && ! command -v python3 >/dev/null; then err "Plan needs python3."; exit 1; fi
   ensure_python3 || exit 1
   report_step preflight
-  preflight_checks
-  report_step sign-in
-  signin_step
+  if [ "$PLAN_ONLY" = true ]; then
+    AF_USERNAME=$(saved_signin_user)
+    if [ "$SIGNIN_MODE" = yes ]; then info "Airframes sign-in happens when you apply this plan."; AF_USERNAME=${AF_USERNAME:-pending}; fi
+  else
+    preflight_checks
+    report_step sign-in
+    signin_step
+  fi
   report_step station-id
   detect_station_location
   find_old_decoders
   choose_station_ident
   report_step sdr-detect
   detect_xng_sdrs
+  restore_station_plan
   if [ ${#XNG_SDRS[@]} -eq 0 ]; then
-    warn "No SDR found on USB. xng is set up anyway; plug one in and run this again to choose its job."
+    err "No SDR found on USB. Connect a receiver before setting up xng. Run installer detect to check."
+    exit 1
   fi
   report_step plan
   default_jobs
@@ -3313,6 +4165,10 @@ plan_xng_station() {
   local taken
   reserve_satellites
   for taken in "${!APP_SDR_TAKEN[@]}"; do
+    if [ -n "${MIG_FROM[$taken]:-}" ]; then
+      err "SDR $taken is reserved by ${MIG_FROM[$taken]}. Free the radio before assigning it to ${APP_SDR_TAKEN[$taken]}."
+      exit 1
+    fi
     if [ -n "${XNG_MHZ[$taken]+specified}" ] && [ "${XNG_JOBS[$taken]}" != off ]; then
       err "SDR $taken is assigned to both xng and ${APP_SDR_TAKEN[$taken]}."; exit 1
     fi
@@ -3324,7 +4180,7 @@ plan_xng_station() {
   plan_channels
   # An xng ADS-B session feeds the partners through its Beast output. Without
   # anyone to ask, only when the antenna position was given.
-  if xng_has_job adsb && [ "$WANT_ADSB" = false ]; then
+  if [ -z "$FEEDS_ARG" ] && xng_has_job adsb && [ "$WANT_ADSB" = false ]; then
     if [ "$IS_TTY" = true ] && [ "$AUTO_YES" = false ]; then
       WANT_ADSB=true
     elif [ -n "$ADSB_LAT" ] && [ -n "$ADSB_LON" ] && [ -n "$ADSB_ALT" ]; then
@@ -3335,7 +4191,7 @@ plan_xng_station() {
     fi
   fi
   # An ADS-B decoder already here: offer the partner feeds too
-  if [ "$WANT_ADSB" = false ] && [ ${#ADSB_SOFTWARE[@]} -gt 0 ] && [ "$IS_TTY" = true ] && [ "$AUTO_YES" = false ]; then
+  if [ -z "$FEEDS_ARG" ] && [ "$WANT_ADSB" = false ] && [ ${#ADSB_SOFTWARE[@]} -gt 0 ] && [ "$IS_TTY" = true ] && [ "$AUTO_YES" = false ]; then
     ui_confirm "Also feed your ADS-B (${ADSB_SOFTWARE[0]}) to Airframes' partners Airplanes.Live and Plane Watch?" "yes" &&
       WANT_ADSB=true
   fi
@@ -3346,6 +4202,7 @@ plan_xng_station() {
 xng_plan_lines() {
   local i
   echo -e "  ${BOLD}xng station:${RESET} ${STATION_IDENT}${AF_USERNAME:+  (account ${AF_USERNAME})}"
+  station_identity_summary
   [ -n "$STATION_LAT" ] && echo -e "  ${BOLD}Position:${RESET}    ${STATION_LAT}, ${STATION_LON}"
   if [ ${#XNG_SDRS[@]} -eq 0 ]; then
     echo -e "  ${BOLD}SDRs:${RESET}        none plugged in yet"
@@ -3353,16 +4210,20 @@ xng_plan_lines() {
   local from ident
   for i in "${!XNG_SDRS[@]}"; do
     from=""
-    if [ -n "${MIG_FROM[$i]:-}" ] && [ "${MIG_MODE[$i]:-}" = "${XNG_JOBS[$i]}" ]; then
+    if [ -n "${MIG_FROM[$i]:-}" ] && [[ ":${XNG_JOBS[$i]}:" == *":${MIG_MODE[$i]:-}:"* ]]; then
       ident="${MIG_IDENT[$i]:-}"
-      [ -n "$ident" ] || ident=$(xng_auto_ident "$STATION_IDENT" "${XNG_JOBS[$i]}")
+      [ -n "$ident" ] || ident=$(xng_auto_ident "$STATION_IDENT" "${MIG_MODE[$i]}")
       from="  ${DIM}(was ${MIG_FROM[$i]}, feeds as ${ident})${RESET}"
     fi
     if [ -n "${APP_SDR_TAKEN[$i]:-}" ]; then
       echo -e "  ${BOLD}SDR ${i}:${RESET}       $(sdr_field "${XNG_SDRS[$i]}" 3) $(sdr_field "${XNG_SDRS[$i]}" 1): used by ${APP_NAME[${APP_SDR_TAKEN[$i]}]}"
       continue
     fi
-    [ -z "${XNG_MHZ[$i]:-}" ] || from=" at ${XNG_MHZ[$i]} MHz$from"
+    if [[ "${XNG_JOBS[$i]}" == *:* ]]; then
+      from="  [$(xng_job_spec "$i")]$from"
+    elif [ -n "${XNG_MHZ[$i]:-}" ]; then
+      from=" at ${XNG_MHZ[$i]//+/, } MHz$from"
+    fi
     echo -e "  ${BOLD}SDR ${i}:${RESET}       $(sdr_field "${XNG_SDRS[$i]}" 3) $(sdr_field "${XNG_SDRS[$i]}" 1): $(job_label "${XNG_JOBS[$i]}")${from}"
   done
   if [ ${#OLD_UNITS[@]} -gt 0 ]; then
@@ -3427,6 +4288,7 @@ xng_free_port() {
 
 # Where the station runs: native (systemd unit), docker or nothing
 xng_runs_where() {
+  if [ -n "$XNG_ROLLBACK" ]; then echo "$XNG_NEXT"; return 0; fi
   if [ -f /etc/systemd/system/xng-station.service ]; then echo native
   elif [ -f "${CONFIG_DIR}/xng/docker-compose.yml" ]; then echo docker
   fi
@@ -3622,6 +4484,29 @@ for x in s.get("sessions") or []:
 ' 2>/dev/null || true
 }
 
+# The configured transport is a preference. Report the actual link and feed
+# states without copying account data, session IDs or remote strings to logs.
+xng_gateway_status() {
+  curl -fsS -m 2 "http://$(xng_http_addr)/api/airframes" 2>/dev/null | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+if not isinstance(data, dict) or "enabled" not in data:
+    sys.exit(0)
+if not data["enabled"]:
+    print("  Gateway:  disabled")
+elif not data.get("connected"):
+    print("  Gateway:  disconnected (direct feeds can remain active)")
+else:
+    transport = {"tcp": "TLS/TCP", "quic": "QUIC"}.get(data.get("transport"), "unknown transport")
+    print("  Gateway:  connected over " + transport)
+    states = [f.get("state") for f in (data.get("feeds") or []) if isinstance(f, dict)]
+    totals = ["%d %s" % (states.count(s), s.replace("_", " ")) for s in
+              ("open", "opening", "refused", "not_taken", "disconnected") if s in states]
+    if totals:
+        print("            feeds: " + ", ".join(totals))
+' 2>/dev/null || true
+}
+
 # ---------------------------------------------------------------------------
 # installer status
 # ---------------------------------------------------------------------------
@@ -3638,8 +4523,8 @@ cmd_status() {
     ver=$(xng_installed_version)
     state=$(xng_service_state)
     echo "  xng:      ${ver:-?} (${where}), service ${state}"
-    local latest; latest=$(xng_latest_version)
-    if [ -n "$ver" ] && [ -n "$latest" ] && [ "$ver" != "$latest" ]; then
+    local latest; latest=$(xng_latest_version online || true)
+    if valid_release "$ver" && valid_release "$latest" && version_before "$ver" "$latest"; then
       echo "            xng ${latest} is out: run the installer with \"update\""
     fi
   fi
@@ -3649,6 +4534,14 @@ cmd_status() {
   if [ -r "${XNG_CONFIG_DIR}/station.toml" ]; then
     ident=$(sed -n 's/^station-id *= *"\(.*\)"/\1/p' "${XNG_CONFIG_DIR}/station.toml" | head -1)
     echo "  Station:  ${ident:-?}"
+    local key val
+    while IFS='=' read -r key val; do
+      case "$key" in
+        station_uuid) if valid_station_uuid "$val"; then echo "  UUID:     $val"; fi ;;
+        transport) echo "  Feed:     $val (configured)" ;;
+      esac
+    done < <(station_identity_lines)
+    if [ "${state:-}" = active ]; then xng_gateway_status; fi
     sed -n 's/^mode *= *"\(.*\)"/\1/p' "${XNG_CONFIG_DIR}/station.toml" | sort | uniq -c |
       awk '{printf "%s%s x%d", (NR>1?", ":"            jobs: "), $2, $1} END {if (NR) print ""}'
   fi
@@ -3700,62 +4593,163 @@ cmd_status() {
 # ---------------------------------------------------------------------------
 # installer update
 # ---------------------------------------------------------------------------
+# Keep the current service and executable available until the replacement
+# has been fetched and verified. A failed daemon or interrupted activation
+# restores the unit, compose file, binary and station configuration together.
+XNG_ROLLBACK=""
+XNG_PREVIOUS=""
+XNG_NEXT=""
+XNG_UNIT=/etc/systemd/system/xng-station.service
+XNG_LOCAL_BIN=/usr/local/bin/xng
+XNG_STAGED=""
+XNG_READY=false
+
+snapshot_station() {
+  local dir="$BUILD_DIR/previous" file
+  mkdir -p "$dir" || return 1
+  XNG_PREVIOUS="$1"; XNG_NEXT="$2"
+  for file in "$XNG_UNIT" "$CONFIG_DIR/xng/docker-compose.yml" "$XNG_CONFIG_DIR/station.toml"; do
+    if [ -f "$file" ]; then sudo cp -p "$file" "$dir/" || return 1; fi
+  done
+  if [ "$XNG_NEXT" = native ] && [ -n "$XNG_STAGED" ] && [ -f "$XNG_LOCAL_BIN" ]; then
+    sudo cp -p "$XNG_LOCAL_BIN" "$dir/binary" || return 1
+  fi
+  XNG_ROLLBACK="$dir"
+}
+
+rollback_station() {
+  local dir="$XNG_ROLLBACK" file rc=0
+  [ -n "$dir" ] || return 0
+  XNG_ROLLBACK=""
+  warn "Activation failed. Restoring the previous xng deployment."
+  if [ "$XNG_NEXT" = docker ]; then
+    sudo docker stop xng-station >/dev/null 2>&1 || true
+    if [ "$XNG_PREVIOUS" != docker ]; then sudo docker rm xng-station >/dev/null 2>&1 || true; fi
+  elif have_systemd; then
+    sudo systemctl stop xng-station 2>/dev/null || true
+    if [ "$XNG_PREVIOUS" != native ]; then sudo systemctl disable xng-station 2>/dev/null || true; fi
+  fi
+  for file in "$XNG_UNIT" "$CONFIG_DIR/xng/docker-compose.yml" "$XNG_CONFIG_DIR/station.toml"; do
+    if [ -f "$dir/${file##*/}" ]; then
+      sudo cp -p "$dir/${file##*/}" "$file" || rc=1
+    elif [ -f "$file" ]; then sudo rm -f "$file" || rc=1; fi
+  done
+  if [ -f "$dir/binary" ]; then
+    sudo install -m 755 "$dir/binary" "$XNG_LOCAL_BIN" || rc=1
+  elif [ -n "$XNG_STAGED" ]; then sudo rm -f "$XNG_LOCAL_BIN" || rc=1; fi
+  if have_systemd; then sudo systemctl daemon-reload || rc=1; fi
+  if [ "$XNG_PREVIOUS" = native ]; then
+    if have_systemd; then sudo systemctl start xng-station || rc=1; fi
+  else
+    (cd "$CONFIG_DIR/xng" && sudo docker compose up -d) || rc=1
+  fi
+  if [ "$rc" != 0 ]; then
+    err "Could not fully restore xng. Recovery files are in $dir."
+    KEEP_BUILD_DIR=true
+    return 1
+  fi
+}
+
+activate_station() {
+  local from="$1" to="$2" ver="$3" config="${4:-}" cur
+  cur=$(xng_installed_version || true)
+  if [ "$to" = native ]; then
+    if [ "$from" = native ] && [ "$cur" = "$ver" ]; then
+      XNG_BIN=$(xng_service_bin)
+    else
+      # Use a verified tarball for upgrades. A package manager transaction
+      # could change the live package before we can test the new binary.
+      install_xng_native "$ver" stage || { err "No usable xng $ver build. The running station was left alone."; return 1; }
+    fi
+  elif [ "$from" != docker ] || [ "$cur" != "$ver" ]; then
+    ensure_docker && sudo docker pull -q "$XNG_IMAGE_REPO:$ver" >/dev/null || return 1
+  fi
+  snapshot_station "$from" "$to" || return 1
+  if [ "$from" = native ]; then
+    if have_systemd; then sudo systemctl stop xng-station || return 1; fi
+  else
+    sudo docker stop xng-station >/dev/null || return 1
+  fi
+  if [ -n "$config" ]; then install_station_config "$config" || return 1; fi
+  if [ "$to" = native ]; then
+    if [ -n "$XNG_STAGED" ]; then
+      sudo install -m 755 "$XNG_STAGED" "$XNG_LOCAL_BIN" || return 1
+      XNG_BIN="$XNG_LOCAL_BIN"
+    fi
+    install_xng_service_native || return 1
+  else
+    install_xng_docker "$ver" staged || return 1
+  fi
+  # During a method change both definitions still exist. Verify the new
+  # deployment specifically, before retiring the previous one.
+  verify_xng_station || return 1
+  if [ "$XNG_HEALTH" = failed ]; then return 1; fi
+  if [ "$from" != "$to" ]; then
+    if [ "$from" = native ]; then
+      sudo systemctl disable xng-station >/dev/null 2>&1 || return 1
+      sudo rm -f "$XNG_UNIT" && sudo systemctl daemon-reload || return 1
+    else
+      sudo docker rm xng-station >/dev/null || return 1
+      sudo rm -f "$CONFIG_DIR/xng/docker-compose.yml" || return 1
+    fi
+  fi
+  XNG_ROLLBACK=""
+  XNG_READY=true
+}
+
 cmd_update() {
   local where cur ver
   where=$(xng_runs_where)
-  if [ -z "$where" ] || [ ! -r "${XNG_CONFIG_DIR}/station.toml" ]; then
+  if [ -z "$where" ] || [ ! -r "$XNG_CONFIG_DIR/station.toml" ]; then
     err "No xng station here yet. Run the installer without \"update\" to set one up."
-    exit 1
+    return 1
   fi
-  ver="${XNG_VERSION:-$(xng_latest_version)}"
-  cur=$(xng_installed_version)
-  [ -n "$XNG_METHOD" ] && where="$XNG_METHOD"
-  if [ "$cur" = "$ver" ] && [ -z "$XNG_METHOD" ]; then
-    ok "xng ${cur} is the latest release; nothing to update."
-    verify_xng_station
-    return 0
-  fi
-  step "Updating xng ${cur:-?} to ${ver}"
-  local from; from=$(xng_runs_where)
-  # Stop the current station first: both would want the same SDRs
-  if [ "$from" = native ]; then
-    have_systemd && sudo systemctl stop xng-station 2>/dev/null || true
+  cur=$(xng_installed_version || true)
+  if [ -n "$XNG_VERSION" ]; then ver="$XNG_VERSION"
   else
-    sudo docker stop xng-station >/dev/null 2>&1 || true
-  fi
-  local done_as=""
-  if [ "$where" = native ]; then
-    if install_xng_native "$ver"; then
-      install_xng_service_native
-      done_as=native
-    else
-      warn "xng ${ver} has no build that runs here; trying the Docker image."
+    ver=$(xng_latest_version online) || {
+      err "Cannot verify the latest xng release. Keeping ${cur:-the installed version}."; return 1
+    }
+    if valid_release "$cur" && version_before "$ver" "$cur"; then
+      warn "Installed xng $cur is newer than $ver. Keeping it. Use --xng-version to pin a release."
+      return 0
     fi
   fi
-  if [ -z "$done_as" ] && install_xng_docker "$ver"; then
-    done_as=docker
+  validate_xng_identity_version "$ver" || return 1
+  if [ "$cur" = "$ver" ] && [ "${XNG_METHOD:-$where}" = "$where" ]; then
+    ok "xng $cur is already installed. Nothing to update."
+    verify_xng_station
+    [ "$XNG_HEALTH" != failed ]
+    return
   fi
-  if [ -z "$done_as" ]; then
-    err "The update failed; starting the xng you had again."
-    if [ "$from" = native ]; then
-      sudo rm -rf "${CONFIG_DIR}/xng"
-      have_systemd && sudo systemctl start xng-station 2>/dev/null || true
-    else
-      sudo docker start xng-station >/dev/null 2>&1 || true
-    fi
-    exit 1
+  step "Updating xng ${cur:-?} to $ver"
+  activate_station "$where" "${XNG_METHOD:-$where}" "$ver"
+}
+
+version_before() {
+  local IFS=. a b c x y z
+  read -r a b c <<< "$1"
+  read -r x y z <<< "$2"
+  (( 10#$a < 10#$x || (10#$a == 10#$x && (10#$b < 10#$y || (10#$b == 10#$y && 10#$c < 10#$z))) ))
+}
+
+install_station_config() {
+  local file="$XNG_CONFIG_DIR/station.toml" next
+  sudo mkdir -p "$XNG_CONFIG_DIR" || return 1
+  if [ -f "$file" ]; then
+    sudo mkdir -p "$CONFIG_DIR" &&
+      sudo install -m 600 "$file" "$CONFIG_DIR/station.toml.previous" || return 1
+    substep "Saved previous configuration to $CONFIG_DIR/station.toml.previous"
   fi
-  # Remove the old deployment only once the new one runs
-  if [ "$done_as" = docker ] && [ -f /etc/systemd/system/xng-station.service ]; then
-    sudo systemctl disable xng-station >/dev/null 2>&1 || true
-    sudo rm -f /etc/systemd/system/xng-station.service
-    have_systemd && sudo systemctl daemon-reload
+  next=$(sudo mktemp "$XNG_CONFIG_DIR/.station.XXXXXX") || return 1
+  if [ -f "$file" ]; then
+    # Retain permissions and ownership for stations with private settings.
+    sudo cp -p "$file" "$next" && sudo tee "$next" < "$1" >/dev/null || return 1
+  else
+    sudo install -m 644 "$1" "$next" || return 1
   fi
-  if [ "$done_as" = native ] && [ -f "${CONFIG_DIR}/xng/docker-compose.yml" ]; then
-    (cd "${CONFIG_DIR}/xng" && sudo docker compose down >/dev/null 2>&1) || sudo docker rm -f xng-station >/dev/null 2>&1 || true
-    sudo rm -f "${CONFIG_DIR}/xng/docker-compose.yml"
-  fi
-  verify_xng_station
+  sudo mv -f "$next" "$file" || return 1
+  substep "Wrote $file"
 }
 
 # ---------------------------------------------------------------------------
@@ -3788,7 +4782,10 @@ cmd_uninstall() {
     substep "Removed the xng-station service"
   fi
   if [ -f "${CONFIG_DIR}/xng/docker-compose.yml" ]; then
-    (cd "${CONFIG_DIR}/xng" && sudo docker compose down -v >/dev/null 2>&1) || sudo docker rm -f xng-station >/dev/null 2>&1 || true
+    # The cache volume also contains xng's per-mode UUIDs and linked names.
+    local -a remove_volumes=()
+    if [ "$PURGE" = true ]; then remove_volumes=(-v); fi
+    (cd "${CONFIG_DIR}/xng" && sudo docker compose down "${remove_volumes[@]}" >/dev/null 2>&1) || sudo docker rm -f xng-station >/dev/null 2>&1 || true
     sudo rm -rf "${CONFIG_DIR}/xng"
     substep "Removed the xng container"
   fi
@@ -3800,6 +4797,7 @@ cmd_uninstall() {
     substep "Removed /usr/local/bin/xng"
   fi
   if [ "$PURGE" = true ]; then
+    sudo rm -f "$CONFIG_DIR/station.toml.previous"
     sudo rm -rf "$XNG_CONFIG_DIR" /var/lib/xng /var/cache/xng
     substep "Removed ${XNG_CONFIG_DIR}, /var/lib/xng and /var/cache/xng"
     info "The station stays on your Airframes account; remove it there if you don't want it: ${AIRFRAMES_APP}/stations"
@@ -3835,9 +4833,11 @@ cmd_signin() {
     exit 1
   fi
   ensure_python3 || exit 1
-  # --station-id renames the station; otherwise keep the one it has
+  # Keep the station's UUID during sign-in, including after a website rename.
   local saved_ident; saved_ident=$(toml_value station-id)
-  [ -n "$STATION_IDENT" ] || STATION_IDENT="$saved_ident"
+  load_station_identity
+  validate_station_identity || exit 1
+  validate_xng_identity_version "$(xng_installed_version)" || exit 1
   local pos; pos=$(toml_value receiver-pos)
   if [ -n "$pos" ]; then STATION_LAT="${pos%%,*}"; STATION_LON="${pos#*,}"; fi
   info "Station ${BOLD}${STATION_IDENT}${RESET}"
@@ -3846,9 +4846,11 @@ cmd_signin() {
     err "Not signed in; nothing changed."
     exit 1
   fi
-  register_station
+  register_station || exit 1
   if [ "$STATION_IDENT" != "$saved_ident" ]; then
-    sudo sed -i "s/^station-id *= *.*/station-id = $(toml_str "$STATION_IDENT" | sed 's/[\/&]/\\&/g')/" "${XNG_CONFIG_DIR}/station.toml"
+    # Only the root station-id belongs to the station. A per-mode override
+    # can be a different station altogether.
+    sudo sed -i "1,/^\[/s/^station-id *= *.*/station-id = \"${STATION_IDENT}\"/" "${XNG_CONFIG_DIR}/station.toml"
     substep "Station ID is now ${STATION_IDENT}"
   fi
   # Airband audio feeds Airframes ATC only with the sign-in
@@ -3962,7 +4964,7 @@ cmd_auto_update() {
 feed_suffix() {
   case "$1" in
     acars) echo ACARS ;; vdl2) echo VDL2 ;; hfdl) echo HFDL ;;
-    ais) echo AIS ;; iridium) echo IRDM ;;
+    ais) echo AIS ;; iridium) echo IRDM ;; aero-l|aero-c) echo IMSL ;;
   esac
 }
 
@@ -3983,6 +4985,7 @@ airframes_feed_lines() {
   local suffix=true
   grep -q '^auto-suffix *= *true' "${XNG_CONFIG_DIR}/station.toml" || suffix=false
   local row own
+  local -A checked=()
   # One "mode|airframes-station-id" row per session; the ID is set when the
   # session keeps the name an old decoder fed under
   for row in $(awk -F'"' '/^\[\[session\]\]/ { if (m != "") print m "|" o; m = ""; o = "" }
@@ -3992,6 +4995,9 @@ airframes_feed_lines() {
     sfx=$(feed_suffix "$m"); [ -n "$sfx" ] || continue
     if [ -n "$own" ]; then id="$own"
     elif [ "$suffix" = true ]; then id=$(feed_ident "$base" "$sfx"); else id="$base"; fi
+    [[ "$id" =~ ^[A-Za-z0-9_-]+$ ]] || continue
+    [ -z "${checked[$id]+seen}" ] || continue
+    checked[$id]=yes
     out=$(curl -sS -m 10 -w '\n%{http_code}' "${AIRFRAMES_API}/stations/ident/${id}" 2>/dev/null || true)
     code="${out##*$'\n'}"; body="${out%$'\n'*}"
     case "$code" in
@@ -4196,13 +5202,15 @@ fix_sdr_serials() {
   detect_xng_sdrs
   local -a wanted=() missing=()
   local sel kind serial s
+  declare -A seen=()
   while IFS= read -r sel; do
     [[ "$sel" =~ driver=([a-z]+),serial=([^,\"]+) ]] || continue
-    wanted+=("${BASH_REMATCH[1]}|${BASH_REMATCH[2]}")
+    s="${BASH_REMATCH[1]}|${BASH_REMATCH[2]}"
+    if [ -z "${seen[$s]:-}" ]; then wanted+=("$s"); seen[$s]=1; fi
   done < <(sed -n 's/^sdr *= *"\(.*\)"/\1/p' "$toml")
   [ ${#wanted[@]} -gt 0 ] || { fix_fine "station.toml names no SDRs by serial"; return 0; }
   for s in "${wanted[@]}"; do
-    printf '%s\n' "${XNG_SDRS[@]}" | grep "^${s}|" >/dev/null || missing+=("$s")
+    printf '%s\n' "${XNG_SDRS[@]}" | grep -F "${s}|" >/dev/null || missing+=("$s")
   done
   if [ ${#missing[@]} -eq 0 ]; then
     fix_fine "Every SDR in station.toml is plugged in"
@@ -4869,6 +5877,211 @@ app_selected() {
   return 1
 }
 
+# Named routes share the app planner and its existing native and Docker
+# installers. None of these choices requires giving a second process an SDR.
+# Marine destinations are assigned per station, never public defaults.
+APP_ENV[ais-catcher]+=$'\nMARINETRAFFIC=\nVESSELFINDER=\nAISHUB='
+declare -a AIS_DESTINATIONS=()
+cmd_feeds() {
+  cat <<'EOF'
+Use --feeds with comma-separated IDs. Choose only networks you want to share with.
+
+  airframes       xng or classic decoders, including AIS via xng. No ADS-B ingest.
+  airplanes-live  ADS-B from readsb, xng, Ultrafeeder or your own Beast receiver.
+  plane-watch     Same source. Create a feeder at https://atc.plane.watch first.
+                  Supply its UUID key with --planewatch-key or --set plane-watch.API_KEY=…
+  adsb-fi         adsb.fi via Docker Ultrafeeder, 1090 MHz only
+  adsb-lol        adsb.lol via Docker Ultrafeeder, 1090 MHz only (CC0 contribution)
+  theairtraffic   TheAirTraffic via Docker Ultrafeeder, 1090 MHz only
+  marinetraffic   AIS-Catcher, --set ais-catcher.MARINETRAFFIC=host:port
+  vesselfinder    AIS-Catcher, --set ais-catcher.VESSELFINDER=host:port
+  aishub          AIS-Catcher, --set ais-catcher.AISHUB=host:port
+  none            Clear installer-managed routes on AIS-Catcher or Ultrafeeder.
+
+For AIS use the UDP destination assigned to your station by each provider.
+For a separate Beast source use --set airplanes-live.BEASTHOST=host (or plane-watch).
+For MLAT, supply accurate --lat --lon --alt, e.g. --alt 120m (above sea level).
+This shares the antenna position with Airplanes.Live and Plane.Watch (Docker only
+for Plane.Watch). To opt out by network add --set <app>.ENABLE_MLAT=false.
+Existing feeder services stay in place until explicitly uninstalled.
+EOF
+}
+
+feed_selected() { [[ ",$FEEDS_ARG," == *",$1,"* ]]; }
+
+# Save provider IDs alongside app settings so an upgrade can replay the
+# selections without persisting generated launch arguments or remote scripts.
+feed_ids_for_app() {
+  local choices id ids=""
+  case "$1" in
+    ais-catcher) choices="marinetraffic vesselfinder aishub" ;;
+    ultrafeeder) choices="adsb-fi adsb-lol theairtraffic" ;;
+    airplanes-live|plane-watch) choices="$1" ;;
+    *) return 0 ;;
+  esac
+  for id in $choices; do
+    if feed_selected "$id"; then ids+="${ids:+,}$id"; fi
+  done
+  printf '%s' "$ids"
+}
+
+valid_feed_host() {
+  local name="$1" label
+  local -a labels
+  [[ "$name" =~ ^[a-zA-Z0-9.-]{1,253}$ && "$name" != *. ]] || return 1
+  IFS=. read -ra labels <<< "$name"
+  for label in "${labels[@]}"; do
+    [[ "$label" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$ ]] || return 1
+  done
+  if [[ "$name" =~ ^[0-9.]+$ ]]; then
+    [ ${#labels[@]} -eq 4 ] || return 1
+    for label in "${labels[@]}"; do
+      [[ "$label" =~ ^(0|[1-9][0-9]{0,2})$ ]] && [ "$label" -le 255 ] || return 1
+    done
+  fi
+}
+
+valid_feed_port() { [[ "$1" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$1" -le 65535 ]; }
+valid_feed_uuid() {
+  [[ "$1" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ &&
+     "$1" != 00000000-0000-0000-0000-000000000000 ]]
+}
+
+# Run before app discovery, including in previews. Do not print key material,
+# assigned UDP addresses or the contents of a rejected value.
+plan_feeds() {
+  AIS_DESTINATIONS=()
+  local id dest key prev
+  local -a ids=()
+  for id in marinetraffic vesselfinder aishub; do
+    key="ais-catcher.${id^^}"
+    if [ -n "${APP_SET[$key]:-}" ] && ! feed_selected "$id"; then
+      err "To use $key include $id in --feeds."; exit 1
+    fi
+  done
+  [ -n "$FEEDS_ARG" ] || return 0
+  if [ "$WANT_ADSB" = true ] || [ -n "$TOKEN" ]; then
+    err "Use --feeds with the decoder or an existing Beast source. Omit the adsb shortcut and --token."; exit 1
+  fi
+  if [ "$WANT_XNG" = true ] || [ ${#SELECTED_DECODERS[@]} -gt 0 ]; then
+    feed_selected airframes || { err "xng and classic decoders send supported data to Airframes. Include airframes in --feeds."; exit 1; }
+  elif feed_selected airframes; then
+    err "The airframes feed needs xng or a classic decoder. For AIS choose xng with --modes SERIAL=ais."; exit 1
+  fi
+  for id in airplanes-live plane-watch; do
+    if app_selected "$id" && ! feed_selected "$id"; then
+      err "You selected $id but left it out of --feeds. Include it or remove the app."; exit 1
+    fi
+  done
+  if [ -n "$PLANEWATCH_KEY" ] && ! feed_selected plane-watch; then
+    err "A Plane.Watch key was supplied. Add plane-watch to --feeds or omit the key."; exit 1
+  fi
+  if [ "$FEEDS_ARG" = none ]; then
+    if [ ${#SELECTED_APPS[@]} -ne 1 ] || ! { app_selected ais-catcher || app_selected ultrafeeder; }; then
+      err "Use --feeds none on one AIS-Catcher or Ultrafeeder app at a time."; exit 1
+    fi
+    return 0
+  fi
+  [[ "$FEEDS_ARG" =~ ^[a-z0-9-]+(,[a-z0-9-]+)*$ ]] || { err "Use comma-separated IDs from installer feeds."; exit 1; }
+  IFS=, read -ra ids <<< "$FEEDS_ARG"
+  local seen=","
+  for id in "${ids[@]}"; do
+    [[ "$seen" != *",$id,"* ]] || { err "Duplicate feed $id."; exit 1; }
+    seen+="$id,"
+    case "$id" in
+      airframes) ;;
+      airplanes-live|plane-watch)
+        app_selected "$id" || SELECTED_APPS+=("$id")
+        if [ "$id" = plane-watch ] && [ -n "$PLANEWATCH_KEY" ]; then
+          if [ -n "${APP_SET[plane-watch.API_KEY]:-}" ] && [ "$PLANEWATCH_KEY" != "${APP_SET[plane-watch.API_KEY]}" ]; then
+            err "Two different Plane.Watch keys supplied. Choose one."; exit 1
+          fi
+          APP_SET[plane-watch.API_KEY]="$PLANEWATCH_KEY"
+        fi ;;
+      adsb-fi|adsb-lol|theairtraffic)
+        if ! app_selected ultrafeeder || [ "$APP_METHOD" != docker ]; then
+          err "For $id select ultrafeeder --app-method docker. Native Ultrafeeder is readsb with local maps."; exit 1
+        fi
+        if app_selected readsb; then err "Choose Ultrafeeder alone. It includes readsb and uses the same ports."; exit 1; fi ;;
+      marinetraffic|vesselfinder|aishub)
+        app_selected ais-catcher || { err "Select ais-catcher for $id."; exit 1; }
+        key="ais-catcher.${id^^}"
+        dest="${APP_SET[$key]:-}"
+        if [[ "$dest" != *:* ]] || ! valid_feed_host "${dest%:*}" || ! valid_feed_port "${dest##*:}"; then
+          err "$id needs the assigned UDP endpoint. Add --set $key=host:port."; exit 1
+        fi
+        for prev in "${AIS_DESTINATIONS[@]}"; do
+          [[ "${dest,,}" != "${prev,,}" ]] || { err "Each AIS destination must be unique."; exit 1; }
+        done
+        AIS_DESTINATIONS+=("$dest")
+        APP_VALUES[$key]="$dest" ;;
+      *) err "Unknown feed. Run installer feeds to see supported networks."; exit 1 ;;
+    esac
+  done
+}
+
+# After resolving SDRs, check the *actual* source. Presence of a decoder
+# package by itself does not establish a usable local Beast stream.
+validate_feed_sources() {
+  [ -n "$FEEDS_ARG" ] || return 0
+  local a host port lat lon alt enabled
+  if [ "$WANT_XNG" = true ] && xng_has_job adsb && { app_selected readsb || app_selected ultrafeeder; }; then
+    err "xng ADS-B, readsb and Ultrafeeder need port 30005. Choose one ADS-B source."; exit 1
+  fi
+  for a in airplanes-live plane-watch; do
+    feed_selected "$a" || continue
+    app_selected "$a" || { err "Missing the selected $a client."; exit 1; }
+    if [ "$a" = plane-watch ] && ! valid_feed_uuid "${APP_VALUES[plane-watch.API_KEY]:-}"; then
+      err "Supply the Plane.Watch feeder UUID from https://atc.plane.watch as --planewatch-key."; exit 1
+    fi
+    host="${APP_VALUES[$a.BEASTHOST]:-}"; port="${APP_VALUES[$a.BEASTPORT]:-30005}"
+    if ! valid_feed_port "$port" || { [ -n "$host" ] && ! valid_feed_host "$host"; }; then
+      err "$a needs a valid Beast hostname or IPv4 address and port."; exit 1
+    fi
+    if [ -z "$host" ] && ! app_selected readsb && ! app_selected ultrafeeder &&
+       ! { [ "$WANT_XNG" = true ] && xng_has_job adsb; } && ! (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+      err "No Beast source for $a. Choose readsb, Ultrafeeder, xng ADS-B or --set $a.BEASTHOST=host."; exit 1
+    fi
+    lat="${APP_VALUES[$a.LAT]:-$ADSB_LAT}"; lon="${APP_VALUES[$a.LONG]:-$ADSB_LON}"
+    alt="${APP_VALUES[$a.ALT]:-$ADSB_ALT}"; enabled="${APP_VALUES[$a.ENABLE_MLAT]:-true}"
+    case "$enabled" in true|false) ;; *) err "Use true or false for $a.ENABLE_MLAT."; exit 1 ;; esac
+    if [ -z "$alt" ] || { [ "$a" = plane-watch ] && [ "${APP_HOW[$a]:-}" = native ]; }; then enabled=false; fi
+    if [ "$enabled" = true ]; then
+      if ! valid_coord "$lat" 90 || ! valid_coord "$lon" 180 || [ -z "$(normalize_altitude "$alt")" ]; then
+        err "$a MLAT requires accurate --lat, --lon and --alt (for example 120m). Or set $a.ENABLE_MLAT=false."; exit 1
+      fi
+      APP_VALUES[$a.ALT]="$(normalize_altitude "$alt")"
+    fi
+    APP_VALUES[$a.ENABLE_MLAT]="$enabled"
+  done
+}
+
+# Ultrafeeder supports a distinct persistent UUID for each Beast output.
+# A network never receives the Airframes station UUID as its feed key.
+ultrafeeder_routes() {
+  local id host uuid file routes=""
+  for id in adsb-fi adsb-lol theairtraffic; do
+    feed_selected "$id" || continue
+    case "$id" in
+      adsb-fi) host=feed.adsb.fi ;;
+      adsb-lol) host=in.adsb.lol ;;
+      theairtraffic) host=feed.theairtraffic.com ;;
+    esac
+    file="$APPS_DIR/ultrafeeder/$id.uuid"
+    if [ -f "$file" ]; then
+      uuid=$(sudo cat "$file") || return 1
+    else
+      uuid=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen) || return 1
+      valid_feed_uuid "$uuid" || return 1
+      printf '%s\n' "$uuid" > "$BUILD_DIR/$id.uuid" || return 1
+      sudo install -m 600 "$BUILD_DIR/$id.uuid" "$file" || return 1
+    fi
+    valid_feed_uuid "$uuid" || return 1
+    routes+="${routes:+;}adsb,$host,30004,beast_reduce_plus_out,uuid=$uuid"
+  done
+  printf '%s' "$routes"
+}
+
 # docker, or sudo docker when this user isn't in the docker group yet
 apps_docker_init() {
   if docker info >/dev/null 2>&1; then DOCKER=(docker); else DOCKER=(sudo docker); fi
@@ -4910,7 +6123,49 @@ host_address() {
 xng_config_uses_serial() {
   [ -n "$1" ] && [ "$1" != unknown ] || return 1
   [ -r "${XNG_CONFIG_DIR}/station.toml" ] || return 1
-  grep -q "serial=$1\"" "${XNG_CONFIG_DIR}/station.toml" 2>/dev/null
+  grep -qF "serial=$1\"" "${XNG_CONFIG_DIR}/station.toml" 2>/dev/null
+}
+
+xng_keeps_sdr() {
+  local sdr="$1"
+  xng_config_uses_serial "$(sdr_field "$sdr" 1)" ||
+    grep -qF "\"driver=$(sdr_field "$sdr" 0)\"" "${XNG_CONFIG_DIR}/station.toml" 2>/dev/null
+}
+
+# A serial should identify exactly one receiver, including after reboot.
+# An unnamed receiver can be used only when it is the only one of its kind.
+app_sdr_usable() {
+  local idx="$1" app="$2" sdr="${XNG_SDRS[$1]}" serial kind other
+  kind=$(sdr_field "$sdr" 0)
+  case " ${APP_SDR_TYPES[$app]} " in *" $kind "*) ;; *) return 1 ;; esac
+  if [ -n "${APP_REVISION[$app]:-}" ]; then
+    satellite_unique_serial "$idx" "$app" || return 1
+  fi
+  serial=$(sdr_field "$sdr" 1)
+  for other in "${!XNG_SDRS[@]}"; do
+    [ "$other" != "$idx" ] || continue
+    if [ "$serial" = unknown ]; then
+      [ "$(sdr_field "${XNG_SDRS[$other]}" 0)" != "$kind" ] || return 1
+    else
+      [ "$(sdr_field "${XNG_SDRS[$other]}" 1)" != "$serial" ] || return 1
+    fi
+  done
+  [ -z "${CLASSIC_TAKEN[$idx]:-}" ] && [ -z "${CLASSIC_RUNNING[$idx]:-}" ] || return 1
+  [ "${XNG_JOBS[$idx]:-off}" = off ] || return 1
+  if [ "$WANT_ADSB" = true ] && [ -n "$ADSB_SDR_DEVICE" ] && [ "$kind" = rtlsdr ]; then
+    [ "$(app_find_sdr "$ADSB_SDR_DEVICE")" != "$idx" ] || return 1
+  fi
+  if [ "$WANT_XNG" = false ] || [ -n "${APP_REVISION[$app]:-}" ]; then
+    xng_keeps_sdr "$sdr" && return 1
+  fi
+  # Reinstalling a managed ADS-B receiver may reuse its own reservation.
+  if sdr_used_by_adsb "$sdr"; then
+    case "$app" in
+      readsb|ultrafeeder|dump978) [ "${APP_SDR_TAKEN[$idx]:-}" = "$app" ] || return 1 ;;
+      *) return 1 ;;
+    esac
+  fi
+  return 0
 }
 
 # The value an app's SDR setting takes for XNG_SDRS[$1]: a SoapySDR string
@@ -4926,21 +6181,12 @@ app_sdr_value() {
 
 # Pick the SDR for one app setting. Prints the index in XNG_SDRS, or nothing.
 app_pick_sdr() {
-  local app="$1" i sdr kind
+  local app="$1" i sdr
   local -a cand=() labels=()
   for i in "${!XNG_SDRS[@]}"; do
-    sdr="${XNG_SDRS[$i]}"; kind=$(sdr_field "$sdr" 0)
-    case " ${APP_SDR_TYPES[$app]} " in *" $kind "*) ;; *) continue ;; esac
+    sdr="${XNG_SDRS[$i]}"
     [ -n "${APP_SDR_TAKEN[$i]:-}" ] && continue
-    sdr_used_by_adsb "$sdr" && continue
-    [ "${XNG_JOBS[$i]:-off}" = off ] || continue
-    if [ -n "${APP_REVISION[$app]:-}" ]; then
-      satellite_unique_serial "$i" "$app" || continue
-    fi
-    # An xng station being kept as it is holds its SDRs
-    if [ "$WANT_XNG" = false ] || [ -n "${APP_REVISION[$app]:-}" ]; then
-      xng_config_uses_serial "$(sdr_field "$sdr" 1)" && continue
-    fi
+    app_sdr_usable "$i" "$app" || continue
     cand+=("$i"); labels+=("$(sdr_field "$sdr" 3), serial $(sdr_field "$sdr" 1)")
   done
   [ ${#cand[@]} -gt 0 ] || return 0
@@ -4958,13 +6204,17 @@ app_pick_sdr() {
 
 # An SDR named with --set (serial, index or SoapySDR string): its index
 app_find_sdr() {
-  local v="$1" i serial
+  local v="$1" i serial match=""
   serial="$v"
   [[ "$v" == *serial=* ]] && { serial="${v##*serial=}"; serial="${serial%%,*}"; }
+  [ "$serial" != unknown ] || return 0
   for i in "${!XNG_SDRS[@]}"; do
-    [ "$(sdr_field "${XNG_SDRS[$i]}" 1)" = "$serial" ] && { echo "$i"; return 0; }
+    [ "$(sdr_field "${XNG_SDRS[$i]}" 1)" = "$serial" ] || continue
+    [ -z "$match" ] || return 0
+    match="$i"
   done
-  if [[ "$v" =~ ^[0-9]+$ ]] && [ "$((10#$v))" -lt ${#XNG_SDRS[@]} ]; then echo "$((10#$v))"; fi
+  if [ -n "$match" ]; then echo "$match"
+  elif [[ "$v" =~ ^[0-9]{1,4}$ ]] && [ "$((10#$v))" -lt ${#XNG_SDRS[@]} ]; then echo "$((10#$v))"; fi
   return 0
 }
 
@@ -5024,18 +6274,37 @@ plan_satellite() {
   fi
 }
 
+# Reserve the saved serial even when the app isn't selected in this run.
+# The satellite receivers already store it separately from their credentials.
 reserve_satellites() {
-  local a idx serial
-  for a in aero-cli gr-iridium iridium-sniffer inmarsat-sniffer; do
+  local a idx serial key type rest
+  for a in "${CATALOG_APPS[@]}"; do
     [ -r "$APPS_DIR/$a/serial" ] || continue
-    serial=$(cat "$APPS_DIR/$a/serial")
+    serial=$(cat "$APPS_DIR/$a/serial") || continue
+    [ -n "$serial" ] && [ "$serial" != unknown ] || continue
     for idx in "${!XNG_SDRS[@]}"; do
       if [ "$(sdr_field "${XNG_SDRS[$idx]}" 1)" = "$serial" ]; then
         APP_SDR_TAKEN[$idx]="$a"
-        if app_selected "$a" && [ -z "${APP_SET[$a.SDR]:-}" ]; then APP_SET[$a.SDR]="$serial"; fi
+        if app_selected "$a"; then
+          while IFS='|' read -r key type rest; do
+            [ "$type" = sdr ] || continue
+            if [ -z "${APP_SET[$a.$key]:-}" ]; then APP_SET[$a.$key]="$serial"; fi
+          done <<< "${APP_FIELDS[$a]}"
+        fi
       fi
     done
   done
+}
+
+declare -A APP_PLANNED_SERIAL=()
+save_app_serial() {
+  local a="$1" file="$APPS_DIR/$1/serial" serial="${APP_PLANNED_SERIAL[$1]:-}"
+  [ -z "${APP_REVISION[$a]:-}" ] && [ -n "$serial" ] || return 0
+  if [ "$serial" = unknown ]; then
+    sudo rm -f "$file"
+  else
+    printf '%s\n' "$serial" | sudo tee "$file" >/dev/null
+  fi
 }
 
 satellite_unique_serial() {
@@ -5088,11 +6357,13 @@ plan_apps() {
   plan_app_methods
   [ ${#SELECTED_APPS[@]} -gt 0 ] || return 0
   detect_xng_sdrs
+  if [ "$WANT_XNG" = true ]; then restore_station_plan; fi
   # Give explicit --modes assignments priority over automatic app picks.
   # Keep this preview separate from the final station plan.
   local -a XNG_JOBS=()
   local -A XNG_MHZ=()
   if [ "$WANT_XNG" = true ]; then apply_modes_arg; fi
+  if [ ${#SELECTED_DECODERS[@]} -gt 0 ]; then reserve_classic_devices; fi
   local line kind required default options label v idx
   # MQTT is the fuller feed out of radiosonde_auto_rx, so it is offered
   if app_selected radiosonde-auto-rx; then autorx_plan_feed; fi
@@ -5107,15 +6378,30 @@ plan_apps() {
       v="${APP_SET[$a.$key]:-}"
       [ -n "$v" ] || continue
       idx=$(app_find_sdr "$v")
-      [ -n "$idx" ] || continue
+      if [ -z "$idx" ]; then
+        if [ ${#XNG_SDRS[@]} -eq 0 ] && [[ "$v" =~ ^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}$ ]]; then continue; fi
+        err "No unique SDR matches $a.$key. Run installer detect and use a listed serial or index."
+        exit 1
+      fi
       if [ -n "${APP_SDR_TAKEN[$idx]:-}" ] && [ "${APP_SDR_TAKEN[$idx]}" != "$a" ]; then
         err "${APP_NAME[$a]} and ${APP_NAME[${APP_SDR_TAKEN[$idx]}]} were both given the SDR ${v}. Each needs one of its own."
+        exit 1
+      fi
+      if ! app_sdr_usable "$idx" "$a"; then
+        err "${APP_NAME[$a]} cannot use SDR $idx. Select a free ${APP_SDR_TYPES[$a]} with a unique serial."
         exit 1
       fi
       APP_SDR_TAKEN[$idx]="$a"
     done <<< "${APP_FIELDS[$a]}"
   done
+  # Assign single-driver clients first. For example an RTL-SDR + Airspy
+  # can run readsb and AIS-Catcher even when AIS-Catcher is listed first.
+  local -a single=() flexible=()
   for a in "${SELECTED_APPS[@]}"; do
+    if [[ "${APP_SDR_TYPES[$a]}" == *" "* ]]; then flexible+=("$a")
+    else single+=("$a"); fi
+  done
+  for a in "${single[@]}" "${flexible[@]}"; do
     while IFS='|' read -r key kind required default options label; do
       [ -n "$key" ] || continue
       v="${APP_SET[$a.$key]:-}"
@@ -5135,14 +6421,16 @@ plan_apps() {
             if [ ${#XNG_SDRS[@]} -eq 0 ]; then
               warn "${APP_NAME[$a]} needs an SDR and none is plugged in. It is set up anyway; plug one in and run this again."
             else
-              warn "${APP_NAME[$a]} needs an SDR of its own (${APP_SDR_TYPES[$a]// /, }) and every one here is in use."
-              warn "It is set up on the first SDR it finds; give it one with --set ${a}.${key}=<serial>."
+              err "${APP_NAME[$a]} needs a free SDR (${APP_SDR_TYPES[$a]// /, }). Add a radio or free one before installing."
+              exit 1
             fi
-          else
-            v=$(app_sdr_value "$idx" "$default")
           fi
         fi
-        [ -n "$idx" ] && APP_SDR_TAKEN[$idx]="$a"
+        if [ -n "$idx" ]; then
+          APP_SDR_TAKEN[$idx]="$a"
+          APP_PLANNED_SERIAL[$a]=$(sdr_field "${XNG_SDRS[$idx]}" 1)
+          v=$(app_sdr_value "$idx" "$default")
+        fi
         [ -z "$v" ] && v="$default"
       elif [ -z "$v" ] && [ "$required" = 1 ] && [ -z "$default" ]; then
         if [ "$IS_TTY" = true ] && [ "$AUTO_YES" = false ]; then
@@ -5163,6 +6451,23 @@ apps_plan_lines() {
   local a names=()
   for a in "${SELECTED_APPS[@]}"; do names+=("${APP_NAME[$a]} (${APP_HOW[$a]:-docker})"); done
   echo -e "  ${BOLD}Apps:${RESET}        $(join_by ', ' "${names[@]}")"
+  if [ "$WANT_XNG" = false ]; then
+    for a in "${SELECTED_APPS[@]}"; do
+      [ -n "${APP_PLANNED_SERIAL[$a]:-}" ] || continue
+      printf '  %-13s SDR serial %s\n' "${APP_NAME[$a]}" "${APP_PLANNED_SERIAL[$a]}"
+    done
+  fi
+  for a in airplanes-live plane-watch; do
+    feed_selected "$a" || continue
+    if [ "${APP_VALUES[$a.ENABLE_MLAT]:-false}" = true ]; then
+      printf '  %-13s ADS-B + MLAT (shares antenna position)\n' "${APP_NAME[$a]}"
+    else
+      printf '  %-13s ADS-B only, MLAT off\n' "${APP_NAME[$a]}"
+    fi
+  done
+  if feed_selected adsb-lol; then
+    echo "  adsb.lol     Contributes 1090 MHz data under CC0. See https://www.adsb.lol/docs/get-started/introduction"
+  fi
 }
 
 # Where an app finds ADS-B (Beast, port 30005): another app here, else this host
@@ -5182,6 +6487,10 @@ app_beast_host() {
 # installer knows (position, time zone, the ADS-B source), else the default.
 app_env_value() {
   local a="$1" key="$2" default="$3" v="${APP_VALUES[$1.$2]:-}"
+  # Without MLAT, leave the station coordinates out of network-only relays.
+  if feed_selected "$a" && [ "${APP_VALUES[$a.ENABLE_MLAT]:-}" = false ]; then
+    case "$key" in LAT|LONG|ALT) return 0 ;; esac
+  fi
   if [ "$a" = airplanes-live ] && [ "$key" = ALT ]; then
     # Ultrafeeder and mlat-client want the unit: 120 means 120m
     v="${v:-$ADSB_ALT}"
@@ -5468,7 +6777,11 @@ install_app() {
     # Docker's --env-file takes the rest of the line as the value
     printf '%s=%s\n' "$key" "${v//$'\n'/ }" >> "$envfile"
   done <<< "${APP_ENV[$a]}"
-  sudo install -m 600 "$envfile" "${dir}/env"
+  if [ "$a" = ultrafeeder ] && [ -n "$(feed_ids_for_app "$a")" ]; then
+    local routes
+    routes=$(ultrafeeder_routes) || { err "Couldn't load or create Ultrafeeder feed IDs."; return 1; }
+    printf 'ULTRAFEEDER_CONFIG=%s\n' "$routes" >> "$envfile" || return 1
+  fi
   case "$a" in
     radiosonde-auto-rx)
       autorx_docker_config || { rm -f "$envfile"; return 1; }
@@ -5501,6 +6814,10 @@ install_app() {
     for key in "${!resolved[@]}"; do line="${line//\{\{${key}\}\}/${resolved[$key]}}"; done
     run+=("$line")
   done <<< "${APP_CMD[$a]}"
+  if [ "$a" = ais-catcher ]; then
+    local dest
+    for dest in "${AIS_DESTINATIONS[@]}"; do run+=(-u "${dest%:*}" "${dest##*:}"); done
+  fi
 
   substep "Pulling ${image}"
   if [ "${APP_PULLED[$a]:-}" != "$image" ] && ! "${DOCKER[@]}" pull -q "$image" >/dev/null; then
@@ -5510,21 +6827,45 @@ install_app() {
   fi
   "${DOCKER[@]}" network inspect "$APPS_NETWORK" >/dev/null 2>&1 ||
     "${DOCKER[@]}" network create "$APPS_NETWORK" >/dev/null
-  "${DOCKER[@]}" rm -f "$name" >/dev/null 2>&1 || true
-  if ! "${DOCKER[@]}" "${run[@]}" >/dev/null; then
-    rm -f "$envfile"
+  # Only replace our own container. Keep the original, including its
+  # environment and image ID, until the replacement stays running.
+  local prior="" running=false owner="" ready=false
+  local labels='{{index .Config.Labels "managed-by"}}:{{index .Config.Labels "airframes-app-id"}}'
+  if owner=$("${DOCKER[@]}" inspect -f "$labels" "$name" 2>/dev/null); then
+    if [ "$owner" != "airframes-installer:$a" ]; then
+      err "Keeping existing container $name. It is not managed by this installer."; return 1
+    fi
+    prior="$name-previous-$$"
+    running=$("${DOCKER[@]}" inspect -f '{{.State.Running}}' "$name") || return 1
+    "${DOCKER[@]}" rename "$name" "$prior" || return 1
+    if ! "${DOCKER[@]}" stop "$prior" >/dev/null; then
+      "${DOCKER[@]}" rename "$prior" "$name" || err "Recover the old container named $prior."
+      return 1
+    fi
+  fi
+  if "${DOCKER[@]}" "${run[@]}" >/dev/null; then
+    sleep "${AIRFRAMES_APP_SETTLE:-4}"
+    if [ "$("${DOCKER[@]}" inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" = true ]; then
+      sudo install -m 600 "$envfile" "${dir}/env" && ready=true
+    else
+      warn "${APP_NAME[$a]} started and then stopped. Check docker logs $name locally."
+    fi
+  else
     warn "${APP_NAME[$a]} couldn't be started."
-    return 1
   fi
   rm -f "$envfile"
-
-  # Give it a moment, then make sure it stayed up
-  sleep "${AIRFRAMES_APP_SETTLE:-4}"
-  if [ "$("${DOCKER[@]}" inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" != "true" ]; then
-    warn "${APP_NAME[$a]} started and then stopped. Its last lines:"
-    "${DOCKER[@]}" logs --tail 15 "$name" 2>&1 | sed 's/^/    /' >&2 || true
+  if [ "$ready" != true ]; then
+    if [ -n "$prior" ]; then
+      if [ "$("${DOCKER[@]}" inspect -f "$labels" "$name" 2>/dev/null)" = "airframes-installer:$a" ]; then
+        "${DOCKER[@]}" rm -f "$name" >/dev/null || return 1
+      fi
+      "${DOCKER[@]}" rename "$prior" "$name" || { err "Recover the old container named $prior."; return 1; }
+      if [ "$running" = true ]; then "${DOCKER[@]}" start "$name" >/dev/null || return 1; fi
+      warn "Restored previous $name container."
+    fi
     return 1
   fi
+  if [ -n "$prior" ]; then "${DOCKER[@]}" rm "$prior" >/dev/null || warn "Old container retained as $prior."; fi
   if [ -n "${APP_WEB_PORT[$a]}" ]; then
     ok "${APP_NAME[$a]} is running: ${BOLD}http://$(host_address):${APP_WEB_PORT[$a]}${RESET}"
   else
@@ -5856,18 +7197,32 @@ native_airplanes_live() {
   sudo systemctl restart airplanes-feed 2>/dev/null || true
 }
 
+ais_catcher_command() {
+  local dev="${APP_R[AIS_SERIAL]:-}" dest
+  echo "# AIS-catcher configuration, written by the Airframes installer"
+  if [[ "$dev" =~ ^[0-9]{1,2}$ ]]; then echo "-d:${dev}"; elif [ -n "$dev" ]; then echo "-d ${dev}"; fi
+  echo "-N 8100"
+  for dest in "${AIS_DESTINATIONS[@]}"; do printf -- '-u %s %s\n' "${dest%:*}" "${dest##*:}"; done
+}
+
 native_ais_catcher() {
-  local dev="${APP_R[AIS_SERIAL]:-}" cmd=/etc/AIS-catcher/config.cmd
+  local cmd=/etc/AIS-catcher/config.cmd json=/etc/AIS-catcher/config.json
+  # The upstream installer starts its service with community sharing on
+  # when it creates config.json. Seed a private default before first start.
+  if [ ! -e "$json" ]; then
+    sudo mkdir -p /etc/AIS-catcher || return 1
+    printf '%s\n' '{"config":"aiscatcher","version":1,"sharing":false}' > "$BUILD_DIR/ais.json" || return 1
+    sudo install -m 644 "$BUILD_DIR/ais.json" "$json" || return 1
+  fi
   native_run_script "$AISCATCHER_INSTALL_URL" --package || return 1
   # Ours to write while it only holds comments (as installed) or our own lines
   if [ ! -f "$cmd" ] || grep -q "Airframes installer" "$cmd" || ! grep -qv '^[[:space:]]*\(#.*\)\?$' "$cmd"; then
-    {
-      echo "# AIS-catcher configuration, written by the Airframes installer"
-      if [[ "$dev" =~ ^[0-9]{1,2}$ ]]; then echo "-d:${dev}"; elif [ -n "$dev" ]; then echo "-d ${dev}"; fi
-      echo "-N 8100"
-    } | sudo tee "$cmd" >/dev/null
+    ais_catcher_command | sudo tee "$cmd" >/dev/null || return 1
   else
     substep "Kept the AIS-catcher settings already in ${cmd}"
+    if [ ${#AIS_DESTINATIONS[@]} -gt 0 ]; then
+      err "No UDP routes added to the existing custom AIS-Catcher configuration."; return 1
+    fi
   fi
   sudo systemctl enable ais-catcher >/dev/null 2>&1 || true
   sudo systemctl restart ais-catcher
@@ -6451,7 +7806,11 @@ install_app_native() {
   sleep "${AIRFRAMES_APP_SETTLE:-4}"
   if ! systemctl is-active --quiet "$unit" 2>/dev/null; then
     warn "${APP_NAME[$a]} was installed, but its service (${unit}) isn't running. Its last lines:"
-    sudo journalctl -u "$unit" -n 15 --no-pager 2>/dev/null | sed 's/^/    /' >&2 || true
+    if [ "$a" = plane-watch ]; then
+      warn "Check journalctl -u $unit privately. Logs may contain a feeder key."
+    else
+      sudo journalctl -u "$unit" -n 15 --no-pager 2>/dev/null | sed 's/^/    /' >&2 || true
+    fi
     return 1
   fi
   web=$(app_url "$a")
@@ -6584,7 +7943,9 @@ install_apps() {
       if ! remove_app "$a" "$prev"; then APPS_FAILED+=("$a"); continue; fi
     fi
     if [ "${APP_HOW[$a]}" = native ]; then
-      if install_app_native "$a"; then APPS_DONE+=("$a"); else APPS_FAILED+=("$a"); fi
+      if install_app_native "$a" && save_app_serial "$a" && save_app_profile "$a"; then
+        APPS_DONE+=("$a")
+      else APPS_FAILED+=("$a"); fi
       continue
     fi
     if [ -z "$docker_ok" ]; then
@@ -6593,7 +7954,9 @@ install_apps() {
     if [ "$docker_ok" = no ]; then
       err "${APP_NAME[$a]} runs in Docker, and Docker isn't available here."
       APPS_FAILED+=("$a")
-    elif install_app "$a"; then APPS_DONE+=("$a"); else APPS_FAILED+=("$a"); fi
+    elif install_app "$a" && save_app_serial "$a" && save_app_profile "$a"; then
+      APPS_DONE+=("$a")
+    else APPS_FAILED+=("$a"); fi
   done
   [ ${#APPS_FAILED[@]} -eq 0 ]
 }
@@ -6686,6 +8049,257 @@ apps_status_lines() {
 # ============================================================================
 # `installer detect` prints key=value lines the TUI reads to draw its screens.
 # It changes nothing and needs no password.
+valid_release() { [[ "$1" =~ ^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$ ]]; }
+
+# A catalog advertises versions only. No remote shell, URLs, container
+# commands or arguments are ever taken from a fetched manifest.
+catalog_check_file() {
+  python3 - "$1" <<'PY'
+import json, re, sys
+try:
+    raw = open(sys.argv[1], "rb").read(262145)
+    if len(raw) > 262144:
+        raise ValueError
+    data = json.loads(raw)
+    entries = data["clients"]
+    versions = {c["id"]: c["version"] for c in entries}
+    release = r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
+    good = (data["schema"] == 1 and len(entries) == len(versions) <= 256
+            and re.fullmatch(release, data["installer"])
+            and re.fullmatch(release, versions["xng"])
+            and all(re.fullmatch(r"[a-z0-9-]{1,64}", k) and
+                    re.fullmatch(r"[A-Za-z0-9._+-]{1,100}", v) for k, v in versions.items()))
+    if not good:
+        raise ValueError
+except (OSError, ValueError, TypeError, KeyError, RecursionError):
+    sys.exit(1)
+PY
+}
+
+fetch_catalog() {
+  local url
+  for url in https://installer.airframes.io/catalog.json \
+             "https://raw.githubusercontent.com/${GITHUB_REPO}/main/catalog.json" \
+             https://install.airframes.sh/catalog.json; do
+    if curl -fsSL --proto '=https' --max-filesize 262144 -m 6 "$url" -o "$1" 2>/dev/null &&
+       catalog_check_file "$1"; then
+      echo "$url"
+      return 0
+    fi
+  done
+  return 1
+}
+
+cmd_catalog() {
+  if [ "$CATALOG_ACTION" = list ] && [ "$JSON_OUTPUT" = true ]; then bundled_catalog; return; fi
+  command -v python3 >/dev/null || { err "Catalog comparison needs Python 3. Use catalog --json for the bundled data."; return 1; }
+  local file="$BUILD_DIR/catalog" source=bundled installed="" release="" a
+  bundled_catalog > "$BUILD_DIR/bundled"
+  if [ "$CATALOG_ACTION" = check ]; then
+    source=$(fetch_catalog "$file") || source=offline
+    installed=$(xng_installed_version || true)
+    release=$(xng_latest_version online || true)
+    for a in "${CATALOG_APPS[@]}"; do
+      if [ -r "$APPS_DIR/$a/catalog-version" ]; then
+        printf '%s %s\n' "$a" "$(head -1 "$APPS_DIR/$a/catalog-version")"
+      fi
+    done > "$BUILD_DIR/inventory"
+  fi
+  python3 - "$BUILD_DIR" "$source" "$JSON_OUTPUT" "$installed" "$release" "$CONFIG_DIR" <<'PY'
+import sys, json, re
+folder, source, machine, installed, release, configs = sys.argv[1:]
+local = json.load(open(folder + "/bundled"))
+if source == "bundled":
+    print("Airframes Installer " + local["installer"] + "  /  bundled catalog")
+    for c in local["clients"]:
+        print(f'{c["id"]:21} {c["version"][:16]:17} {", ".join(c["methods"]):24} {c["group"]}')
+    print("Use catalog check for new releases, feeds for networks, or apps for installed services.")
+    sys.exit(0)
+
+remote = local if source == "offline" else json.load(open(folder + "/catalog"))
+available = {c["id"]: c["version"] for c in remote["clients"]}
+def semver(v):
+    return tuple(map(int, v.split("."))) if re.fullmatch(r"\d{1,6}\.\d{1,6}\.\d{1,6}", v) else ()
+receipts = {}
+for item in local["clients"]:
+    if item["group"] != "Classic":
+        continue
+    try:
+        with open(configs + "/" + item["id"] + ".json") as f:
+            v = json.load(f)["catalogVersion"]
+        if re.fullmatch(r"[a-zA-Z0-9+_.-]+", v):
+            receipts[item["id"]] = v
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+for line in open(folder + "/inventory"):
+    fields = line.split()
+    if len(fields) == 2 and re.fullmatch(r"[a-zA-Z0-9+_.-]+", fields[1]):
+        receipts[fields[0]] = fields[1]
+if release:
+    available["xng"] = release
+updates = []
+for item in local["clients"]:
+    k = item["id"]
+    before = installed if k == "xng" else receipts.get(k, item["version"])
+    after = available.pop(k, None)
+    if not after or not before or before == after:
+        continue
+    if semver(before) and semver(after) and semver(before) >= semver(after):
+        continue
+    updates.append(dict(id=k, current=before, available=after, installed=k in receipts or k == "xng"))
+result = dict(source=source, installer=local["installer"], published=remote["installer"] if source != "offline" else None,
+              latest_xng=release or None, installed_xng=installed or None, changes=updates, new_clients=list(available))
+if machine == "true":
+    print(json.dumps(result))
+else:
+    print("Catalog  " + (source if source != "offline" else "offline · showing bundled versions"))
+    version = local["installer"]
+    if semver(remote["installer"]) > semver(version):
+        version += " → " + remote["installer"] + "  ·  rerun the one-line installer"
+    print("Installer  " + version)
+    print("xng  " + (installed or "not installed") + "  ·  " +
+          (("latest " + release) if release else "release lookup unavailable"))
+    for c in updates:
+        scope = "installed" if c["installed"] else "bundled"
+        print(f'{c["id"]} ({scope})  {c["current"]} → {c["available"]}')
+    if available:
+        print("New clients  " + ", ".join(available))
+    print("Use the latest installer with update xng or update APP to apply a release.")
+if source == "offline":
+    sys.exit(1)
+PY
+}
+
+# Store only recognized values as data. Never source an env file or replay a
+# previous run command. Profile files can contain keys and stay root-readable.
+save_app_profile() {
+  local a="$1" dir="$APPS_DIR/$1" key value line profile="$BUILD_DIR/$1.profile"
+  local providers
+  providers=$(feed_ids_for_app "$a") || return 1
+  printf 'providers=%s\n' "$providers" > "$profile"
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    key="${line%%=*}"
+    value=$(app_env_value "$a" "$key" "${line#*=}") || return 1
+    [[ "$value" != *$'\n'* && "$value" != *$'\r'* ]] || return 1
+    printf '%s=%s\n' "$key" "$value" >> "$profile"
+  done <<< "${APP_ENV[$a]}"
+  sudo install -m 600 "$profile" "$dir/profile.next" &&
+    sudo mv -f "$dir/profile.next" "$dir/profile" || return 1
+  local version
+  command -v python3 >/dev/null || { warn "Install python3 for catalog version tracking."; return 0; }
+  version=$(bundled_catalog | python3 -c 'import json,sys; print(next(c["version"] for c in json.load(sys.stdin)["clients"] if c["id"] == sys.argv[1]))' "$a") || return 1
+  printf '%s\n' "$version" | sudo tee "$dir/catalog-version" >/dev/null
+}
+
+load_app_profile() {
+  local a="$1" line key val providers="" prior="$BUILD_DIR/$1.prior" how
+  how=$(app_installed_how "$a")
+  [ -n "$how" ] && sudo cat "$APPS_DIR/$a/profile" > "$prior" 2>/dev/null || {
+    err "No saved installer profile for $a. Run setup with its settings once to enable upgrades."
+    return 1
+  }
+  if [ -n "$APP_METHOD" ] && [ "$APP_METHOD" != "$how" ]; then
+    err "Keep the existing $how method for $a or run a separate setup to switch methods."; return 1
+  fi
+  APP_METHOD="$how"
+  while IFS= read -r line; do
+    key="${line%%=*}"; val="${line#*=}"
+    if [ "$key" = providers ]; then providers="$val"; continue; fi
+    [[ "$key" =~ ^[A-Z0-9_]+$ ]] || return 1
+    case $'\n'"${APP_ENV[$a]}" in
+      *$'\n'"$key="*) ;;
+      *) err "Review changed $a setting $key before upgrading."; return 1 ;;
+    esac
+    if [ "$a.$key" = airplanes-live.ULTRAFEEDER_CONFIG ]; then continue; fi
+    case "$key" in
+      LAT|ADSB_LAT|READSB_LAT) if [ -n "$ADSB_LAT" ]; then continue; fi ;;
+      LONG|ADSB_LON|READSB_LON) if [ -n "$ADSB_LON" ]; then continue; fi ;;
+      ALT) if [ -n "$ADSB_ALT" ]; then continue; fi ;;
+      MLAT_USER) if [ -n "$ADSB_NAME" ]; then continue; fi ;;
+    esac
+    if [ "$a.$key" = plane-watch.API_KEY ] && [ -n "$PLANEWATCH_KEY" ]; then continue; fi
+    if [ -n "$FEEDS_ARG" ] && [ "$a" = ais-catcher ]; then
+      case "$key" in MARINETRAFFIC|VESSELFINDER|AISHUB) continue ;; esac
+    fi
+    if [ -z "${APP_SET[$a.$key]+set}" ]; then
+      APP_SET[$a.$key]="$val"
+      [ -z "$val" ] || APP_VALUES[$a.$key]="$val"
+    fi
+  done < "$prior"
+  if [ -z "$FEEDS_ARG" ] && [ -n "$providers" ]; then FEEDS_ARG="$providers"; fi
+  return 0
+}
+
+load_decoder_profile() {
+  [ "${#SELECTED_DECODERS[@]}" = 1 ] || { err "Name one installed decoder per upgrade."; return 1; }
+  local d="${SELECTED_DECODERS[0]}" key val
+  if [ ! -r "$CONFIG_DIR/$d.json" ]; then err "No saved configuration for $d. Run setup first."; return 1; fi
+  # Read structured fields only. Never evaluate stored runCommand.
+  python3 - "$CONFIG_DIR/$d.json" "$d" <<'PY' > "$BUILD_DIR/decoder" || return 1
+import json, re, sys
+try:
+    saved = json.load(open(sys.argv[1]))
+    fields = dict(region=r"[a-z_]+", sdrType=r"rtlsdr|sdrplay|airspy",
+                  installMethod=r"source|binary|package|docker", stationIdent=r"[^\x00-\x1f\x7f]*",
+                  feedPort=r"[0-9]{1,5}", feedHost=r"[a-zA-Z0-9.-]+",
+                  frequencies=r"[0-9. ]+", device=r"[a-zA-Z0-9_.-]*", service=r"yes|no")
+    if saved["decoder"] != sys.argv[2] or not 1 <= int(saved["feedPort"]) <= 65535:
+        raise ValueError
+    for k, pattern in fields.items():
+        if k not in saved and k in ("device", "service"):
+            continue
+        val = str(saved[k])
+        if not re.fullmatch(pattern, val):
+            raise ValueError
+        print(k + "=" + val)
+except (OSError, ValueError, TypeError, KeyError):
+    sys.exit("Cannot safely reuse decoder settings. Review the saved configuration.")
+PY
+  while IFS='=' read -r key val; do
+    case "$key" in
+      region) SELECTED_REGION="${SELECTED_REGION:-$val}" ;;
+      sdrType) if [ "$SDR_TYPE_SPECIFIED" = false ]; then SELECTED_SDR="$val"; fi ;;
+      installMethod) if [ "$METHOD_SPECIFIED" = false ]; then SELECTED_METHOD="$val"; fi ;;
+      stationIdent) STATION_IDENT="${STATION_IDENT:-$val}" ;;
+      feedHost) FEED_HOST="$val" ;;
+      feedPort) FEED_PORT="$val" ;;
+      frequencies) FREQUENCIES="${FREQUENCIES:-$val}" ;;
+      device) if [ -n "$val" ] && [ "$SDR_DEVICE_SET_BY_USER" = false ]; then SDR_DEVICE="$val"; SDR_DEVICE_SET_BY_USER=true; fi ;;
+      service) if [ "$val" = no ]; then NO_SERVICE=true; fi ;;
+    esac
+  done < "$BUILD_DIR/decoder"
+  if [ -z "$SDR_DEVICE" ] && [ "$SELECTED_SDR" = rtlsdr ] && [ "$NO_SERVICE" = false ]; then
+    err "The older $d profile has no stable SDR assignment. Supply --device SERIAL to upgrade safely."
+    return 1
+  fi
+  return 0
+}
+
+prepare_client_command() {
+  if [ "$COMMAND" != update ] && [ "$RECONFIGURE" = false ]; then return 0; fi
+  if [ "${#SELECTED_APPS[@]}" -gt 0 ] && [ "$WANT_XNG" = false ]; then
+    if [ "${#SELECTED_APPS[@]}" != 1 ] || [ "${#SELECTED_DECODERS[@]}" != 0 ]; then
+      err "Update or reconfigure one saved app at a time."; exit 2
+    fi
+    load_app_profile "${SELECTED_APPS[0]}" || exit 1
+    COMMAND=""
+  elif [ "${#SELECTED_DECODERS[@]}" -gt 0 ]; then
+    load_decoder_profile || exit 1
+    COMMAND=""
+  elif [ "$COMMAND" = update ] && [ "${#SELECTED_APPS[@]}" -gt 0 ]; then
+    err "Update xng and each app separately."; exit 2
+  elif [ "$RECONFIGURE" = true ] && [ ! -r "$XNG_CONFIG_DIR/station.toml" ]; then
+    err "No saved xng station. Start with installer xng."; exit 1
+  fi
+}
+
+bundled_catalog() {
+  cat <<'CATALOG_JSON'
+{"schema":1,"installer":"5.0.0","clients":[{"id":"xng","name":"xng","group":"Airframes","version":"0.43.2","methods":["native","docker"],"description":"Run multiple compatible modes and channels on each radio. Feed Airframes and serve a local dashboard."},{"id":"acarsdec","name":"acarsdec","group":"Classic","version":"3.7","methods":["binary","source","docker"],"description":"ACARS on VHF"},{"id":"dumpvdl2","name":"dumpvdl2","group":"Classic","version":"2.3.0","methods":["binary","source","docker"],"description":"VDL Mode 2"},{"id":"dumphfdl","name":"dumphfdl","group":"Classic","version":"1.4.1","methods":["binary","source","docker"],"description":"HF Data Link"},{"id":"vdlm2dec","name":"vdlm2dec","group":"Classic","version":"2.3","methods":["binary","source","docker"],"description":"Alternative VDL Mode 2 decoder"},{"id":"ultrafeeder","name":"ADS-B Ultrafeeder","description":"All-in-one ADS-B solution: readsb decoder, tar1090 map, graphs1090 stats, autogain, multi-feeder, and MLAT hub in a single container.","version":"latest-build-845","group":"ADS-B","methods":["native","docker"]},{"id":"readsb","name":"readsb","description":"ADS-B Mode S/Mode AC decoder and feed server. Receives 1090 MHz signals from aircraft transponders. Use Ultrafeeder instead for an all-in-one solution.","version":"latest-build-763","group":"ADS-B","methods":["native","docker"]},{"id":"dump978","name":"dump978","description":"UAT 978 MHz decoder for US ADS-B. Receives traffic from aircraft using the Universal Access Transceiver system (US only, below 18,000 ft).","version":"latest-build-816","group":"ADS-B","methods":["native","docker"]},{"id":"tar1090","name":"tar1090","description":"Web-based aircraft tracking map. Displays real-time aircraft positions from ADS-B data on an interactive map with history trails and range rings.","version":"latest-build-820","group":"ADS-B","methods":["native","docker"]},{"id":"plane-watch","name":"Plane.Watch Feeder","description":"Feeds ADS-B aircraft data to the Plane.Watch network from an ADS-B source on this device (xng, readsb or Ultrafeeder), with optional MLAT.","version":"v0.0.11","group":"ADS-B","methods":["native","docker"]},{"id":"airplanes-live","name":"Airplanes.Live Feeder","description":"Feeds ADS-B aircraft data to Airplanes.Live, an Airframes partner, from an ADS-B source on this device (xng, readsb or Ultrafeeder), with MLAT when the antenna position is set.","version":"latest","group":"ADS-B","methods":["native","docker"]},{"id":"acarshub","name":"ACARS Hub","description":"Web-based ACARS message viewer and aggregator. Displays decoded ACARS, VDL2, and HFDL messages in a searchable web interface with statistics and maps.","version":"latest-build-1532","group":"Datalink","methods":["docker"]},{"id":"acars-router","name":"ACARS Router","description":"Message router for ACARS, VDL2, and HFDL data. Receives decoded messages from multiple decoders and routes them to ACARS Hub, aggregators, and other outputs.","version":"latest-build-603","group":"Datalink","methods":["docker"]},{"id":"ais-catcher","name":"AIS-Catcher","description":"AIS receiver and decoder. Captures Automatic Identification System signals from ships and maritime vessels on 161.975 and 162.025 MHz.","version":"v0.71","group":"Maritime","methods":["native","docker"]},{"id":"shipfeeder","name":"Ship Feeder","description":"AIS data feeder based on AIS-Catcher. Feeds ship tracking data to multiple aggregators including MarineTraffic, VesselFinder, and others.","version":"latest-build-62644","group":"Maritime","methods":["docker"]},{"id":"rtl-airband","name":"rtl_airband","description":"Multi-channel AM/FM demodulator for airband frequencies. Streams live audio from aviation voice channels (Tower, Ground, Approach) via Icecast.","version":"latest-build-772","group":"Voice and sensors","methods":["native","docker"]},{"id":"rtl-433","name":"rtl_433","description":"Generic data receiver for ISM band devices. Decodes weather stations, tire pressure sensors, doorbells, and hundreds of other 433/868/915 MHz devices.","version":"25.12","group":"Voice and sensors","methods":["native","docker"]},{"id":"radiosonde-auto-rx","name":"radiosonde_auto_rx","description":"Finds and decodes weather balloons (radiosondes) on 400-406 MHz by itself, shows them on its own web page and feeds SondeHub, an MQTT broker and other trackers.","version":"1.9.0","group":"Voice and sensors","methods":["native","docker"]},{"id":"satdump","name":"SatDump","description":"Satellite data processing suite. Decodes weather satellite imagery and data from NOAA, Meteor-M, GOES, Himawari, and other satellites.","version":"24-108fe5cf0feb3e792fc5c3e951144a422851265a","group":"Satellites","methods":["native","docker"]},{"id":"jaero","name":"JAERO","description":"Inmarsat Aero ACARS decoder for the Linux desktop.","version":"1d4e515921244aec1d85a03f5f38b4e7818fdbe6","group":"Satellites","methods":["native","docker"]},{"id":"iridium-sniffer","name":"iridium-sniffer","description":"Iridium L-band receiver and ACARS decoder for SDRs or IQ recordings.","version":"404c8ce76cfb54aaa46bc098bbfe32a1849a199d","group":"Satellites","methods":["native","docker"]},{"id":"iridium-toolkit","name":"iridium-toolkit","description":"Iridium frame parser and ACARS reassembler for demodulated data.","version":"f32730ffb1efcf0f1a543602dafd38246d356016","group":"Satellites","methods":["native","docker"]},{"id":"aero-cli","name":"aero-cli","description":"Headless Inmarsat Aero L-band and C-band receiver and ACARS decoder.","version":"ec3d4a3a38d40f7a7c75dbd49175095462e97a04","group":"Satellites","methods":["native","docker"]},{"id":"sdrreceiver","name":"SDRReceiver","description":"Multichannel RTL-SDR desktop receiver for JAERO.","version":"9697d369ddaa5601435f5794e7ee67149d959729","group":"Satellites","methods":["native","docker"]},{"id":"gr-iridium","name":"gr-iridium","description":"GNU Radio Iridium demodulator with an ACARS pipeline using iridium-toolkit.","version":"a09b2546194a644bc756c6f25589ba8869c45433","group":"Satellites","methods":["native","docker"]},{"id":"inmarsat-sniffer","name":"inmarsat-sniffer","description":"Multichannel Inmarsat L-band Aero and experimental STD-C/EGC receiver.","version":"38b642286d9031ae6d38244ea9f00b1ab20d88e8","group":"Satellites","methods":["native","docker"]},{"id":"hfdl-autopilot","name":"hfdl-autopilot","description":"Archived ARM-only frequency scheduler for dumphfdl. Requires a separate dumphfdl installation.","version":"0.2.0","group":"Optional tools","methods":["native"]}],"modes":["acars","vdl2","hfdl","airband","ais","adsb","uat","sonde","iridium","std-c","ads-l","vdes","dsc","navtex","sarsat","aprs","meshtastic","meshcore","fanet","pocsag","flex","eot","atcs","itc","time","rid-wifi","dji-droneid","drone-link","fpv","analog-video","ble","ble5","bt-classic","rid-bt","drone-rf","aero-l","aero-c","dme","vor","ils","ft8","ft4","wspr"]}
+CATALOG_JSON
+}
+
 cmd_detect() {
   local i sdr busy v
   echo "version=${VERSION}"
@@ -6699,6 +8313,12 @@ cmd_detect() {
   command -v docker >/dev/null 2>&1 && echo "docker=true" || echo "docker=false"
   detect_existing_setup
   detect_xng_sdrs
+  sdr_detect_lines
+  if [ -r "$XNG_CONFIG_DIR/station.toml" ]; then
+    station_identity_lines
+    station_settings detect 2>/dev/null || echo "hardware_note=Could not read saved radio settings. Review assignments before replacing them."
+    echo "feeds=airframes"
+  fi
   AF_USERNAME=""
   if [ -r "${XNG_CONFIG_DIR}/atc.json" ] && command -v python3 >/dev/null 2>&1; then
     AF_USERNAME=$(json_field "d['username'] if d.get('refresh_token') else None" < "${XNG_CONFIG_DIR}/atc.json" 2>/dev/null || true)
@@ -6716,6 +8336,9 @@ cmd_detect() {
   done
   for v in "${ADSB_SOFTWARE[@]}"; do echo "adsb=${v}"; done
   for v in "${ACARS_SOFTWARE[@]}"; do echo "decoder=${v}"; done
+  for v in "${DECODER_LIST[@]}"; do
+    if [ -r "$CONFIG_DIR/$v.json" ]; then echo "app_profile=$v"; fi
+  done
   v=$(xng_runs_where)
   echo "xng=${v}"
   if [ -n "$v" ]; then
@@ -6730,6 +8353,7 @@ cmd_detect() {
   for v in "${CATALOG_APPS[@]}"; do
     busy=no; app_has_native "$v" && busy=yes
     echo "app=${v}|$(app_state "$v")|$(app_installed_how "$v")|${busy}"
+    if [ -f "$APPS_DIR/$v/profile" ]; then echo "app_profile=$v"; fi
   done
   echo "region=$(detect_region_from_timezone)"
   return 0
@@ -6794,6 +8418,8 @@ launch_tui() {
 run_command() {
   case "$COMMAND" in
     detect)    cmd_detect ;;
+    catalog)   cmd_catalog ;;
+    feeds)     cmd_feeds ;;
     apps)      cmd_apps ;;
     removeapps) show_banner; cmd_remove_apps ;;
     status)    cmd_status ;;
@@ -7075,7 +8701,10 @@ report_payload() {
     for i in "${!XNG_SDRS[@]}"; do
       job="${XNG_JOBS[$i]:-off}"
       sdrs+=("$(sdr_field "${XNG_SDRS[$i]}" 0)")
-      [ "$job" = off ] || modes+=("$job")
+      case "$job" in off|keep-*) continue ;; esac
+      local -a sessions
+      IFS=: read -ra sessions <<< "$job"
+      modes+=("${sessions[@]}")
     done
   elif [ ${#SELECTED_DECODERS[@]} -gt 0 ]; then
     sdrs+=("$SELECTED_SDR")
@@ -7108,7 +8737,11 @@ report_preview() {
   if [ "$WANT_XNG" = true ]; then
     for i in "${!XNG_SDRS[@]}"; do
       sdrs+=("$(sdr_field "${XNG_SDRS[$i]}" 0)")
-      job="${XNG_JOBS[$i]:-off}"; [ "$job" = off ] || modes+=("$job")
+      job="${XNG_JOBS[$i]:-off}"
+      case "$job" in off|keep-*) continue ;; esac
+      local -a sessions
+      IFS=: read -ra sessions <<< "$job"
+      modes+=("${sessions[@]}")
     done
   elif [ ${#SELECTED_DECODERS[@]} -gt 0 ]; then
     sdrs+=("$SELECTED_SDR"); modes+=("${SELECTED_DECODERS[@]}")
@@ -7205,6 +8838,8 @@ platform_env_setup() {
 }
 
 install_base_deps() {
+  ensure_python3 || return 1
+  [ "$SELECTED_METHOD" != docker ] || return 0
   step "Installing base build dependencies"
   pkg_update
   pkg_install build-essential cmake pkg-config git curl librtlsdr-dev libusb-dev
@@ -7512,10 +9147,14 @@ install_with_docker() {
 
   local compose_file="${compose_dir}/docker-compose.yml"
 
+  # JSON string literals are valid quoted YAML. Escape Compose interpolation.
+  local feed_id
+  feed_id=$(json_str "${STATION_IDENT:-airframes}")
+  feed_id="${feed_id//\$/\$\$}"
   local env_block=""
   case "$decoder" in
     acarsdec)
-      env_block="      FEED_ID: \"${STATION_IDENT:-airframes}\"
+      env_block="      FEED_ID: $feed_id
       FREQUENCIES: \"${freqs}\"
       OUTPUT_SERVER: \"${host}\"
       OUTPUT_SERVER_PORT: \"${port}\"
@@ -7530,19 +9169,19 @@ install_with_docker() {
           freqs_hz+=" $f"
         fi
       done
-      env_block="      FEED_ID: \"${STATION_IDENT:-airframes}\"
+      env_block="      FEED_ID: $feed_id
       FREQUENCIES: \"${freqs_hz## }\"
       SERVER: \"${host}\"
       SERVER_PORT: \"${port}\""
       ;;
     dumphfdl)
-      env_block="      FEED_ID: \"${STATION_IDENT:-airframes}\"
+      env_block="      FEED_ID: $feed_id
       FREQUENCIES: \"${freqs}\"
       SERVER: \"${host}\"
       SERVER_PORT: \"${port}\""
       ;;
     vdlm2dec)
-      env_block="      FEED_ID: \"${STATION_IDENT:-airframes}\"
+      env_block="      FEED_ID: $feed_id
       FREQUENCIES: \"${freqs}\"
       SERVER: \"${host}\"
       SERVER_PORT: \"${port}\""
@@ -7576,9 +9215,10 @@ EOF
   ok "Docker compose file created at ${compose_file}"
   info "Start with: cd ${compose_dir} && docker compose up -d"
 
-  if ui_confirm "Start ${decoder} container now?"; then
+  if [ "$NO_SERVICE" = false ] && ui_confirm "Start ${decoder} container now?"; then
     cd "$compose_dir"
     sudo docker compose up -d
+    CLASSIC_SERVICE=yes
     ok "${decoder} is running in Docker"
   fi
 }
@@ -7865,7 +9505,8 @@ EOF
 
   sudo systemctl daemon-reload
   sudo systemctl enable "$service_name"
-  sudo systemctl start "$service_name"
+  sudo systemctl restart "$service_name"
+  CLASSIC_SERVICE=yes
 
   ok "Service ${service_name} created and started"
   info "Check status: systemctl status ${service_name}"
@@ -7955,7 +9596,9 @@ ${args_xml}  </array>
 </plist>
 EOF
 
+  if launchctl list "$service_label" >/dev/null 2>&1; then launchctl unload "$plist_file"; fi
   launchctl load "$plist_file"
+  CLASSIC_SERVICE=yes
 
   ok "Service ${service_label} created and started"
   info "Check logs: tail -f ${logfile}"
@@ -8007,21 +9650,23 @@ save_config() {
   local cmd
   cmd=$(build_run_command "$decoder")
 
-  sudo tee "$config_file" >/dev/null << EOF
-{
-  "decoder": "${decoder}",
-  "stationIdent": "${ident}",
-  "feedHost": "${host}",
-  "feedPort": ${port},
-  "frequencies": "${freqs}",
-  "region": "${region}",
-  "sdrType": "${sdr}",
-  "installMethod": "${SELECTED_METHOD}",
-  "runCommand": "${cmd}",
-  "installedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
-  "installerVersion": "${VERSION}"
-}
-EOF
+  local profile="$BUILD_DIR/$decoder.json"
+  bundled_catalog > "$BUILD_DIR/recipes.json"
+  python3 - "$decoder" "$ident" "$host" "$port" "$freqs" "$region" "$sdr" \
+    "${SDR_SERIAL:-$SDR_DEVICE}" "$CLASSIC_SERVICE" "$SELECTED_METHOD" "$cmd" "$VERSION" \
+    "$BUILD_DIR/recipes.json" > "$profile" <<'PY' || return 1
+import datetime, json, sys
+keys = ("decoder", "stationIdent", "feedHost", "feedPort", "frequencies", "region",
+        "sdrType", "device", "service", "installMethod", "runCommand", "installerVersion")
+profile = dict(zip(keys, sys.argv[1:-1]))
+profile["feedPort"] = int(profile["feedPort"])
+profile["installedAt"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+with open(sys.argv[-1]) as f:
+    recipes = json.load(f)["clients"]
+profile["catalogVersion"] = next(e["version"] for e in recipes if e["id"] == profile["decoder"])
+print(json.dumps(profile, indent=2))
+PY
+  sudo install -m 644 "$profile" "$config_file.next" && sudo mv -f "$config_file.next" "$config_file" || return 1
 
   substep "Config saved to ${config_file}"
 }
@@ -8048,7 +9693,12 @@ What to set up:
   all         Install all classic decoders
   status      Check the station and print a report to paste when asking
               for help (no passwords or tokens in it)
-  update      Update xng to the latest release, keeping its configuration
+  plan WHAT   Preview setup without installing, signing in or sending a report
+  detect      List hardware, app state and current station settings
+  catalog     List clients and versions. Add check for live data, --json for automation
+  feeds       List supported networks, routing requirements and MLAT settings
+  update      Upgrade xng, or name one previously configured client to upgrade
+  reconfigure Reuse your xng setup, or specify an app or decoder with saved settings
   fix         Find and repair common problems: xng stopped or failed, SDR
               permissions, the TV tuner driver, the clock, an SDR whose
               serial changed, the weekly update. Asks before each fix (-y
@@ -8108,20 +9758,31 @@ Options:
   --token TOKEN           Use station token from web wizard
   --region REGION         Set region (north_america, europe, asia_pacific)
   --sdr TYPE              Set SDR type (rtlsdr, airspy, sdrplay)
-  --device ID             RTL-SDR to use, by index or serial (default: the
-                          first one an ADS-B decoder isn't using)
+  --device ID             RTL-SDR serial or index. To pin multiple classic clients:
+                          --device acarsdec=SERIAL1,dumpvdl2=SERIAL2
   --method METHOD         Install method (binary, source, docker)
   --plain                 Ask the questions one at a time on the terminal
                           instead of the full-screen TUI (--no-tui works too)
   --no-intro              Skip the TUI's opening animation
   --no-service            Don't offer to create systemd service
   --freq "F1 F2 ..."      Override frequencies
-  --station-id ID         Station ID from your station page on airframes.io
+  --station-id IDENT      Station name, also the legacy feed identifier
+  --feeds IDS             Comma-separated opt-in networks. See installer feeds.
+                          Include airframes for xng and classic clients.
 
 xng options:
+  --station-uuid UUID     Use one existing Airframes station UUID. Use legacy
+                          to return to per-mode station names.
+  --transport MODE        auto (QUIC, TLS retry, direct fallback), quic (no TLS
+                          retry, direct fallback), ports (direct UDP/TCP/HTTP)
   --sign-in               Sign in to Airframes (device code) even with -y
   --no-sign-in            Don't sign in; the feed still counts, unclaimed
-  --modes "S=MODE,..."    Job per SDR, by serial or number: acars, vdl2, hfdl,
+  --modes "S=MODE,..."    Jobs per SDR, by serial or index. Join modes with :
+                          and MHz channels after @ with +, e.g. "0=ais:vdes"
+                          or "0=acars@131.55+131.725:vdl2@136.975" on Airspy R2.
+                          One capture must fit all channels. ADS-B and UAT
+                          need dedicated radios. A mode without @ uses the
+                          xng plan when available. Modes: acars, vdl2, hfdl,
                           airband, ais, adsb, uat, sonde, iridium, std-c,
                           ads-l, vdes, dsc, navtex, sarsat, aprs, meshtastic,
                           meshcore, fanet, pocsag, flex, eot, atcs, itc, time,
@@ -8130,8 +9791,9 @@ xng options:
                           HackRF also offers rid-bt (2402), drone-rf (2440),
                           rid-wifi, dji-droneid, drone-link,
                           fpv, analog-video, ble, ble5, bt-classic; or off
-  --airband "MHZ,..."     Airband channels (must be in the Airframes ATC
-                          directory near you), or "nearest" (default)
+  --airband "MHZ,..."     Nearby ATC directory channels or "nearest" (default).
+                          Use airband@118.1+118.2 for per-radio tuning. New
+                          channels for ATC must be in the local directory.
   --xng-method METHOD     native or docker (default: native, else Docker)
   --xng-version VER       xng version (default: latest release)
   --auto-update           Update xng weekly (asked when interactive)
@@ -8182,6 +9844,10 @@ EOF
 parse_args() {
   while [ $# -gt 0 ]; do
     case "$1" in
+      --token|--region|--sdr|--method|--device|--freq|--station-id|--station-uuid|--transport|--feeds|--modes|--airband|--xng-version|--xng-method|--lat|--lon|--alt|--mlat-name|--planewatch-key)
+        [ -n "${2:-}" ] && [[ "$2" != --* ]] || { err "$1 needs a value."; exit 2; } ;;
+    esac
+    case "$1" in
       -h|--help)
         usage
         exit 0
@@ -8203,10 +9869,14 @@ parse_args() {
         shift 2
         ;;
       --sdr)
+        SDR_TYPE_SPECIFIED=true
+        case "$2" in rtlsdr|airspy|sdrplay) ;; *) err "Unknown SDR type."; exit 2 ;; esac
         SELECTED_SDR="$2"
         shift 2
         ;;
       --method)
+        METHOD_SPECIFIED=true
+        case "$2" in binary|docker|package|source) ;; *) err "Unknown install method."; exit 2 ;; esac
         SELECTED_METHOD="$2"
         shift 2
         ;;
@@ -8224,13 +9894,23 @@ parse_args() {
         shift
         ;;
       --set)
-        case "${2:-}" in
-          *.*=*) APP_SET[${2%%=*}]="${2#*=}" ;;
-          *) err "--set takes app.SETTING=value, for example --set tar1090.BEASTHOST=192.168.1.20"; exit 1 ;;
-        esac
+        if [[ ! "$2" =~ ^[a-z0-9-]+\.[A-Z0-9_]+= || "$2" == *$'\n'* || "$2" == *$'\r'* ]]; then
+          err "--set takes one line in the form app.SETTING=value, for example --set tar1090.BEASTHOST=192.168.1.20"; exit 1
+        fi
+        APP_SET[${2%%=*}]="${2#*=}"
         shift 2
         ;;
       apps|list-apps)   COMMAND=apps; shift ;;
+      catalog)
+        COMMAND=catalog; shift
+        case "${1:-}" in check|list) CATALOG_ACTION="$1"; shift ;; esac ;;
+      --json) JSON_OUTPUT=true; shift ;;
+      feeds) COMMAND=feeds; shift ;;
+      --feeds) [ -z "$FEEDS_ARG" ] || { err "Use a single --feeds list."; exit 2; }; FEEDS_ARG="$2"; shift 2 ;;
+      --station-uuid) STATION_UUID="$2"; shift 2 ;;
+      --transport) FEED_TRANSPORT="$2"; FEED_TRANSPORT_SET=true; shift 2 ;;
+      plan|--dry-run) PLAN_ONLY=true; shift ;;
+      reconfigure) RECONFIGURE=true; shift ;;
       detect)           COMMAND=detect; shift ;;
       --no-service)
         CREATE_SERVICE=false
@@ -8277,7 +9957,7 @@ parse_args() {
       --no-sign-in)     SIGNIN_MODE=no; shift ;;
       --report)         REPORT_MODE=yes; shift ;;
       --no-report)      REPORT_MODE=no; shift ;;
-      --modes)          XNG_MODES_ARG="$2"; WANT_XNG=true; shift 2 ;;
+      --modes)          XNG_MODES_ARG="${XNG_MODES_ARG:+$XNG_MODES_ARG,}$2"; WANT_XNG=true; shift 2 ;;
       --airband)        XNG_AIRBAND_ARG="$2"; WANT_XNG=true; shift 2 ;;
       --app-method|--apps-method)
         case "${2:-}" in native|docker|auto) APP_METHOD="$2" ;; *) err "--app-method: native, docker or auto"; exit 1 ;; esac
@@ -8510,7 +10190,11 @@ tui_confirm_install() {
     echo -e "  ${BOLD}Region:${RESET}    ${SELECTED_REGION}"
     echo -e "  ${BOLD}SDR:${RESET}       ${SELECTED_SDR}"
     if [ "$SELECTED_SDR" = "rtlsdr" ] && [ -n "$SDR_DEVICE" ]; then
-      echo -e "  ${BOLD}Device:${RESET}    RTL-SDR $(sdr_device_label)"
+      local decoder
+      for decoder in "${SELECTED_DECODERS[@]}"; do
+        select_decoder_sdr "$decoder"
+        echo -e "  ${BOLD}${decoder}:${RESET}    RTL-SDR $(sdr_device_label)"
+      done
     fi
   fi
   if [ "$WANT_ADSB" = true ]; then
@@ -8642,6 +10326,10 @@ tui_flow() {
 
   # What to set up
   tui_select_setup
+  if [ "$WANT_XNG" = true ]; then
+    load_station_identity
+    validate_station_identity || exit 2
+  fi
   REPORT_ARMED=true
 
   plan_apps
@@ -8663,6 +10351,7 @@ tui_flow() {
   fi
 
   # Confirmation
+  sdr_advisories
   tui_confirm_install
 
   # Install
@@ -8672,6 +10361,7 @@ tui_flow() {
   fi
 
   for decoder in "${SELECTED_DECODERS[@]}"; do
+    select_decoder_sdr "$decoder"
     report_step "decoder-${SELECTED_METHOD}"
     case "$SELECTED_METHOD" in
       source)  install_from_source "$decoder" ;;
@@ -8681,8 +10371,8 @@ tui_flow() {
     esac
 
     report_step service
-    save_config "$decoder"
     tui_post_install "$decoder"
+    save_config "$decoder"
   done
 
   [ "$WANT_XNG" = true ] && { setup_xng_station || exit 1; }
@@ -8696,7 +10386,7 @@ tui_flow() {
 
   [ "$WANT_XNG" = true ] && setup_auto_update
 
-  [ "$WANT_XNG" = true ] && verify_xng_station
+  if [ "$WANT_XNG" = true ] && [ "$XNG_READY" = false ]; then verify_xng_station; fi
 
   [ "$WANT_XNG" = true ] && xng_summary
   apps_summary
@@ -8725,20 +10415,52 @@ closing_message() {
 
 main() {
   if [ -t 0 ]; then IS_TTY=true; else IS_TTY=false; fi
-  trap 'installer_exit $?; rm -rf "$BUILD_DIR"' EXIT
+  trap 'rc=$?; rollback_station || true; installer_exit "$rc"; if [ "${KEEP_BUILD_DIR:-false}" != true ]; then rm -rf "$BUILD_DIR"; fi' EXIT
 
   parse_args "$@"
+  if [ "$PLAN_ONLY" = true ]; then
+    if [ -n "$COMMAND" ] || [ -n "$TOKEN" ]; then err "Use plan with setup choices or reconfigure only."; exit 2; fi
+    AUTO_YES=true; IS_TTY=false; REPORT_MODE=no
+    # A preview must never stop to request administrator credentials.
+    if [ "$(id -u)" != 0 ]; then sudo() { command sudo -n "$@"; }; fi
+  fi
+  if [ "$JSON_OUTPUT" = true ] && [ "$COMMAND" != catalog ]; then err "--json is for catalog [check]."; exit 2; fi
+  if [ "$RECONFIGURE" = true ]; then
+    [ -z "$COMMAND" ] && [ -z "$TOKEN" ] || { err "Use reconfigure with setup choices only."; exit 2; }
+    if [ ${#SELECTED_APPS[@]} -eq 0 ] && [ ${#SELECTED_DECODERS[@]} -eq 0 ]; then WANT_XNG=true; fi
+    KEEP_OLD_DECODERS=true
+  fi
+  if [ -n "$COMMAND" ] && { [ -n "$STATION_UUID" ] || [ "$FEED_TRANSPORT_SET" = true ]; }; then
+    err "Set station UUID and transport during setup or reconfigure."; exit 2
+  fi
+  if [ "$WANT_XNG" = true ] || { [ "$COMMAND" = update ] && [ ${#SELECTED_APPS[@]} -eq 0 ] && [ ${#SELECTED_DECODERS[@]} -eq 0 ]; }; then
+    load_station_identity
+  fi
+  if [ -n "$XNG_VERSION" ] && ! valid_release "$XNG_VERSION"; then err "Expected an xng release like 0.43.2."; exit 2; fi
+  validate_station_identity || exit 2
+  if [ -n "$ADSB_LAT$ADSB_LON" ] && { ! valid_coord "$ADSB_LAT" 90 || ! valid_coord "$ADSB_LON" 180; }; then
+    err "Provide both --lat and --lon in decimal degrees."; exit 2
+  fi
   if [ "$WANT_XNG" = true ] && [ ${#SELECTED_DECODERS[@]} -gt 0 ]; then
     err "xng decodes ACARS, VDL2 and HFDL itself, and both would want the same SDRs."
     err "Pick xng or ${SELECTED_DECODERS[*]}, not both."
     exit 1
   fi
   detect_platform
+  prepare_client_command
+  if [ -n "$FEEDS_ARG" ] || [ -n "${APP_SET[ais-catcher.MARINETRAFFIC]:-}${APP_SET[ais-catcher.VESSELFINDER]:-}${APP_SET[ais-catcher.AISHUB]:-}" ]; then
+    [ -z "$COMMAND" ] && [ -z "$TOKEN" ] || { err "--feeds requires setup choices."; exit 2; }
+    plan_feeds
+  fi
+  if [ "$PLAN_ONLY" = true ] && [ "$WANT_XNG" = false ] && [ "$WANT_ADSB" = false ] &&
+     [ ${#SELECTED_DECODERS[@]} -eq 0 ] && [ ${#SELECTED_APPS[@]} -eq 0 ]; then
+    err "Name what to plan, for example: installer plan xng"; exit 2
+  fi
   # Removing xng and turning auto-update off are local; everything else downloads
   case "$COMMAND" in
-    uninstall|detect|apps|removeapps) ;;
+    uninstall|detect|apps|removeapps|catalog|feeds) ;;
     autoupdate) if [ "$AUTO_UPDATE" = yes ]; then ensure_curl; fi ;;
-    *) ensure_curl ;;
+    *) if [ "$PLAN_ONLY" = false ]; then ensure_curl; fi ;;
   esac
   if [ -n "$COMMAND" ]; then
     run_command
@@ -8773,11 +10495,13 @@ main() {
     fi
 
     check_existing_setup
+    check_sdr_for_decoders
 
     install_base_deps
     mkdir -p "$BUILD_DIR"
 
     for decoder in "${SELECTED_DECODERS[@]}"; do
+      select_decoder_sdr "$decoder"
       report_step "decoder-${SELECTED_METHOD}"
       case "$SELECTED_METHOD" in
         source)  install_from_source "$decoder" ;;
@@ -8787,8 +10511,6 @@ main() {
       esac
 
       report_step service
-      save_config "$decoder"
-
       api_report_status "configuring" "Configuring ${decoder}" 80
       show_run_command "$decoder"
 
@@ -8805,6 +10527,7 @@ main() {
           api_report_status "feeding" "${decoder} is feeding" 95
         fi
       fi
+      save_config "$decoder"
     done
 
     install_manager_script
@@ -8826,11 +10549,13 @@ main() {
       SELECTED_REGION=$(detect_region_from_timezone)
     fi
 
-    REPORT_ARMED=true
+    REPORT_ARMED=$([ "$PLAN_ONLY" = true ] && echo false || echo true)
     check_existing_setup
     plan_apps
     [ "$WANT_XNG" = true ] && plan_xng_station
     [ ${#SELECTED_DECODERS[@]} -gt 0 ] && check_sdr_for_decoders
+    if [ -n "$FEEDS_ARG" ]; then validate_feed_sources; fi
+    sdr_advisories
     if [ "$WANT_ADSB" = true ]; then
       [ -z "$ADSB_LAT" ] && ADSB_LAT="$STATION_LAT"
       [ -z "$ADSB_LON" ] && ADSB_LON="$STATION_LON"
@@ -8842,6 +10567,18 @@ main() {
       xng_plan_lines
     fi
     apps_plan_lines
+    if [ -n "$FEEDS_ARG" ]; then printf '  Feeds:       %s\n' "$FEEDS_ARG"; fi
+    if [ "$PLAN_ONLY" = true ]; then
+      if [ "$WANT_XNG" = true ]; then
+        prepare_station_config "$BUILD_DIR/preview.toml" || exit 1
+      fi
+      if [ ${#SELECTED_DECODERS[@]} -gt 0 ]; then
+        printf '  Decoders:    %s (%s)\n' "${SELECTED_DECODERS[*]}" "$SELECTED_METHOD"
+      fi
+      if [ "$WANT_ADSB" = true ]; then echo "  ADS-B:       Airplanes.Live${PLANEWATCH_KEY:+ and Plane Watch}"; fi
+      ok "Plan only. Nothing installed, restarted or registered."
+      exit 0
+    fi
 
     if [ "$AUTO_YES" = false ]; then
       local what=("${SELECTED_DECODERS[@]}")
@@ -8862,6 +10599,7 @@ main() {
     fi
 
     for decoder in "${SELECTED_DECODERS[@]}"; do
+      select_decoder_sdr "$decoder"
       report_step "decoder-${SELECTED_METHOD}"
       case "$SELECTED_METHOD" in
         source)  install_from_source "$decoder" ;;
@@ -8871,8 +10609,8 @@ main() {
       esac
 
       report_step service
-      save_config "$decoder"
       cli_post_install "$decoder"
+      save_config "$decoder"
     done
 
     [ "$WANT_XNG" = true ] && { setup_xng_station || exit 1; }
@@ -8886,7 +10624,7 @@ main() {
 
     [ "$WANT_XNG" = true ] && setup_auto_update
 
-    [ "$WANT_XNG" = true ] && verify_xng_station
+    if [ "$WANT_XNG" = true ] && [ "$XNG_READY" = false ]; then verify_xng_station; fi
 
     [ "$WANT_XNG" = true ] && xng_summary
     apps_summary

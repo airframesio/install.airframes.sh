@@ -4,15 +4,18 @@
 # lines that run.sh checks. Usage: scenario.sh <name>
 set -u
 T=/t/tests/e2e
-export INSTALLER=/t/installer AIRFRAMES_SYSFS_USB=/tmp/usb AIRFRAMES_NO_TTY=1 TZ=America/Los_Angeles
+export AIRFRAMES_APP_SETTLE=0 INSTALLER=/t/installer AIRFRAMES_SYSFS_USB=/tmp/usb AIRFRAMES_NO_TTY=1 TZ=America/Los_Angeles
 mkdir -p /usr/local/bin /tmp/fake /tmp/usb /run/systemd/system
 install -m 755 "$T/fakecurl.py" /usr/local/bin/curl
 
-# Two RTL-SDRs
-for i in 1 2; do
+# Two RTL-SDRs by default. Scenarios with more radio owners add their own.
+add_rtl() {
+  local i="$1" d
   d=/tmp/usb/1-1.$i; mkdir -p $d
   echo 0bda > $d/idVendor; echo 2838 > $d/idProduct; echo "0000000$i" > $d/serial
-done
+}
+add_rtl 1
+add_rtl 2
 # Stubs: packages, docker, systemd, logs, USB listing
 printf '#!/bin/sh\necho "[stub] apt-get $*" >&2\n' > /usr/local/bin/apt-get
 printf '#!/bin/sh\nexit 1\n' > /usr/local/bin/apt-cache
@@ -89,6 +92,12 @@ fake_release() {
 fake_release 0.23.1
 export XNG_LATEST=v0.23.1
 
+# These two scenarios deliberately simulate a permanently failed service.
+case "$1" in
+  failed|report-not-running)
+    printf '#!/bin/sh\nexit 0\n' > /usr/local/bin/sleep
+    chmod +x /usr/local/bin/sleep ;;
+esac
 
 # Decoders set up the old way: systemd units like the old installer's, and
 # containers like sdr-enthusiasts' and AIS-catcher's
@@ -110,7 +119,7 @@ I='bash -s --'
 run() { echo "\$ installer $*"; bash -s -- "$@" < "$INSTALLER" 2>&1; echo "EXIT=$?"; }
 check() { if eval "$2"; then echo "ASSERT ok   $1"; else echo "ASSERT FAIL $1"; fi; }
 TOML=/etc/xng/station.toml
-TUI=/t/tui/target/x86_64-unknown-linux-musl/release/airframes-installer-tui
+TUI=${TUI_TEST_BIN:-/t/tui/target/x86_64-unknown-linux-musl/release/airframes-installer-tui}
 REQ=/tmp/fakeapi/requests.log
 
 case "$1" in
@@ -126,12 +135,17 @@ case "$1" in
     check "no auto-update unasked" '[ ! -e /etc/systemd/system/airframes-xng-update.timer ]'
     ;;
   signin)
+    fake_release 0.43.2
+    export XNG_LATEST=v0.43.2 XNG_SUMS=good
     out=$(run -y xng --sign-in --lat 38.68 --lon -120.99 --modes 00000001=acars,00000002=airband --airband nearest); echo "$out"
     check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
     check "code shown" 'echo "$out" | grep -q "WDJB-MJHT"'
     check "atc.json 0600" '[ "$(stat -c %a /etc/xng/atc.json)" = 600 ]'
     check "refresh token saved" 'grep -q "ref-abc" /etc/xng/atc.json'
     check "station registered" 'grep -q "POST https://api.airframes.io/feeder/station .*Bearer acc-xyz" $REQ'
+    check "server UUID bound to unsuffixed station" 'grep -q "^station-uuid = \"57d0d635-68a8-4af2-b580-69e79a9be9a6\"" $TOML && grep -q "^auto-suffix = false" $TOML'
+    check "xng gateway" 'grep -q "^transport = \"quic\"" $TOML'
+    check "native state persists" 'grep -q "^Environment=XNG_STATE_DIR=/etc/xng$" /etc/systemd/system/xng-station.service'
     check "airband atc output" 'grep -q "^\[outputs.airband.atc\]" $TOML'
     check "airband channels" 'grep -q "^\[\[session.airband.channel\]\]" $TOML'
     id=$(sed -n 's/^station-id *= *"\(.*\)"/\1/p' $TOML)
@@ -142,6 +156,7 @@ case "$1" in
     check "no QR without qrencode" '! echo "$out" | grep -q "scan this"'
     out=$(run status); echo "$out"
     check "status links page" 'echo "$out" | grep -q "Page:     https://app.airframes.io/stations/$id$"'
+    check "status reports actual gateway transport" 'echo "$out" | grep -q "Gateway:  connected over TLS/TCP"'
     ;;
   qr)
     cp /tmp/fake/qrencode /usr/local/bin/qrencode
@@ -202,10 +217,30 @@ case "$1" in
     ;;
   update)
     run -y xng --no-sign-in --modes 00000001=acars,00000002=vdl2 >/dev/null
+    out=$(run plan reconfigure --modes 0=ais:vdes,1=off); echo "$out"
+    check "old version rejects shared modes in preview" 'echo "$out" | grep -q "requires xng 0.31.0"'
     fake_release 0.23.3
     out=$(XNG_LATEST=v0.23.3 run -y update); echo "$out"
     check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
     check "new binary" '[ "$(/usr/local/bin/xng --version)" = "xng 0.23.3" ]'
+    ;;
+  reconfigure)
+    fake_release 0.43.2
+    export XNG_LATEST=v0.43.2 XNG_SUMS=good
+    uuid=9362aec0-fad4-4b3e-b14d-f8d56f93c45f
+    out=$(run plan xng --station-id LAB --station-uuid "$uuid" --modes 0=ais:vdes,1=off --sign-in --report); echo "$out"
+    check "plan does not install or sign in" 'echo "$out" | grep -qx "EXIT=0" && [ ! -e $TOML ] && [ ! -e /tmp/fakeapi/report.json ] && [ ! -e /etc/xng/atc.json ] && [ ! -e /usr/local/bin/xng ]'
+    out=$(run -y xng --station-id LAB --station-uuid "$uuid" --modes 0=ais:vdes,1=off --transport quic); echo "$out"
+    check "installed two modes on one SDR" 'echo "$out" | grep -qx "EXIT=0" && [ "$(grep -c "^sdr = .*serial=00000001" $TOML)" = 2 ]'
+    echo 'gain = 17.0' >> "$TOML"
+    chmod 600 "$TOML"
+    cp "$TOML" /tmp/prior
+    out=$(run -y reconfigure --modes 1=acars@131.55+131.725 --station-id RENAMED); echo "$out"
+    check "configuration saved" 'echo "$out" | grep -qx "EXIT=0" && cmp /tmp/prior /opt/airframes/config/station.toml.previous'
+    check "private permissions kept" '[ "$(stat -c %a $TOML)" = 600 ]'
+    check "settings retained across rename" 'grep -q "$uuid" $TOML && grep -q RENAMED $TOML && grep -q quic-only $TOML && grep -q "gain = 17.0" $TOML && [ "$(grep -c "^sdr =" $TOML)" = 3 ]'
+    out=$(run detect)
+    check "recovered choices" 'echo "$out" | grep -qx "modes=00000001=ais:vdes,00000002=acars@131.55+131.725"'
     ;;
   update-fails)
     run -y xng --no-sign-in --modes 00000001=acars,00000002=vdl2 >/dev/null
@@ -214,7 +249,7 @@ case "$1" in
     check "exit 1" 'echo "$out" | grep -q "^EXIT=1"'
     check "old binary kept" '[ "$(/usr/local/bin/xng --version)" = "xng 0.23.1" ]'
     check "unit kept" '[ -f /etc/systemd/system/xng-station.service ]'
-    check "old xng started again" 'grep -q "start xng-station" /tmp/fake/systemctl.log'
+    check "old xng was never stopped" '! grep -q "^stop xng-station" /tmp/fake/systemctl.log && grep -qx active /tmp/fake/svc'
     ;;
   auto-update)
     out=$(run -y xng --no-sign-in --auto-update --modes 00000001=acars,00000002=vdl2); echo "$out"
@@ -445,7 +480,7 @@ Y
     check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
     check "report sent" '[ "$(wc -l < $R)" = 1 ]'
     check "success" 'grep -q "\"outcome\":\"success\"" $R && grep -q "\"failed_step\":\"\"" $R'
-    check "versions" 'grep -q "\"installer_version\":\"4.2.0\"" $R && grep -q "\"xng_version\":\"0.23.1\"" $R'
+    check "versions" 'grep -q "\"installer_version\":\"5.0.0\"" $R && grep -q "\"xng_version\":\"0.23.1\"" $R'
     expected_arch=$(dpkg --print-architecture)
     case "$expected_arch" in armhf|armel) expected_arch=armv7 ;; i386) expected_arch=386 ;; esac
     check "system" 'grep -q "\"os\":\"linux\",\"distro\":\"debian\",\"arch\":\"$expected_arch\"" $R'
@@ -513,16 +548,44 @@ Y
     check "removed" 'echo "$out" | grep -q "tar1090 removed" && [ ! -e $E/tar1090 ] && [ ! -e /tmp/fake/docker/airframes-tar1090.json ]'
     check "the other app stays" '[ -e /tmp/fake/docker/airframes-acarshub.json ]'
     ;;
+  classic-upgrade)
+    out=$(run -y dumpvdl2 --method docker --device 00000002 --station-id 'West "Gate"' --freq '136.65 136.975' --no-service); echo "$out"
+    profile=/opt/airframes/config/dumpvdl2.json
+    yml=/opt/airframes/config/dumpvdl2/docker-compose.yml
+    check "manual setup" 'echo "$out" | grep -qx "EXIT=0" && [ -f "$profile" ] && [ -f "$yml" ]'
+    cp "$yml" /tmp/old-compose
+    out=$(run detect)
+    check "saved profile discovered" 'echo "$out" | grep -qx "app_profile=dumpvdl2"'
+    out=$(run -y update dumpvdl2); echo "$out"
+    check "reapplies settings" 'echo "$out" | grep -qx "EXIT=0" && cmp /tmp/old-compose "$yml"'
+    check "manual stays manual" '! grep -q "compose up" /tmp/fake/docker.log'
+    check "serial and frequencies preserved" 'grep -q 00000002 "$yml" && grep -q "136650000 136975000" "$yml"'
+    out=$(run -y reconfigure dumpvdl2 --freq 136.975); echo "$out"
+    check "edits frequency" 'echo "$out" | grep -qx "EXIT=0" && grep -q 136975000 "$yml" && ! grep -q 136650000 "$yml"'
+    ;;
+  app-upgrade)
+    E=/opt/airframes/config/apps/ais-catcher
+    out=$(run -y --app-method docker ais-catcher --feeds aishub --set ais-catcher.AISHUB=receiver.example:10110); echo "$out"
+    check "saved privately" 'echo "$out" | grep -qx "EXIT=0" && [ "$(stat -c %a "$E/profile")" = 600 ]'
+    cp "$E/profile" /tmp/saved-profile
+    out=$(run -y update ais-catcher); echo "$out"
+    check "updated with existing routes" 'echo "$out" | grep -qx "EXIT=0" && grep "run -d --name airframes-ais-catcher " /tmp/fake/docker.log | tail -1 | grep -q -- "-u receiver.example 10110$"'
+    out=$(DOCKER_RUN_STOPS=1 run -y reconfigure ais-catcher --feeds none); echo "$out"
+    check "restored existing container on failure" 'echo "$out" | grep -qx "EXIT=1" && grep -qx "start airframes-ais-catcher" /tmp/fake/docker.log && cmp "$E/profile" /tmp/saved-profile'
+    out=$(run -y reconfigure ais-catcher --feeds none); echo "$out"
+    check "explicit removal" 'echo "$out" | grep -qx "EXIT=0" && ! grep -q receiver.example "$E/profile"'
+    ;;
   apps-sdr)
-    # xng and an app that needs an SDR: the app gets the last one, xng leaves it alone
+    # The app gets the last SDR, xng leaves both app radios alone.
+    add_rtl 3
     out=$(run -y --app-method docker xng --no-sign-in ais-catcher rtl-433 --set rtl-433.RTL_433_SERIAL=00000001); echo "$out"
     L=/tmp/fake/docker.log
     check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
     check "rtl_433 on the named SDR" 'grep "name airframes-rtl-433" $L | grep -q -- "-d :00000001 -F json$"'
-    check "AIS-Catcher on the other" 'grep "name airframes-ais-catcher" $L | grep -q -- "-d 00000002 -N 8100$"'
+    check "AIS-Catcher on the other" 'grep "name airframes-ais-catcher" $L | grep -q -- "-d 00000003 -N 8100$"'
     check "usb passed through" 'grep "name airframes-ais-catcher" $L | grep -q -- "-v /dev/bus/usb:/dev/bus/usb --device-cgroup-rule c 189:\* rwm"'
-    check "xng uses neither" '[ -e $TOML ] && ! grep -q "^\[\[session\]\]" $TOML'
-    check "plan says who has them" 'echo "$out" | grep -q "RTL-SDR 00000002: used by AIS-Catcher"'
+    check "xng uses only the spare" '[ "$(grep -c "^\[\[session\]\]" $TOML)" = 1 ] && grep -q "serial=00000002" $TOML'
+    check "plan says who has them" 'echo "$out" | grep -q "RTL-SDR 00000003: used by AIS-Catcher"'
     ;;
   apps-sonde)
     # radiosonde_auto_rx in Docker: a settings file, the host's network, and
@@ -562,7 +625,11 @@ Y
     check "same SDR for two apps refused" 'echo "$out" | grep -q "^EXIT=1" && echo "$out" | grep -q "were both given the SDR 00000001" && ! grep -q "^run " /tmp/fake/docker.log 2>/dev/null'
     out=$(run -y --app-method docker ais-catcher rtl-433 --set rtl-433.RTL_433_SERIAL=00000002); echo "$out"
     check "the named SDR is kept for its app" 'echo "$out" | grep -q "^EXIT=0" && grep "name airframes-ais-catcher" /tmp/fake/docker.log | grep -q -- "-d 00000001 -N 8100$" && grep "name airframes-rtl-433" /tmp/fake/docker.log | grep -q -- "-d :00000002 -F json$"'
+    out=$(run -y --app-method docker ultrafeeder); echo "$out"
+    check "installed apps keep their radios" 'echo "$out" | grep -q "^EXIT=1" && echo "$out" | grep -q "needs a free SDR" && ! grep -q "name airframes-ultrafeeder" /tmp/fake/docker.log'
     # xng's dashboard steps aside for an app that needs 8080
+    add_rtl 3
+    add_rtl 4
     out=$(run -y --app-method docker xng --no-sign-in ultrafeeder --lat 38.68 --lon -120.99); echo "$out"
     check "xng leaves 8080 to Ultrafeeder" 'echo "$out" | grep -q "^EXIT=0" && grep -q "8081" $TOML && grep -q "^run -d --name airframes-ultrafeeder .*-p 8080:80/tcp" /tmp/fake/docker.log'
     ;;
@@ -616,8 +683,9 @@ Y
     ;;
   apps-native)
     # Native is what -y means for the apps: services on this machine, no Docker
+    add_rtl 3
     L=/tmp/fake/docker.log; E=/opt/airframes/config/apps; U=/tmp/fake/upstream.log
-    out=$(run -y rtl-433 ais-catcher ultrafeeder --lat 38.68 --lon -120.99 --set rtl-433.RTL_433_SERIAL=00000001); echo "$out"
+    out=$(run -y rtl-433 ais-catcher ultrafeeder --lat 38.68 --lon -120.99 --set rtl-433.RTL_433_SERIAL=00000001 --set ultrafeeder.READSB_RTLSDR_DEVICE=00000003); echo "$out"
     check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
     check "Docker never touched" '! grep -q "^run \|^pull " $L 2>/dev/null'
     check "rtl_433 service on the named SDR" 'grep -q "^ExecStart=.*rtl_433 -d :00000001 -F json$" /etc/systemd/system/airframes-rtl-433.service'
@@ -625,6 +693,7 @@ Y
     check "AIS-Catcher from its own installer, on its own SDR" 'grep -q "aiscatcher-install --package" $U && grep -qx -- "-d 00000002" /etc/AIS-catcher/config.cmd && grep -qx -- "-N 8100" /etc/AIS-catcher/config.cmd'
     check "Ultrafeeder is readsb, the map and the graphs" 'grep -q "readsb-install.sh" $U && grep -q "graphs1090" $U && grep -q "38.68 -120.99" /tmp/fake/readsb-location'
     check "marked native" '[ "$(cat $E/rtl-433/method)" = native ] && [ "$(cat $E/ultrafeeder/method)" = native ]'
+    check "readsb has a dedicated serial" 'grep -qx 00000003 "$E/ultrafeeder/serial"'
     check "links shown" 'echo "$out" | grep -q "AIS-Catcher is running: http://.*:8100" && echo "$out" | grep -q "Ultrafeeder is running: http://.*/tar1090"'
     out=$(run apps); echo "$out"
     check "apps says how they run" 'echo "$out" | grep -q "rtl-433 .*running.*(native)" && echo "$out" | grep -q "acarshub .*Docker only"'
@@ -754,7 +823,7 @@ M
       'Choose what to set up' enter 'Sign in to Airframes' right 'Not now' end 'Install now' enter 'Finished' q -- bash $INSTALLER --no-intro; printf "\nEXIT=%s\n" $?)
     echo "$out" | tail -5
     check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
-    check "TUI downloaded and checked" 'grep -q "installer-v.*/airframes-installer-tui-linux-amd64" $REQ && grep -q "installer-v.*/SHA256SUMS" $REQ'
+    check "TUI downloaded and checked" 'grep -Eq "installer-v.*/airframes-installer-tui-linux-(amd64|arm64)" $REQ && grep -q "installer-v.*/SHA256SUMS" $REQ'
     check "machine shown" 'echo "$out" | grep -q "RTL-SDR 00000002"'
     check "station written" '[ "$(grep -c "^\[\[session\]\]" $TOML)" = 2 ]'
     check "no sign-in" '[ ! -e /etc/xng/atc.json ]'

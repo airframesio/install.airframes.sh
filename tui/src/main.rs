@@ -7,7 +7,11 @@ mod ansi;
 mod app;
 mod catalog;
 mod engine;
+mod feeds;
+#[cfg(test)]
+mod interaction_tests;
 mod intro;
+mod radio;
 mod theme;
 
 use app::App;
@@ -56,15 +60,7 @@ fn run(engine: engine::Engine, show_intro: bool) -> io::Result<i32> {
     let mut terminal = ratatui::init();
     let mut app = App::new(engine, VERSION);
 
-    // Look the machine over while the animation plays
-    let script = app.engine.script.clone();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        if let Ok(e) = engine::Engine::new(Some(script)) {
-            let _ = tx.send(e.detect());
-        }
-    });
-
+    let rx = start_scan(&app);
     let size = terminal.size()?;
     if show_intro && intro::Intro::fits(size.width, size.height) {
         let mut scene = intro::Intro::new(size.width, size.height);
@@ -87,16 +83,29 @@ fn run(engine: engine::Engine, show_intro: bool) -> io::Result<i32> {
             }
         }
     }
-    let det = rx.recv_timeout(Duration::from_secs(20)).unwrap_or_default();
+    let Some(det) = wait_for_scan(&mut terminal, rx)? else {
+        ratatui::restore();
+        return Ok(0);
+    };
     app.set_detect(det);
 
     while !app.quit {
+        if std::mem::take(&mut app.rescan) {
+            let Some(det) = wait_for_scan(&mut terminal, start_scan(&app))? else { break };
+            app.refresh(det);
+        }
         app.tick();
         terminal.draw(|f| app.draw(f))?;
-        if event::poll(Duration::from_millis(80))? {
+        let delay = if app.running() { 80 } else { 1000 };
+        if event::poll(Duration::from_millis(delay))? {
             if let Event::Key(k) = event::read()? {
                 if k.kind == KeyEventKind::Press {
-                    app.key(k);
+                    let size = terminal.size()?;
+                    if size.width >= 60 && size.height >= 16 {
+                        app.key(k);
+                    } else if !app.running() && matches!(k.code, event::KeyCode::Esc | event::KeyCode::Char('q')) {
+                        app.quit = true;
+                    }
                 }
             }
         }
@@ -116,4 +125,52 @@ fn run(engine: engine::Engine, show_intro: bool) -> io::Result<i32> {
     }
     ratatui::restore();
     Ok(app.result)
+}
+
+
+fn start_scan(app: &App) -> std::sync::mpsc::Receiver<engine::Detect> {
+    // Look the machine over while the animation plays
+    let script = app.engine.script.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        if let Ok(e) = engine::Engine::new(Some(script)) {
+            let _ = tx.send(e.detect());
+        }
+    });
+
+    rx
+}
+
+fn wait_for_scan(
+    terminal: &mut ratatui::DefaultTerminal,
+    rx: std::sync::mpsc::Receiver<engine::Detect>,
+) -> io::Result<Option<engine::Detect>> {
+    // Devices and existing services can take a few seconds to enumerate on
+    // a Pi. Keep the terminal responsive and never treat a failed scan as a
+    // clean machine: that could overwrite a returning operator's choices.
+    let started = Instant::now();
+    let det = loop {
+        match rx.recv_timeout(Duration::from_millis(120)) {
+            Ok(det) if !det.os.is_empty() => break det,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if started.elapsed().as_secs() < 30 => {}
+            _ => return Err(io::Error::other("Receiver scan failed. Run installer detect to check the system.")),
+        }
+        terminal.draw(|f| {
+            use ratatui::{layout::Alignment, style::Style, widgets::Paragraph};
+            let area = f.area();
+            let dots = ".".repeat((started.elapsed().as_millis() / 300 % 4) as usize);
+            let message = format!("{}AIRFRAMES    Checking USB radios and station settings{dots}\n\nEsc  Cancel", "\n".repeat((area.height / 2).saturating_sub(1) as usize));
+            f.render_widget(Paragraph::new(message).alignment(Alignment::Center).style(Style::default().fg(theme::cyan()).bg(theme::navy())), area);
+        })?;
+        if event::poll(Duration::ZERO)? {
+            if let Event::Key(k) = event::read()? {
+                use event::{KeyCode, KeyModifiers};
+                if matches!(k.code, KeyCode::Esc | KeyCode::Char('q'))
+                    || (k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL)) {
+                    return Ok(None);
+                }
+            }
+        }
+    };
+    Ok(Some(det))
 }

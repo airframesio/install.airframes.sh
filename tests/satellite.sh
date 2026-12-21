@@ -105,6 +105,9 @@ mkdir "$BUILD_DIR/bin"
 cat >"$BUILD_DIR/bin/mock" <<'EOF'
 #!/bin/bash
 echo "$0 $*" >> "$LOG"
+# The real publisher stays up until the decoder exits. Otherwise wait -n
+# can kill the mock decoder before its argument check has been recorded.
+if [ "${0##*/}" = aero-publish ]; then exec sleep 10; fi
 EOF
 chmod +x "$BUILD_DIR/bin/mock"
 for cmd in inmarsat-sniffer iridium-sniffer aero-publish aero-decode iridium-extractor iridium-parser iridium-toolkit iridium-acars-to-airframes; do
