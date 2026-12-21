@@ -1,0 +1,38 @@
+name: Satellite clients
+
+# Source builds are expensive. Opt in with [test-satellite] or run manually.
+on:
+  workflow_dispatch:
+  push:
+    paths: ['installer', '.github/workflows/satellite-clients.yml', 'tests/live/satellite.sh']
+
+permissions:
+  contents: read
+
+jobs:
+  docker:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[test-satellite]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        client: [jaero, sdrreceiver, aero-cli, iridium-sniffer, gr-iridium, iridium-toolkit, inmarsat-sniffer]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build, launch offline and uninstall
+        run: bash tests/live/satellite.sh "${{ matrix.client }}"
+  integration:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[test-satellite]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash tests/satellite.sh
+      - run: tests/e2e/run.sh apps-satellite apps-xng apps-clash modes
+      - run: cargo test --locked --manifest-path tui/Cargo.toml
+      - run: python3 tests/site_metadata_test.py

@@ -1,0 +1,2 @@
+FROM python:3.11-slim-bookworm
+RUN apt-get update -qq && apt-get install -qq -y --no-install-recommends libairspy0 libairspyhf1 libsoapysdr0.8 librtlsdr0 soapysdr0.8-module-rtlsdr curl procps sudo > /tmp/packages && rm -rf /var/lib/apt/lists/*

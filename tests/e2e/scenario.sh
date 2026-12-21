@@ -4,15 +4,18 @@
 # lines that run.sh checks. Usage: scenario.sh <name>
 set -u
 T=/t/tests/e2e
-export INSTALLER=/t/installer AIRFRAMES_SYSFS_USB=/tmp/usb AIRFRAMES_NO_TTY=1 TZ=America/Los_Angeles
+export AIRFRAMES_APP_SETTLE=0 INSTALLER=/t/installer AIRFRAMES_SYSFS_USB=/tmp/usb AIRFRAMES_NO_TTY=1 TZ=America/Los_Angeles
 mkdir -p /usr/local/bin /tmp/fake /tmp/usb /run/systemd/system
 install -m 755 "$T/fakecurl.py" /usr/local/bin/curl
 
-# Two RTL-SDRs
-for i in 1 2; do
+# Two RTL-SDRs by default. Scenarios with more radio owners add their own.
+add_rtl() {
+  local i="$1" d
   d=/tmp/usb/1-1.$i; mkdir -p $d
   echo 0bda > $d/idVendor; echo 2838 > $d/idProduct; echo "0000000$i" > $d/serial
-done
+}
+add_rtl 1
+add_rtl 2
 # Stubs: packages, docker, systemd, logs, USB listing
 printf '#!/bin/sh\necho "[stub] apt-get $*" >&2\n' > /usr/local/bin/apt-get
 printf '#!/bin/sh\nexit 1\n' > /usr/local/bin/apt-cache
@@ -89,6 +92,12 @@ fake_release() {
 fake_release 0.23.1
 export XNG_LATEST=v0.23.1
 
+# These scenarios deliberately simulate a permanently failed service.
+case "$1" in
+  failed|report-not-running|migration-failure)
+    printf '#!/bin/sh\nexit 0\n' > /usr/local/bin/sleep
+    chmod +x /usr/local/bin/sleep ;;
+esac
 
 # Decoders set up the old way: systemd units like the old installer's, and
 # containers like sdr-enthusiasts' and AIS-catcher's
@@ -110,7 +119,7 @@ I='bash -s --'
 run() { echo "\$ installer $*"; bash -s -- "$@" < "$INSTALLER" 2>&1; echo "EXIT=$?"; }
 check() { if eval "$2"; then echo "ASSERT ok   $1"; else echo "ASSERT FAIL $1"; fi; }
 TOML=/etc/xng/station.toml
-TUI=/t/tui/target/x86_64-unknown-linux-musl/release/airframes-installer-tui
+TUI=${TUI_TEST_BIN:-/t/tui/target/x86_64-unknown-linux-musl/release/airframes-installer-tui}
 REQ=/tmp/fakeapi/requests.log
 
 case "$1" in
@@ -126,12 +135,17 @@ case "$1" in
     check "no auto-update unasked" '[ ! -e /etc/systemd/system/airframes-xng-update.timer ]'
     ;;
   signin)
+    fake_release 0.43.2
+    export XNG_LATEST=v0.43.2 XNG_SUMS=good
     out=$(run -y xng --sign-in --lat 38.68 --lon -120.99 --modes 00000001=acars,00000002=airband --airband nearest); echo "$out"
     check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
     check "code shown" 'echo "$out" | grep -q "WDJB-MJHT"'
     check "atc.json 0600" '[ "$(stat -c %a /etc/xng/atc.json)" = 600 ]'
     check "refresh token saved" 'grep -q "ref-abc" /etc/xng/atc.json'
     check "station registered" 'grep -q "POST https://api.airframes.io/feeder/station .*Bearer acc-xyz" $REQ'
+    check "server UUID bound to unsuffixed station" 'grep -q "^station-uuid = \"57d0d635-68a8-4af2-b580-69e79a9be9a6\"" $TOML && grep -q "^auto-suffix = false" $TOML'
+    check "xng gateway" 'grep -q "^transport = \"quic\"" $TOML'
+    check "native state persists" 'grep -q "^Environment=XNG_STATE_DIR=/etc/xng$" /etc/systemd/system/xng-station.service'
     check "airband atc output" 'grep -q "^\[outputs.airband.atc\]" $TOML'
     check "airband channels" 'grep -q "^\[\[session.airband.channel\]\]" $TOML'
     id=$(sed -n 's/^station-id *= *"\(.*\)"/\1/p' $TOML)
@@ -142,6 +156,9 @@ case "$1" in
     check "no QR without qrencode" '! echo "$out" | grep -q "scan this"'
     out=$(run status); echo "$out"
     check "status links page" 'echo "$out" | grep -q "Page:     https://app.airframes.io/stations/$id$"'
+    check "status reports actual gateway transport" 'echo "$out" | grep -q "Gateway:  connected over TLS/TCP"'
+    out=$(run -y sign-in --station-id SAME-STATION); echo "$out"
+    check "sign-in rename preserves station UUID" 'echo "$out" | grep -qx "EXIT=0" && grep -q "^station-id = \"SAME-STATION\"" $TOML && grep -q "^station-uuid = \"57d0d635-68a8-4af2-b580-69e79a9be9a6\"" $TOML'
     ;;
   qr)
     cp /tmp/fake/qrencode /usr/local/bin/qrencode
@@ -202,10 +219,30 @@ case "$1" in
     ;;
   update)
     run -y xng --no-sign-in --modes 00000001=acars,00000002=vdl2 >/dev/null
+    out=$(run plan reconfigure --modes 0=ais:vdes,1=off); echo "$out"
+    check "old version rejects shared modes in preview" 'echo "$out" | grep -q "requires xng 0.31.0"'
     fake_release 0.23.3
     out=$(XNG_LATEST=v0.23.3 run -y update); echo "$out"
     check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
     check "new binary" '[ "$(/usr/local/bin/xng --version)" = "xng 0.23.3" ]'
+    ;;
+  reconfigure)
+    fake_release 0.43.2
+    export XNG_LATEST=v0.43.2 XNG_SUMS=good
+    uuid=9362aec0-fad4-4b3e-b14d-f8d56f93c45f
+    out=$(run plan xng --station-id LAB --station-uuid "$uuid" --modes 0=ais:vdes,1=off --sign-in --report); echo "$out"
+    check "plan does not install or sign in" 'echo "$out" | grep -qx "EXIT=0" && [ ! -e $TOML ] && [ ! -e /tmp/fakeapi/report.json ] && [ ! -e /etc/xng/atc.json ] && [ ! -e /usr/local/bin/xng ]'
+    out=$(run -y xng --station-id LAB --station-uuid "$uuid" --modes 0=ais:vdes,1=off --transport quic); echo "$out"
+    check "installed two modes on one SDR" 'echo "$out" | grep -qx "EXIT=0" && [ "$(grep -c "^sdr = .*serial=00000001" $TOML)" = 2 ]'
+    echo 'gain = 17.0' >> "$TOML"
+    chmod 600 "$TOML"
+    cp "$TOML" /tmp/prior
+    out=$(run -y reconfigure --modes 1=acars@131.55+131.725 --station-id RENAMED); echo "$out"
+    check "configuration saved" 'echo "$out" | grep -qx "EXIT=0" && cmp /tmp/prior /opt/airframes/config/station.toml.previous'
+    check "private permissions kept" '[ "$(stat -c %a $TOML)" = 600 ]'
+    check "settings retained across rename" 'grep -q "$uuid" $TOML && grep -q RENAMED $TOML && grep -q quic-only $TOML && grep -q "gain = 17.0" $TOML && [ "$(grep -c "^sdr =" $TOML)" = 3 ]'
+    out=$(run detect)
+    check "recovered choices" 'echo "$out" | grep -qx "modes=00000001=ais:vdes,00000002=acars@131.55+131.725"'
     ;;
   update-fails)
     run -y xng --no-sign-in --modes 00000001=acars,00000002=vdl2 >/dev/null
@@ -214,7 +251,7 @@ case "$1" in
     check "exit 1" 'echo "$out" | grep -q "^EXIT=1"'
     check "old binary kept" '[ "$(/usr/local/bin/xng --version)" = "xng 0.23.1" ]'
     check "unit kept" '[ -f /etc/systemd/system/xng-station.service ]'
-    check "old xng started again" 'grep -q "start xng-station" /tmp/fake/systemctl.log'
+    check "old xng was never stopped" '! grep -q "^stop xng-station" /tmp/fake/systemctl.log && grep -qx active /tmp/fake/svc'
     ;;
   auto-update)
     out=$(run -y xng --no-sign-in --auto-update --modes 00000001=acars,00000002=vdl2); echo "$out"
@@ -346,6 +383,14 @@ case "$1" in
     check "exit 1" 'echo "$out" | grep -q "^EXIT=1"'
     check "no station" 'echo "$out" | grep -q "No xng station here yet"'
     ;;
+  migration-failure)
+    old_unit airframes-acarsdec "acarsdec -v -o 4 -g 42 -i KE-KSEA-ACARS1 -j feed.airframes.io:5550 -r 1 131.550 131.725 130.025"
+    echo failed > /tmp/fake/svc.next; rm -f /tmp/fake/state.json
+    out=$(run --non-interactive --json xng --no-sign-in --no-report); echo "$out"
+    check "unhealthy activation exits with 4" 'echo "$out" | grep -qx "EXIT=4" && echo "$out" | grep -q "unhealthy"'
+    check "stopped classic decoder was restored" 'grep -q "^disable --now airframes-acarsdec" /tmp/fake/systemctl.log && [ -e /tmp/fake/enabled-airframes-acarsdec ] && [ -e /tmp/fake/active-airframes-acarsdec ]'
+    check "aborted migration leaves no stale state" '[ ! -e "$OLDF" ] && [ ! -e "$TOML" ]'
+    ;;
   migrate-systemd)
     # The old installer's units: acarsdec on RTL-SDR 1 (by index), dumpvdl2 by serial
     old_unit airframes-acarsdec "acarsdec -v -o 4 -g 42 -i KE-KSEA-ACARS1 -j feed.airframes.io:5550 -r 1 131.550 131.725 130.025"
@@ -445,8 +490,10 @@ Y
     check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
     check "report sent" '[ "$(wc -l < $R)" = 1 ]'
     check "success" 'grep -q "\"outcome\":\"success\"" $R && grep -q "\"failed_step\":\"\"" $R'
-    check "versions" 'grep -q "\"installer_version\":\"4.1.1\"" $R && grep -q "\"xng_version\":\"0.23.1\"" $R'
-    check "system" 'grep -q "\"os\":\"linux\",\"distro\":\"debian\",\"arch\":\"amd64\"" $R'
+    check "versions" 'grep -q "\"installer_version\":\"5.0.0\"" $R && grep -q "\"xng_version\":\"0.23.1\"" $R'
+    expected_arch=$(dpkg --print-architecture)
+    case "$expected_arch" in armhf|armel) expected_arch=armv7 ;; i386) expected_arch=386 ;; esac
+    check "system" 'grep -q "\"os\":\"linux\",\"distro\":\"debian\",\"arch\":\"$expected_arch\"" $R'
     check "sdrs and modes" 'grep -q "\"sdrs\":\[\"rtlsdr\",\"rtlsdr\"\],\"modes\":\[\"acars\",\"vdl2\"\]" $R'
     id=$(sed -n 's/^station-id *= *"\(.*\)"/\1/p' $TOML)
     check "no station id, serial or host" '! grep -q -e "$id" -e 00000001 -e "$(hostname)" $R'
@@ -511,16 +558,196 @@ Y
     check "removed" 'echo "$out" | grep -q "tar1090 removed" && [ ! -e $E/tar1090 ] && [ ! -e /tmp/fake/docker/airframes-tar1090.json ]'
     check "the other app stays" '[ -e /tmp/fake/docker/airframes-acarshub.json ]'
     ;;
+  web-export)
+    # Fixture exported by the browser planner (HFDL, dedicated ADS-B, local
+    # datalink viewers, optional Airplanes.Live and a registered UUID).
+    fake_release 0.43.2
+    export XNG_LATEST=v0.43.2 XNG_SUMS=good
+    echo 'RTL-SDR Blog V4' > /tmp/usb/1-1.1/product
+    out=$(run plan --config "$T/website-station.json" --non-interactive --json); echo "$out"
+    check "browser export validates" 'echo "$out" | grep -qx "EXIT=0" && [ ! -e "$TOML" ] && echo "$out" | grep -q "\"local_datalink\":\"acars-router\""'
+    out=$(run --config "$T/website-station.json" --non-interactive --json); echo "$out"
+    check "browser plan applied" 'echo "$out" | grep -qx "EXIT=0" && [ -e "$TOML" ]'
+    check "dashboard and gateway" 'grep -q "feed.airframes.io:5556" "$TOML" && grep -q "127.0.0.1:25556" "$TOML" && grep -q "127.0.0.1:5542" "$TOML"'
+    check "Router to Hub" 'grep -q airframes-acarshub:5556 /opt/airframes/config/apps/acars-router/env'
+    check "independent clients" '[ -f /opt/airframes/config/apps/hfdl-observer/profile ] && [ -f /opt/airframes/config/apps/airplanes-live/profile ]'
+    out=$(run --non-interactive reconfigure xng --station-id ELSEWHERE --json); echo "$out"
+    check "rename keeps both readers" 'echo "$out" | grep -qx "EXIT=0" && grep -q ELSEWHERE "$TOML" && grep -q "127.0.0.1:25556" "$TOML" && grep -q "127.0.0.1:5542" "$TOML"'
+    ;;
+  legacy-profile)
+    # A 4.1.1 profile has a runCommand but lacks device and service.
+    folder=/opt/airframes/config
+    mkdir -p "$folder/dumpvdl2"
+    file=$folder/dumpvdl2.json
+    cat > "$file" <<'PROFILE'
+{"decoder":"dumpvdl2","stationIdent":"ARCHIVE","feedHost":"feed.airframes.io","feedPort":5552,"frequencies":"136.65 136.975","region":"europe","sdrType":"rtlsdr","installMethod":"docker","runCommand":"dumpvdl2 --rtlsdr 0 $(touch /tmp/never-run)","installerVersion":"4.1.1"}
+PROFILE
+    cp "$file" /tmp/prior-profile
+    out=$(run --non-interactive --json update dumpvdl2); echo "$out"
+    check "missing receiver has an actionable next step" 'echo "$out" | grep -q "plan reconfigure dumpvdl2 --device SERIAL" && cmp "$file" /tmp/prior-profile'
+    printf 'services:\n  dumpvdl2:\n    container_name: airframes-dumpvdl2\n    environment:\n      SERIAL: "00000002"\n' > "$folder/dumpvdl2/docker-compose.yml"
+    out=$(run --non-interactive --json update dumpvdl2); echo "$out"
+    check "v4 serial is recovered from managed Compose" 'echo "$out" | grep -qx EXIT=0 && grep -q "\"device\": \"00000002\"" "$file"'
+    check "no automatic start or evaluation" '[ ! -e /tmp/never-run ] && ! grep -q "compose up" /tmp/fake/docker.log && grep -q "\"service\": \"no\"" "$file"'
+    out=$(run plan reconfigure dumpvdl2 --device 00000001 --service --json); echo "$out"
+    check "plan explicitly starts and reassigns decoder" 'echo "$out" | grep -q "\"service\":true" && echo "$out" | grep -q "\"device\":\"00000001\"" && ! grep -q "compose up" /tmp/fake/docker.log'
+    out=$(run --non-interactive reconfigure dumpvdl2 --device 00000001 --service --json); echo "$out"
+    check "explicit service choice persists" 'echo "$out" | grep -qx EXIT=0 && grep -q "compose up" /tmp/fake/docker.log && grep -q "\"service\": \"yes\"" "$file" && grep -q "\"device\": \"00000001\"" "$file"'
+    ;;
+  policy-preview)
+    fake_release 0.43.2
+    export XNG_LATEST=v0.43.2 XNG_SUMS=good
+    out=$(run plan xng --modes 0=adsb,1=off --feeds airframes,airplanes-live --app-method docker --json); echo "$out"
+    check "ADS-B goes only to partner" 'echo "$out" | grep -q "\"feeds\":\\[\"airplanes-live\"\\]" && echo "$out" | grep -q "\"airframes\":\"partner-only\""'
+    out=$(run plan xng --modes 0=ais:vdes,1=off --transport ports --json); echo "$out"
+    check "direct supports AIS and keeps VDES local" 'echo "$out" | grep -q "\"airframes\":\"direct\"" && echo "$out" | grep -q "\"airframes\":\"local\""'
+    out=$(run plan xng --modes 0=ais:vdes,1=off --transport auto --json); echo "$out"
+    check "gateway accepts VDES and direct fallback remains for AIS" 'echo "$out" | grep -q "\"airframes\":\"gateway-or-direct\"" && echo "$out" | grep -q "\"airframes\":\"gateway\""'
+    out=$(run plan xng --modes 0=adsb,1=off --json); echo "$out"
+    check "ADS-B alone claims no delivery" 'echo "$out" | grep -q "\"feeds\":\\[\\]" && echo "$out" | grep -q "\"requested_feeds\":\\[\"airframes\"\\]"'
+    ;;
+  tui-walkthrough)
+    # Reproduce the two-radio recording. The final Enter saves the JSON
+    # from the preview button. Never confirm an installation in this flow.
+    mkdir -p /tmp/home
+    echo VHF01 > /tmp/usb/1-1.1/serial
+    echo 'RTL-SDR Blog V4' > /tmp/usb/1-1.1/product
+    mv /tmp/usb/1-1.2 /tmp/usb/2-1
+    echo 03eb > /tmp/usb/2-1/idVendor
+    echo 800c > /tmp/usb/2-1/idProduct
+    echo HF02 > /tmp/usb/2-1/serial
+    config=/tmp/home/airframes-station.json
+    HOME=/tmp/home AIRFRAMES_NO_TTY= TERM=xterm-256color python3 -I "$T/tui_drive.py" \
+      'Choose what to set up' space tab tab tab space down down space enter \
+      '' down right down type:SAC-RX enter pgdn enter \
+      '' tab delete type:135.55,135.725 enter down tab delete type:136.975 enter \
+      enter down end up e 'Export for' enter '' q -- "$TUI" --no-intro >/tmp/tui-log
+    rc=$?
+    check 'walkthrough saves a private plan' '[ "$rc" = 0 ] && [ "$(stat -c %a "$config")" = 600 ]'
+    if [ ! -f "$config" ]; then tail -c 500 /tmp/tui-log; exit 1; fi
+    "$TUI" plan --config "$config" --json >/tmp/walkthrough || { cat /tmp/walkthrough; exit 1; }
+    python3 - <<'PY' || exit 1
+import json
+result = json.load(open("/tmp/walkthrough"))
+plan = result["data"]
+assert result["ok"] and not plan["applied"] and not plan["stop"]
+assert plan["station"]["ident"] == "SAC-RX" and plan["station"]["transport"] == "auto"
+assert {r["serial"]: r["assignment"] for r in plan["radios"]} == {
+    "VHF01": "acars@135.55+135.725:vdl2@136.975", "HF02": "hfdl"}
+print("ASSERT ok   walkthrough CLI replay preserves both radios and all three channels")
+assert {c["id"] for c in plan["clients"]} == {"xng", "acarshub", "hfdl-observer"}
+assert plan["local_datalink"] == "acarshub" and plan["observer_source"] == "passive"
+assert plan["feeds"] == ["airframes"]
+print("ASSERT ok   walkthrough keeps local viewers and Airframes")
+PY
+    check 'walkthrough leaves services alone' '[ ! -e "$TOML" ] && [ ! -e /usr/local/bin/xng ]'
+    ;;
+  tui-export)
+    mkdir -p /tmp/home
+    out=$(HOME=/tmp/home AIRFRAMES_NO_TTY= TERM=xterm-256color python3 -I $T/tui_drive.py \
+      'Choose what to set up' enter 'Sign in to Airframes' right 'Not now' end 'Install now' e 'Export for' enter '' q -- "$TUI" --no-intro; printf "\nEXIT=%s\n" "$?")
+    echo "$out" | tail -8
+    config=/tmp/home/airframes-station.json
+    check "review exported privately" '[ "$(stat -c %a "$config")" = 600 ] && echo "$out" | grep -qx EXIT=0'
+    check "no consent stored, no changes" '[ ! -e "$TOML" ] && ! grep -Eq "\"(-y|--yes|--non-interactive|--sign-in)\"" "$config" && grep -q -- "--no-sign-in" "$config"'
+    check "pins both SDRs and preserves older decoders" 'grep -q -- "--keep-old-decoders" "$config" && grep -q "00000001=acars" "$config" && grep -q "00000002=vdl2" "$config"'
+    check "SSH receipt shows preview command" 'echo "$out" | grep -Fq "./installer plan --config"'
+    out=$(run plan --config "$config" --json); echo "$out"
+    check "export plans in the normal CLI" 'echo "$out" | grep -qx EXIT=0 && echo "$out" | grep -q "\"applied\":false" && [ ! -e "$TOML" ]'
+    ;;
+  binary-cli)
+    [ -x "$TUI" ] || { echo "ASSERT FAIL the TUI binary is built ($TUI)"; exit 0; }
+    "$TUI" --help --json >/tmp/manifest
+    bash "$INSTALLER" schema --json > /tmp/shell-schema
+    check "standalone binary exposes the same CLI" 'cmp /tmp/manifest /tmp/shell-schema && grep -q "hfdl-observer" /tmp/manifest'
+    echo '["tar1090","--app-method=docker","--set","tar1090.TZ=Europe/Paris"]' >/tmp/argv
+    "$TUI" plan --config - --json </tmp/argv > /tmp/result 2>/tmp/err
+    rc=$?
+    bash "$INSTALLER" plan --config /tmp/argv --json >/tmp/shell-plan
+    check "binary and shell plans match" '[ "$rc" = 0 ] && [ ! -s /tmp/err ] && cmp /tmp/result /tmp/shell-plan && grep -q tar1090 /tmp/result'
+    "$TUI" --config - --json </tmp/argv > /tmp/result 2>/tmp/err
+    rc=$?
+    check "binary propagates consent error" '[ "$rc" = 3 ] && [ ! -s /tmp/err ] && grep -q input_required /tmp/result'
+    "$TUI" --non-interactive --config - --json </tmp/argv > /tmp/result 2>/tmp/err
+    rc=$?
+    check "binary applies stdin config" '[ "$rc" = 0 ] && [ ! -s /tmp/err ] && grep -qx TZ=Europe/Paris /opt/airframes/config/apps/tar1090/env'
+    check "no extracted script left behind" '! compgen -G "/tmp/airframes-tui-*"'
+    ;;
+  automation)
+    fake_release 0.43.2
+    export XNG_LATEST=v0.43.2 XNG_SUMS=good
+    cat > /tmp/args.json <<'ARGS'
+["xng","--station-id","ROOF","--station-uuid","9362aec0-fad4-4b3e-b14d-f8d56f93c45f","--modes","0=ais:vdes,1=off","--auto-update","--transport=quic","--feeds","airframes"]
+ARGS
+    # Real stdout, stderr and exit codes. No helper that folds the streams.
+    json_call() {
+      bash "$INSTALLER" --json "$@" > /tmp/result 2>/tmp/errors
+      rc=$?
+      cat /tmp/result
+      [ ! -s /tmp/errors ] || { echo "ASSERT FAIL stderr"; cat /tmp/errors; }
+      python3 -c 'import json,sys; r=json.load(open("/tmp/result")); assert r["exit_code"]==int(sys.argv[1]) and r["ok"]==(r["exit_code"]==0)' "$rc" || echo "ASSERT FAIL response status"
+    }
+    json_call plan --config - < /tmp/args.json
+    check "profiled preview" '[ "$rc" = 0 ] && [ ! -e $TOML ] && grep -q "\"mode\":\"vdes\"" /tmp/result && grep -q "\"applied\":false" /tmp/result'
+    json_call --config /tmp/args.json
+    check "consent required" '[ "$rc" = 3 ] && [ ! -e $TOML ]'
+    json_call setup --config=/tmp/args.json --non-interactive
+    check "explicit apply" '[ "$rc" = 0 ] && grep -q "\"health\":\"ok\"" /tmp/result && [ -e $TOML ]'
+    check "timer enabled" '[ -f /etc/systemd/system/airframes-xng-update.timer ]'
+    cp "$TOML" /tmp/keep
+    json_call --non-interactive uninstall dumpvdl2 --purge
+    check "wrong target cannot purge xng" '[ "$rc" = 2 ] && cmp "$TOML" /tmp/keep'
+    json_call status
+    check "gateway differs from preference" '[ "$rc" = 0 ] && grep -q "\"transport\":\"tls\"" /tmp/result && grep -q "\"transport\":\"quic\"" /tmp/result'
+    json_call --non-interactive reconfigure xng --no-auto-update --station-id NEW-NAME
+    check "explicitly disables timer" '[ "$rc" = 0 ] && [ ! -e /etc/systemd/system/airframes-xng-update.timer ] && grep -q NEW-NAME "$TOML"'
+    json_call --non-interactive update xng
+    check "already current" '[ "$rc" = 0 ] && grep -q "0.43.2" /tmp/result'
+    json_call --non-interactive tar1090 --app-method=docker --set=tar1090.TZ=Europe/Paris
+    check "env-only setting applied" '[ "$rc" = 0 ] && grep -qx TZ=Europe/Paris /opt/airframes/config/apps/tar1090/env'
+    json_call --non-interactive update tar1090
+    check "provider profile remains reusable" '[ "$rc" = 0 ] && grep -qx TZ=Europe/Paris /opt/airframes/config/apps/tar1090/env'
+    json_call --non-interactive reconfigure xng tar1090
+    check "mixed edit cannot clear saved options" '[ "$rc" = 2 ] && grep -qx TZ=Europe/Paris /opt/airframes/config/apps/tar1090/env'
+    ;;
+  classic-upgrade)
+    out=$(run -y dumpvdl2 --method docker --device 00000002 --station-id 'West "Gate"' --freq '136.65 136.975' --no-service); echo "$out"
+    profile=/opt/airframes/config/dumpvdl2.json
+    yml=/opt/airframes/config/dumpvdl2/docker-compose.yml
+    check "manual setup" 'echo "$out" | grep -qx "EXIT=0" && [ -f "$profile" ] && [ -f "$yml" ]'
+    cp "$yml" /tmp/old-compose
+    out=$(run detect)
+    check "saved profile discovered" 'echo "$out" | grep -qx "app_profile=dumpvdl2"'
+    out=$(run -y update dumpvdl2); echo "$out"
+    check "reapplies settings" 'echo "$out" | grep -qx "EXIT=0" && cmp /tmp/old-compose "$yml"'
+    check "manual stays manual" '! grep -q "compose up" /tmp/fake/docker.log'
+    check "serial and frequencies preserved" 'grep -q 00000002 "$yml" && grep -q "136650000 136975000" "$yml"'
+    out=$(run -y reconfigure dumpvdl2 --freq 136.975); echo "$out"
+    check "edits frequency" 'echo "$out" | grep -qx "EXIT=0" && grep -q 136975000 "$yml" && ! grep -q 136650000 "$yml"'
+    ;;
+  app-upgrade)
+    E=/opt/airframes/config/apps/ais-catcher
+    out=$(run -y --app-method docker ais-catcher --feeds aishub --set ais-catcher.AISHUB=receiver.example:10110); echo "$out"
+    check "saved privately" 'echo "$out" | grep -qx "EXIT=0" && [ "$(stat -c %a "$E/profile")" = 600 ]'
+    cp "$E/profile" /tmp/saved-profile
+    out=$(run -y update ais-catcher); echo "$out"
+    check "updated with existing routes" 'echo "$out" | grep -qx "EXIT=0" && grep "run -d --name airframes-ais-catcher " /tmp/fake/docker.log | tail -1 | grep -q -- "-u receiver.example 10110$"'
+    out=$(DOCKER_RUN_STOPS=1 run -y reconfigure ais-catcher --feeds none); echo "$out"
+    check "restored existing container on failure" 'echo "$out" | grep -qx "EXIT=1" && grep -qx "start airframes-ais-catcher" /tmp/fake/docker.log && cmp "$E/profile" /tmp/saved-profile'
+    out=$(run -y reconfigure ais-catcher --feeds none); echo "$out"
+    check "explicit removal" 'echo "$out" | grep -qx "EXIT=0" && ! grep -q receiver.example "$E/profile"'
+    ;;
   apps-sdr)
-    # xng and an app that needs an SDR: the app gets the last one, xng leaves it alone
+    # The app gets the last SDR, xng leaves both app radios alone.
+    add_rtl 3
     out=$(run -y --app-method docker xng --no-sign-in ais-catcher rtl-433 --set rtl-433.RTL_433_SERIAL=00000001); echo "$out"
     L=/tmp/fake/docker.log
     check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
     check "rtl_433 on the named SDR" 'grep "name airframes-rtl-433" $L | grep -q -- "-d :00000001 -F json$"'
-    check "AIS-Catcher on the other" 'grep "name airframes-ais-catcher" $L | grep -q -- "-d 00000002 -N 8100$"'
+    check "AIS-Catcher on the other" 'grep "name airframes-ais-catcher" $L | grep -q -- "-d 00000003 -N 8100$"'
     check "usb passed through" 'grep "name airframes-ais-catcher" $L | grep -q -- "-v /dev/bus/usb:/dev/bus/usb --device-cgroup-rule c 189:\* rwm"'
-    check "xng uses neither" '[ -e $TOML ] && ! grep -q "^\[\[session\]\]" $TOML'
-    check "plan says who has them" 'echo "$out" | grep -q "RTL-SDR 00000002: used by AIS-Catcher"'
+    check "xng uses only the spare" '[ "$(grep -c "^\[\[session\]\]" $TOML)" = 1 ] && grep -q "serial=00000002" $TOML'
+    check "plan says who has them" 'echo "$out" | grep -q "RTL-SDR 00000003: used by AIS-Catcher"'
     ;;
   apps-sonde)
     # radiosonde_auto_rx in Docker: a settings file, the host's network, and
@@ -560,7 +787,11 @@ Y
     check "same SDR for two apps refused" 'echo "$out" | grep -q "^EXIT=1" && echo "$out" | grep -q "were both given the SDR 00000001" && ! grep -q "^run " /tmp/fake/docker.log 2>/dev/null'
     out=$(run -y --app-method docker ais-catcher rtl-433 --set rtl-433.RTL_433_SERIAL=00000002); echo "$out"
     check "the named SDR is kept for its app" 'echo "$out" | grep -q "^EXIT=0" && grep "name airframes-ais-catcher" /tmp/fake/docker.log | grep -q -- "-d 00000001 -N 8100$" && grep "name airframes-rtl-433" /tmp/fake/docker.log | grep -q -- "-d :00000002 -F json$"'
+    out=$(run -y --app-method docker ultrafeeder); echo "$out"
+    check "installed apps keep their radios" 'echo "$out" | grep -q "^EXIT=1" && echo "$out" | grep -q "needs a free SDR" && ! grep -q "name airframes-ultrafeeder" /tmp/fake/docker.log'
     # xng's dashboard steps aside for an app that needs 8080
+    add_rtl 3
+    add_rtl 4
     out=$(run -y --app-method docker xng --no-sign-in ultrafeeder --lat 38.68 --lon -120.99); echo "$out"
     check "xng leaves 8080 to Ultrafeeder" 'echo "$out" | grep -q "^EXIT=0" && grep -q "8081" $TOML && grep -q "^run -d --name airframes-ultrafeeder .*-p 8080:80/tcp" /tmp/fake/docker.log'
     ;;
@@ -614,8 +845,9 @@ Y
     ;;
   apps-native)
     # Native is what -y means for the apps: services on this machine, no Docker
+    add_rtl 3
     L=/tmp/fake/docker.log; E=/opt/airframes/config/apps; U=/tmp/fake/upstream.log
-    out=$(run -y rtl-433 ais-catcher ultrafeeder --lat 38.68 --lon -120.99 --set rtl-433.RTL_433_SERIAL=00000001); echo "$out"
+    out=$(run -y rtl-433 ais-catcher ultrafeeder --lat 38.68 --lon -120.99 --set rtl-433.RTL_433_SERIAL=00000001 --set ultrafeeder.READSB_RTLSDR_DEVICE=00000003); echo "$out"
     check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
     check "Docker never touched" '! grep -q "^run \|^pull " $L 2>/dev/null'
     check "rtl_433 service on the named SDR" 'grep -q "^ExecStart=.*rtl_433 -d :00000001 -F json$" /etc/systemd/system/airframes-rtl-433.service'
@@ -623,6 +855,7 @@ Y
     check "AIS-Catcher from its own installer, on its own SDR" 'grep -q "aiscatcher-install --package" $U && grep -qx -- "-d 00000002" /etc/AIS-catcher/config.cmd && grep -qx -- "-N 8100" /etc/AIS-catcher/config.cmd'
     check "Ultrafeeder is readsb, the map and the graphs" 'grep -q "readsb-install.sh" $U && grep -q "graphs1090" $U && grep -q "38.68 -120.99" /tmp/fake/readsb-location'
     check "marked native" '[ "$(cat $E/rtl-433/method)" = native ] && [ "$(cat $E/ultrafeeder/method)" = native ]'
+    check "readsb has a dedicated serial" 'grep -qx 00000003 "$E/ultrafeeder/serial"'
     check "links shown" 'echo "$out" | grep -q "AIS-Catcher is running: http://.*:8100" && echo "$out" | grep -q "Ultrafeeder is running: http://.*/tar1090"'
     out=$(run apps); echo "$out"
     check "apps says how they run" 'echo "$out" | grep -q "rtl-433 .*running.*(native)" && echo "$out" | grep -q "acarshub .*Docker only"'
@@ -641,9 +874,79 @@ Y
     out=$(UPSTREAM_FAILS=1 run -y tar1090); echo "$out"
     check "a failed upstream script is reported" 'echo "$out" | grep -q "^EXIT=1" && echo "$out" | grep -q "upstream script broke" && echo "$out" | grep -q "tar1090: not installed"'
     ;;
+  apps-satellite)
+    apps=(jaero iridium-sniffer iridium-toolkit)
+    out=$(run apps); echo "$out"
+    for a in "${apps[@]}"; do
+      check "$a offers both methods" 'echo "$out" | grep -q " $a .*native or local Docker build"'
+    done
+    out=$(run -y --app-method docker jaero); echo "$out"
+    check "local Docker image, no pull or automatic GUI" 'echo "$out" | grep -q "^EXIT=0" && grep -q "^build -t airframes-local/jaero:" /tmp/fake/docker.log && ! grep -q "^pull\\|^run " /tmp/fake/docker.log'
+    out=$(run -y uninstall jaero); echo "$out"
+    check "Docker image removed" 'grep -q "^image rm airframes-local/jaero:" /tmp/fake/docker.log'
+    # Fake just the source checkout and build tools. Exercise real staging,
+    # command links, permissions, method selection and removal.
+    cat >/usr/local/bin/git <<'G'
+#!/bin/bash
+case "$1" in
+  init) mkdir -p "$3" ;;
+  -C)
+    case "$3" in
+      fetch) [[ "${!#}" =~ ^[0-9a-f]{40}$ ]] && [ -z "${FAIL_SOURCE:-}" ] ;;
+      checkout)
+        mkdir -p "$2/iridiumtk" "$2/JAERO"
+        touch "$2/JAERO/JAERO.pro"
+        for f in iridium-parser reassembler iridium-acars-to-airframes; do
+          printf '#!/usr/bin/python3\nprint("toolkit")\n' > "$2/$f.py"
+          chmod +x "$2/$f.py"
+        done ;;
+    esac ;;
+esac
+G
+    cat >/usr/local/bin/cmake <<'C'
+#!/bin/bash
+mkdir -p build deps/lib
+touch deps/lib/fake.so
+printf '#!/bin/sh\necho sniffer\n' >build/iridium-sniffer
+C
+    cat >/usr/local/bin/make <<'M'
+#!/bin/bash
+printf '#!/bin/sh\necho jaero\n' >JAERO
+M
+    chmod +x /usr/local/bin/{git,cmake,make}
+    ln -s /bin/true /usr/local/bin/qmake
+    ln -s /bin/true /usr/local/bin/g++
+    [ -x /usr/bin/python3 ] || ln -s "$(command -v python3)" /usr/bin/python3
+    out=$(AIRFRAMES_NO_TTY= TERM=xterm python3 -I $T/answer.py 'Select \[1-4=4' 'Select: =choose:JAERO' 'Select \[1-2=1' 'Proceed with installation=y' 'Send it=n' -- bash $INSTALLER --plain; echo "EXIT=$?"); echo "$out"
+    check "plain menu installs native JAERO" 'echo "$out" | grep -q "^EXIT=0" && [ "$(jaero)" = jaero ]'
+    out=$(run -y --app-method auto "${apps[@]}" acarshub); echo "$out"
+    check "native clients plus Docker viewer" 'echo "$out" | grep -q "^EXIT=0" && grep -q "^run .*airframes-acarshub " /tmp/fake/docker.log'
+    out=$(run detect); echo "$out"
+    for a in "${apps[@]}"; do
+      check "$a installed without a service" 'echo "$out" | grep -qx "app=$a|installed|native|yes" && [ -x "/usr/local/bin/$a" ]'
+    done
+    check "toolkit launchers" '[ "$(iridium-parser)" = toolkit ] && [ "$(iridium-acars-to-airframes)" = toolkit ]'
+    out=$(FAIL_SOURCE=1 run -y iridium-sniffer); echo "$out"
+    check "source failure preserves working client" 'echo "$out" | grep -q "^EXIT=1" && [ "$(iridium-sniffer)" = sniffer ]'
+    out=$(AIRFRAMES_APP_SETTLE=0 run -y iridium-sniffer --set iridium-sniffer.RUN=local); echo "$out"
+    check "systemd local receiver" 'echo "$out" | grep -q "^EXIT=0" && grep -q "^ExecStart=/bin/bash .*iridium-sniffer/start" /etc/systemd/system/airframes-iridium-sniffer.service'
+    out=$(run detect)
+    check "running status" 'echo "$out" | grep -qx "app=iridium-sniffer|running|native|yes"'
+    ln -sfn /bin/true /usr/local/bin/iridium-parser
+    out=$(run -y uninstall "${apps[@]}"); echo "$out"
+    check "only owned files removed" '[ "$(readlink /usr/local/bin/iridium-parser)" = /bin/true ] && [ ! -L /usr/local/bin/iridium-acars-to-airframes ]'
+    for a in "${apps[@]}"; do
+      check "$a removed" '[ ! -L "/usr/local/bin/$a" ] && [ ! -e "/opt/airframes/$a" ] && [ ! -e "/opt/airframes/config/apps/$a" ]'
+    done
+    out=$(run -y iridium-toolkit); echo "$out"
+    check "existing launcher protected" 'echo "$out" | grep -q "^EXIT=1" && [ "$(readlink /usr/local/bin/iridium-parser)" = /bin/true ]'
+    rmdir /run/systemd/system
+    out=$(run -y --app-method native iridium-toolkit); echo "$out"
+    check "native still needs systemd" 'echo "$out" | grep -q "^EXIT=1" && echo "$out" | grep -q "Debian-family"'
+    ;;
   apps-ask)
     # On a terminal the question is asked: native, and the container-only app left out
-    out=$(AIRFRAMES_NO_TTY= TERM=xterm python3 -I $T/answer.py 'Select \[1-4=4' 'Select: =4 7' 'Select \[1-2=1' 'Install those with Docker=n' 'Proceed with installation=y' 'Send it=n' -- bash $INSTALLER --plain; echo "EXIT=$?"); echo "$out"
+    out=$(AIRFRAMES_NO_TTY= TERM=xterm python3 -I $T/answer.py 'Select \[1-4=4' 'Select: =choose:tar1090,ACARS Hub' 'Select \[1-2=1' 'Install those with Docker=n' 'Proceed with installation=y' 'Send it=n' -- bash $INSTALLER --plain; echo "EXIT=$?"); echo "$out"
     check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
     check "asked how the apps run" 'echo "$out" | grep -q "How should the apps run" && echo "$out" | grep -q "Native: installed straight onto this machine"'
     check "tar1090 native, ACARS Hub left out" 'echo "$out" | grep -q "Left out: ACARS Hub" && [ "$(cat /opt/airframes/config/apps/tar1090/method)" = native ] && ! grep -q "^run " /tmp/fake/docker.log 2>/dev/null'
@@ -657,20 +960,20 @@ Y
     ;;
   plain)
     # --plain on a terminal: the numbered questions, apps only
-    out=$(AIRFRAMES_NO_TTY= TERM=xterm python3 -I $T/answer.py 'Select \[1-4=4' 'Select: =4' 'Select \[1-2=2' 'Proceed with installation=y' 'Send it=n' -- bash $INSTALLER --plain; echo "EXIT=$?"); echo "$out"
+    out=$(AIRFRAMES_NO_TTY= TERM=xterm python3 -I $T/answer.py 'Select \[1-4=4' 'Select: =choose:tar1090' 'Select \[1-2=2' 'Proceed with installation=y' 'Send it=n' -- bash $INSTALLER --plain; echo "EXIT=$?"); echo "$out"
     check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
     check "no TUI download tried" '! grep -q "installer-v" $REQ 2>/dev/null'
     check "tar1090 installed" 'grep -q "^run -d --name airframes-tar1090 " /tmp/fake/docker.log'
     ;;
   tui-fallback)
     # No TUI build to download (or a bad checksum): the plain questions take over
-    out=$(AIRFRAMES_NO_TTY= TERM=xterm python3 -I $T/answer.py 'Select \[1-4=4' 'Select: =4' 'Select \[1-2=2' 'Proceed with installation=y' 'Send it=n' -- bash $INSTALLER; echo "EXIT=$?"); echo "$out"
+    out=$(AIRFRAMES_NO_TTY= TERM=xterm python3 -I $T/answer.py 'Select \[1-4=4' 'Select: =choose:tar1090' 'Select \[1-2=2' 'Proceed with installation=y' 'Send it=n' -- bash $INSTALLER; echo "EXIT=$?"); echo "$out"
     check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
     check "says why" 'echo "$out" | grep -q "full-screen installer isn.t available here"'
     check "tar1090 installed" 'grep -q "^run -d --name airframes-tar1090 " /tmp/fake/docker.log'
     if [ -x "$TUI" ]; then
       rm -f /tmp/fake/docker.log
-      out=$(AIRFRAMES_NO_TTY= TERM=xterm TUI_BIN_SRC=$TUI TUI_SUMS=bad python3 -I $T/answer.py 'Select \[1-4=4' 'Select: =4' 'Select \[1-2=2' 'Proceed with installation=y' 'Send it=n' -- bash $INSTALLER; echo "EXIT=$?"); echo "$out"
+      out=$(AIRFRAMES_NO_TTY= TERM=xterm TUI_BIN_SRC=$TUI TUI_SUMS=bad python3 -I $T/answer.py 'Select \[1-4=4' 'Select: =choose:tar1090' 'Select \[1-2=2' 'Proceed with installation=y' 'Send it=n' -- bash $INSTALLER; echo "EXIT=$?"); echo "$out"
       check "bad checksum isn't run" 'echo "$out" | grep -q "doesn.t match its checksum" && echo "$out" | grep -q "^EXIT=0"'
     fi
     ;;
@@ -682,17 +985,17 @@ Y
       'Choose what to set up' enter 'Sign in to Airframes' right 'Not now' end 'Install now' enter 'Finished' q -- bash $INSTALLER --no-intro; printf "\nEXIT=%s\n" $?)
     echo "$out" | tail -5
     check "exit 0" 'echo "$out" | grep -q "^EXIT=0"'
-    check "TUI downloaded and checked" 'grep -q "installer-v.*/airframes-installer-tui-linux-amd64" $REQ && grep -q "installer-v.*/SHA256SUMS" $REQ'
+    check "TUI downloaded and checked" 'grep -Eq "installer-v.*/airframes-installer-tui-linux-(amd64|arm64)" $REQ && grep -q "installer-v.*/SHA256SUMS" $REQ'
     check "machine shown" 'echo "$out" | grep -q "RTL-SDR 00000002"'
     check "station written" '[ "$(grep -c "^\[\[session\]\]" $TOML)" = 2 ]'
     check "no sign-in" '[ ! -e /etc/xng/atc.json ]'
     check "auto-update on by default" '[ -e /etc/systemd/system/airframes-xng-update.timer ]'
     check "service started" 'grep -q "xng-station" /tmp/fake/systemctl.log'
     check "log saved" 'ls /tmp/airframes-installer-*.log >/dev/null 2>&1 && grep -q "xng is running" /tmp/airframes-installer-*.log'
-    # And an app through the TUI: untick xng, tick tar1090, install
+    # And an app through the TUI: search by ID and install only tar1090
     rm -f /tmp/fake/docker.log
     out=$(AIRFRAMES_NO_TTY= TERM=xterm-256color AIRFRAMES_TUI_BIN=$TUI python3 -I $T/tui_drive.py \
-      'Choose what to set up' home '' down down down down down down down down down space 'with 1' enter 'Install now' end '' enter 'Finished' q -- bash $INSTALLER --no-intro; printf "\nEXIT=%s\n" $?)
+      'Choose what to set up' find:tar1090 space 'with 1' enter 'Install now' end '' enter 'Finished' q -- bash $INSTALLER --no-intro; printf "\nEXIT=%s\n" $?)
     echo "$out" | tail -3
     check "app run exits 0" 'echo "$out" | grep -q "^EXIT=0"'
     check "tar1090 installed natively from the TUI" '[ "$(cat /opt/airframes/config/apps/tar1090/method 2>/dev/null)" = native ] && ! grep -q "^run " /tmp/fake/docker.log 2>/dev/null'

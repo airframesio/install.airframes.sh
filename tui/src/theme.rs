@@ -40,10 +40,10 @@ pub fn rgb(r: u8, g: u8, b: u8) -> Color {
 }
 
 pub fn amber() -> Color {
-    rgb(245, 166, 35)
+    rgb(255, 196, 120)
 }
 pub fn cyan() -> Color {
-    rgb(86, 204, 242)
+    rgb(93, 240, 208)
 }
 pub fn green() -> Color {
     rgb(88, 214, 141)
@@ -52,14 +52,14 @@ pub fn red() -> Color {
     rgb(240, 98, 98)
 }
 pub fn text() -> Color {
-    rgb(222, 228, 238)
+    rgb(238, 244, 255)
 }
 pub fn dim() -> Color {
-    rgb(120, 134, 156)
+    rgb(165, 187, 210)
 }
 pub fn faint() -> Color {
     rgb(62, 76, 100)
 }
 pub fn navy() -> Color {
-    rgb(10, 22, 44)
+    rgb(8, 15, 32)
 }

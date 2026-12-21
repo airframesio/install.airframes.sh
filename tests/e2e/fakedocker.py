@@ -34,12 +34,23 @@ if cmd == "inspect":
     found = [load(n) for n in rest]
     if not found or None in found:
         sys.exit(1)
-    if fmt == "{{.HostConfig.RestartPolicy.Name}}":
+    if fmt and "managed-by" in fmt:
+        print(found[0]["Config"].get("owner", ""))
+    elif fmt == "{{.HostConfig.RestartPolicy.Name}}":
         print(found[0]["HostConfig"]["RestartPolicy"]["Name"])
     elif fmt == "{{.State.Running}}":
         print("true" if found[0]["State"]["Running"] else "false")
     else:
         print(json.dumps(found))
+    sys.exit(0)
+if cmd == "rename":
+    old, new = args[1:]
+    c = load(old)
+    if not c or load(new):
+        sys.exit(1)
+    c["Name"] = "/" + new
+    save(c)
+    os.remove(os.path.join(D, old + ".json"))
     sys.exit(0)
 if cmd == "update":
     pol = [a.split("=", 1)[1] for a in args if a.startswith("--restart=")]
@@ -59,7 +70,10 @@ if cmd == "rm":
     sys.exit(0)
 if os.environ.get("DOCKER_FAILS") and cmd == "compose" and ("pull" in args or "up" in args):
     sys.exit(1)
-if cmd in ("info", "network"):
+if cmd == "image" and args[1:3] == ["inspect", "-f"]:
+    print("airframes-installer:" + args[-1].split("/")[-1].split(":")[0])
+    sys.exit(0)
+if cmd in ("info", "network", "image", "build"):
     sys.exit(0)
 if cmd == "pull":
     sys.exit(1 if os.environ.get("DOCKER_PULL_FAILS") else 0)
@@ -78,7 +92,8 @@ if cmd == "run":
             i += 1
         elif not a.startswith("-"): image = a
         i += 1
-    save({"Name": "/" + name, "Config": {"Image": image, "Env": [], "Cmd": cmdline, "Entrypoint": None},
+    owner = "airframes-installer:" + name.removeprefix("airframes-") if "managed-by=airframes-installer" in args else ""
+    save({"Name": "/" + name, "Config": {"Image": image, "owner": owner, "Env": [], "Cmd": cmdline, "Entrypoint": None},
           "State": {"Running": os.environ.get("DOCKER_RUN_STOPS") is None},
           "HostConfig": {"RestartPolicy": {"Name": "unless-stopped"}}})
     print("0123456789ab"); sys.exit(0)

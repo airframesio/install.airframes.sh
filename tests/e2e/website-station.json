@@ -1,0 +1,21 @@
+[
+  "xng",
+  "acars-router",
+  "acarshub",
+  "hfdl-observer",
+  "--app-method",
+  "docker",
+  "--modes",
+  "0=hfdl,1=adsb",
+  "--transport",
+  "auto",
+  "--feeds",
+  "airframes,airplanes-live",
+  "--station-uuid",
+  "9362aec0-fad4-4b3e-b14d-f8d56f93c45f",
+  "--station-id",
+  "TEST-123",
+  "--keep-old-decoders",
+  "--no-sign-in",
+  "--no-report"
+]

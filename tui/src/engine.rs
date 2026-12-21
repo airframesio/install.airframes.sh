@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::thread;
@@ -28,6 +28,7 @@ pub struct Detect {
     pub distro: String,
     pub hostname: String,
     pub docker: bool,
+    pub systemd: bool,
     pub signin: String,
     pub sdrs: Vec<Sdr>,
     pub adsb: Vec<String>,
@@ -36,10 +37,19 @@ pub struct Detect {
     pub xng_version: String,
     pub xng_state: String,
     pub station: String,
+    pub station_uuid: String,
+    pub transport: String,
+    pub modes: BTreeMap<String, String>,
+    pub airband: String,
+    pub lat: String,
+    pub lon: String,
+    pub usb: BTreeMap<usize, String>,
+    pub hardware_notes: Vec<String>,
     pub auto_update: bool,
     pub apps: BTreeMap<String, String>,
     /// How each installed app runs: native or docker
     pub app_how: BTreeMap<String, String>,
+    pub profiles: Vec<String>,
     /// Apps with a native install on this machine
     pub app_native: Vec<String>,
     /// Native app installs work here (Debian family with systemd)
@@ -87,17 +97,22 @@ impl Engine {
             .stderr(Stdio::null())
             .output();
         let text = match out {
-            Ok(o) => String::from_utf8_lossy(&o.stdout).into_owned(),
-            Err(_) => String::new(),
+            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
+            _ => String::new(),
         };
         parse_detect(&text)
     }
 
     /// Runs the installer with `args`; its output arrives line by line.
     pub fn run(&self, args: &[String], columns: u16) -> std::io::Result<Run> {
+        // Use the same credential references as --config. Keys entered in
+        // the TUI must never appear in bash's command-line arguments.
+        let invocation = crate::export::prepare(args.to_vec(), false)
+            .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg))?;
         // One pipe for stdout and stderr keeps the lines in order
         let mut c = Command::new("bash");
-        c.arg("-c").arg("exec bash \"$0\" \"$@\" 2>&1").arg(&self.script).args(args);
+        c.arg("-c").arg("exec bash \"$0\" \"$@\" 2>&1").arg(&self.script)
+            .args(invocation.args).envs(invocation.env);
         c.env("AIRFRAMES_ENGINE", "1")
             .env("AIRFRAMES_NO_TTY", "1")
             .env("AIRFRAMES_COLOR", "1")
@@ -155,6 +170,7 @@ pub fn parse_detect(text: &str) -> Detect {
             "distro" => d.distro = v.into(),
             "hostname" => d.hostname = v.into(),
             "docker" => d.docker = v == "true",
+            "systemd" => d.systemd = v == "true",
             "native" => d.native = v == "true",
             "signin" => d.signin = v.into(),
             "adsb" => d.adsb.push(v.into()),
@@ -163,8 +179,30 @@ pub fn parse_detect(text: &str) -> Detect {
             "xng_version" => d.xng_version = v.into(),
             "xng_state" => d.xng_state = v.into(),
             "station" => d.station = v.into(),
+            "station_uuid" => d.station_uuid = v.into(),
+            "transport" => d.transport = v.into(),
+            "modes" => {
+                for (sdr, modes) in v.split(',').filter_map(|s| s.split_once('=')) {
+                    d.modes.insert(sdr.into(), modes.into());
+                }
+            }
+            "airband" => d.airband = v.into(),
+            "lat" => d.lat = v.into(),
+            "lon" => d.lon = v.into(),
+            "usb" => {
+                let mut parts = v.split('|');
+                if let (Some(Ok(index)), Some(port), Some(speed)) = (parts.next().map(str::parse), parts.next(), parts.next()) {
+                    let mut label = format!("USB {port}");
+                    if !speed.is_empty() {
+                        label.push_str(&format!(" · {speed} Mb/s"));
+                    }
+                    d.usb.insert(index, label);
+                }
+            }
+            "hardware_note" => d.hardware_notes.push(v.into()),
             "auto_update" => d.auto_update = v == "true",
             "region" => d.region = v.into(),
+            "app_profile" => d.profiles.push(v.into()),
             "app" => {
                 // id|state|how|native install here (yes/no)
                 let f: Vec<&str> = v.split('|').collect();
@@ -233,11 +271,6 @@ pub fn sudo_keepalive() {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
-}
-
-pub fn engine_arg(args: &[String]) -> Option<PathBuf> {
-    let i = args.iter().position(|a| a == "--engine")?;
-    args.get(i + 1).map(|p| Path::new(p).to_path_buf())
 }
 
 #[cfg(test)]

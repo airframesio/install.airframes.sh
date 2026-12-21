@@ -22,7 +22,14 @@ while True:
         buf += chunk
     while pairs and re.search(pairs[0][0].encode(), buf[seen:]):
         m = re.search(pairs[0][0].encode(), buf[seen:]); seen += m.end()
-        os.write(fd, (pairs[0][1] + "\n").encode()); pairs.pop(0)
+        answer = pairs.pop(0)[1]
+        if answer.startswith("choose:"):
+            # Catalog additions can change the numbers on the plain menu.
+            plain = re.sub(rb"\x1b\[[0-9;]*m", b"", buf[:seen]).decode(errors="replace")
+            choices = dict((name, index) for index, name in
+                           re.findall(r"(?m)^ +([0-9]+)\) +(.+?) \(", plain))
+            answer = " ".join(choices[name] for name in answer[7:].split(","))
+        os.write(fd, (answer + "\n").encode())
 sys.stdout.write(buf.decode(errors="replace"))
 _, status = os.waitpid(pid, 0)
 sys.exit(os.waitstatus_to_exitcode(status))

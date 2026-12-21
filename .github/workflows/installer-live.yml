@@ -10,6 +10,7 @@ on:
   pull_request:
     paths:
       - installer
+      - catalog.json
       - tests/live/**
       - .github/workflows/installer-live.yml
   schedule:
@@ -17,6 +18,14 @@ on:
   workflow_dispatch:
 
 jobs:
+  route-replay:
+    name: Replay silent IQ with the catalog xng release
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tests/live/replay.sh
+
   real-release:
     name: ${{ matrix.source }} on ${{ matrix.platform }}
     runs-on: ubuntu-latest

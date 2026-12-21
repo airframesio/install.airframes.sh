@@ -1,0 +1,413 @@
+{
+  "schema": 1,
+  "installer": "5.0.0",
+  "clients": [
+    {
+      "id": "xng",
+      "name": "xng",
+      "group": "Airframes",
+      "version": "0.43.2",
+      "methods": [
+        "native",
+        "docker"
+      ],
+      "description": "Run multiple compatible modes and channels on each radio. Feed Airframes and serve a local dashboard."
+    },
+    {
+      "id": "acarsdec",
+      "name": "acarsdec",
+      "group": "Classic",
+      "version": "3.7",
+      "methods": [
+        "binary",
+        "source",
+        "docker"
+      ],
+      "description": "ACARS on VHF"
+    },
+    {
+      "id": "dumpvdl2",
+      "name": "dumpvdl2",
+      "group": "Classic",
+      "version": "2.3.0",
+      "methods": [
+        "binary",
+        "source",
+        "docker"
+      ],
+      "description": "VDL Mode 2"
+    },
+    {
+      "id": "dumphfdl",
+      "name": "dumphfdl",
+      "group": "Classic",
+      "version": "1.4.1",
+      "methods": [
+        "binary",
+        "source",
+        "docker"
+      ],
+      "description": "HF Data Link"
+    },
+    {
+      "id": "vdlm2dec",
+      "name": "vdlm2dec",
+      "group": "Classic",
+      "version": "2.3",
+      "methods": [
+        "binary",
+        "source",
+        "docker"
+      ],
+      "description": "Alternative VDL Mode 2 decoder"
+    },
+    {
+      "id": "ultrafeeder",
+      "name": "ADS-B Ultrafeeder",
+      "description": "All-in-one ADS-B solution: readsb decoder, tar1090 map, graphs1090 stats, autogain, multi-feeder, and MLAT hub in a single container.",
+      "version": "latest-build-845",
+      "group": "ADS-B",
+      "methods": [
+        "native",
+        "docker"
+      ]
+    },
+    {
+      "id": "readsb",
+      "name": "readsb",
+      "description": "ADS-B Mode S/Mode AC decoder and feed server. Receives 1090 MHz signals from aircraft transponders. Use Ultrafeeder instead for an all-in-one solution.",
+      "version": "latest-build-763",
+      "group": "ADS-B",
+      "methods": [
+        "native",
+        "docker"
+      ]
+    },
+    {
+      "id": "dump978",
+      "name": "dump978",
+      "description": "UAT 978 MHz decoder for US ADS-B. Receives traffic from aircraft using the Universal Access Transceiver system (US only, below 18,000 ft).",
+      "version": "latest-build-816",
+      "group": "ADS-B",
+      "methods": [
+        "native",
+        "docker"
+      ]
+    },
+    {
+      "id": "tar1090",
+      "name": "tar1090",
+      "description": "Web-based aircraft tracking map. Displays real-time aircraft positions from ADS-B data on an interactive map with history trails and range rings.",
+      "version": "latest-build-820",
+      "group": "ADS-B",
+      "methods": [
+        "native",
+        "docker"
+      ]
+    },
+    {
+      "id": "plane-watch",
+      "name": "Plane.Watch Feeder",
+      "description": "Feeds ADS-B aircraft data to the Plane.Watch network from an ADS-B source on this device (xng, readsb or Ultrafeeder), with optional MLAT.",
+      "version": "v0.0.11",
+      "group": "ADS-B",
+      "methods": [
+        "native",
+        "docker"
+      ]
+    },
+    {
+      "id": "airplanes-live",
+      "name": "Airplanes.Live Feeder",
+      "description": "Feeds ADS-B aircraft data to Airplanes.Live, an Airframes partner, from an ADS-B source on this device (xng, readsb or Ultrafeeder), with MLAT when the antenna position is set.",
+      "version": "latest",
+      "group": "ADS-B",
+      "methods": [
+        "native",
+        "docker"
+      ]
+    },
+    {
+      "id": "acarshub",
+      "name": "ACARS Hub",
+      "description": "Web-based ACARS message viewer and aggregator. Displays decoded ACARS, VDL2, and HFDL messages in a searchable web interface with statistics and maps.",
+      "version": "latest-build-1532",
+      "group": "Datalink",
+      "methods": [
+        "docker"
+      ]
+    },
+    {
+      "id": "acars-router",
+      "name": "ACARS Router",
+      "description": "Message router for ACARS, VDL2, and HFDL data. Receives decoded messages from multiple decoders and routes them to ACARS Hub, aggregators, and other outputs.",
+      "version": "latest-build-603",
+      "group": "Datalink",
+      "methods": [
+        "docker"
+      ]
+    },
+    {
+      "id": "hfdl-observer",
+      "name": "HFDL Observer",
+      "description": "View HFDL traffic from xng or dumphfdl on a local heatmap, or manage a Web-888 receiver. Requires Docker on AMD64 or ARM64.",
+      "version": "0.1.4-b644e2cdd7b3",
+      "group": "Datalink",
+      "methods": [
+        "docker"
+      ]
+    },
+    {
+      "id": "acars-bridge",
+      "name": "ACARS Bridge",
+      "description": "Monitor decoder messages on a TCP or ZeroMQ stream. Optionally relay them to ACARS Hub, ACARS Router or HFDL Observer.",
+      "version": "0.3.1-a08f02de9c0f",
+      "group": "Datalink",
+      "methods": [
+        "docker"
+      ]
+    },
+    {
+      "id": "ais-catcher",
+      "name": "AIS-Catcher",
+      "description": "AIS receiver and decoder. Captures Automatic Identification System signals from ships and maritime vessels on 161.975 and 162.025 MHz.",
+      "version": "v0.71",
+      "group": "Maritime",
+      "methods": [
+        "native",
+        "docker"
+      ]
+    },
+    {
+      "id": "shipfeeder",
+      "name": "Ship Feeder",
+      "description": "AIS data feeder based on AIS-Catcher. Feeds ship tracking data to multiple aggregators including MarineTraffic, VesselFinder, and others.",
+      "version": "latest-build-62644",
+      "group": "Maritime",
+      "methods": [
+        "docker"
+      ]
+    },
+    {
+      "id": "rtl-airband",
+      "name": "rtl_airband",
+      "description": "Multi-channel AM/FM demodulator for airband frequencies. Streams live audio from aviation voice channels (Tower, Ground, Approach) via Icecast.",
+      "version": "latest-build-772",
+      "group": "Voice and sensors",
+      "methods": [
+        "native",
+        "docker"
+      ]
+    },
+    {
+      "id": "rtl-433",
+      "name": "rtl_433",
+      "description": "Generic data receiver for ISM band devices. Decodes weather stations, tire pressure sensors, doorbells, and hundreds of other 433/868/915 MHz devices.",
+      "version": "25.12",
+      "group": "Voice and sensors",
+      "methods": [
+        "native",
+        "docker"
+      ]
+    },
+    {
+      "id": "radiosonde-auto-rx",
+      "name": "radiosonde_auto_rx",
+      "description": "Finds and decodes weather balloons (radiosondes) on 400-406 MHz by itself, shows them on its own web page and feeds SondeHub, an MQTT broker and other trackers.",
+      "version": "1.9.0",
+      "group": "Voice and sensors",
+      "methods": [
+        "native",
+        "docker"
+      ]
+    },
+    {
+      "id": "satdump",
+      "name": "SatDump",
+      "description": "Satellite data processing suite. Decodes weather satellite imagery and data from NOAA, Meteor-M, GOES, Himawari, and other satellites.",
+      "version": "24-108fe5cf0feb3e792fc5c3e951144a422851265a",
+      "group": "Satellites",
+      "methods": [
+        "native",
+        "docker"
+      ]
+    },
+    {
+      "id": "jaero",
+      "name": "JAERO",
+      "description": "Inmarsat Aero ACARS decoder for the Linux desktop.",
+      "version": "1d4e515921244aec1d85a03f5f38b4e7818fdbe6",
+      "group": "Satellites",
+      "methods": [
+        "native",
+        "docker"
+      ]
+    },
+    {
+      "id": "iridium-sniffer",
+      "name": "iridium-sniffer",
+      "description": "Iridium L-band receiver and ACARS decoder for SDRs or IQ recordings.",
+      "version": "404c8ce76cfb54aaa46bc098bbfe32a1849a199d",
+      "group": "Satellites",
+      "methods": [
+        "native",
+        "docker"
+      ]
+    },
+    {
+      "id": "iridium-toolkit",
+      "name": "iridium-toolkit",
+      "description": "Iridium frame parser and ACARS reassembler for demodulated data.",
+      "version": "f32730ffb1efcf0f1a543602dafd38246d356016",
+      "group": "Satellites",
+      "methods": [
+        "native",
+        "docker"
+      ]
+    },
+    {
+      "id": "aero-cli",
+      "name": "aero-cli",
+      "description": "Headless Inmarsat Aero L-band and C-band receiver and ACARS decoder.",
+      "version": "ec3d4a3a38d40f7a7c75dbd49175095462e97a04",
+      "group": "Satellites",
+      "methods": [
+        "native",
+        "docker"
+      ]
+    },
+    {
+      "id": "sdrreceiver",
+      "name": "SDRReceiver",
+      "description": "Multichannel RTL-SDR desktop receiver for JAERO.",
+      "version": "9697d369ddaa5601435f5794e7ee67149d959729",
+      "group": "Satellites",
+      "methods": [
+        "native",
+        "docker"
+      ]
+    },
+    {
+      "id": "gr-iridium",
+      "name": "gr-iridium",
+      "description": "GNU Radio Iridium demodulator with an ACARS pipeline using iridium-toolkit.",
+      "version": "a09b2546194a644bc756c6f25589ba8869c45433",
+      "group": "Satellites",
+      "methods": [
+        "native",
+        "docker"
+      ]
+    },
+    {
+      "id": "inmarsat-sniffer",
+      "name": "inmarsat-sniffer",
+      "description": "Multichannel Inmarsat L-band Aero and experimental STD-C/EGC receiver.",
+      "version": "38b642286d9031ae6d38244ea9f00b1ab20d88e8",
+      "group": "Satellites",
+      "methods": [
+        "native",
+        "docker"
+      ]
+    },
+    {
+      "id": "hfdl-autopilot",
+      "name": "hfdl-autopilot",
+      "description": "Archived ARM-only frequency scheduler for dumphfdl. Requires a separate dumphfdl installation.",
+      "version": "0.2.0",
+      "group": "Optional tools",
+      "methods": [
+        "native"
+      ]
+    }
+  ],
+  "modes": [
+    "acars",
+    "vdl2",
+    "hfdl",
+    "airband",
+    "ais",
+    "adsb",
+    "uat",
+    "sonde",
+    "iridium",
+    "std-c",
+    "ads-l",
+    "vdes",
+    "dsc",
+    "navtex",
+    "sarsat",
+    "aprs",
+    "meshtastic",
+    "meshcore",
+    "fanet",
+    "pocsag",
+    "flex",
+    "eot",
+    "atcs",
+    "itc",
+    "time",
+    "rid-wifi",
+    "dji-droneid",
+    "drone-link",
+    "fpv",
+    "analog-video",
+    "ble",
+    "ble5",
+    "bt-classic",
+    "rid-bt",
+    "drone-rf",
+    "aero-l",
+    "aero-c",
+    "dme",
+    "vor",
+    "ils",
+    "ft8",
+    "ft4",
+    "wspr"
+  ],
+  "xng_ingest": {
+    "acars": "gateway-or-direct",
+    "vdl2": "gateway-or-direct",
+    "hfdl": "gateway-or-direct",
+    "airband": "atc",
+    "ais": "gateway-or-direct",
+    "adsb": "partner-only",
+    "uat": "partner-only",
+    "sonde": "gateway-or-direct",
+    "iridium": "gateway-or-direct",
+    "std-c": "gateway",
+    "ads-l": "gateway",
+    "vdes": "gateway",
+    "dsc": "gateway",
+    "navtex": "gateway",
+    "sarsat": "gateway",
+    "aprs": "gateway",
+    "meshtastic": "gateway",
+    "meshcore": "gateway",
+    "fanet": "gateway",
+    "pocsag": "gateway",
+    "flex": "gateway",
+    "eot": "gateway",
+    "atcs": "gateway",
+    "itc": "gateway",
+    "time": "local",
+    "rid-wifi": "opt-in",
+    "dji-droneid": "opt-in",
+    "drone-link": "opt-in",
+    "fpv": "opt-in",
+    "analog-video": "gateway",
+    "ble": "gateway",
+    "ble5": "gateway",
+    "bt-classic": "gateway",
+    "rid-bt": "opt-in",
+    "drone-rf": "opt-in",
+    "aero-l": "gateway-or-direct",
+    "aero-c": "gateway-or-direct",
+    "dme": "gateway",
+    "vor": "local",
+    "ils": "local",
+    "ft8": "gateway",
+    "ft4": "gateway",
+    "wspr": "gateway"
+  }
+}

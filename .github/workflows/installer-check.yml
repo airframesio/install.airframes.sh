@@ -2,10 +2,10 @@ name: Installer check
 
 on:
   pull_request:
-    paths: ['installer', 'tests/**', 'tui/**', 'tools/**', '.github/workflows/installer-check.yml']
+    paths: ['installer', 'index.html', 'llms.txt', 'site.js', 'style.css', 'media/**', 'catalog.json', 'schema.json', 'build-config.json', 'tests/**', 'tui/**', 'tools/**', '.github/workflows/installer-check.yml']
   push:
     branches: [main]
-    paths: ['installer', 'tests/**', 'tui/**', 'tools/**', '.github/workflows/installer-check.yml']
+    paths: ['installer', 'index.html', 'llms.txt', 'site.js', 'style.css', 'media/**', 'catalog.json', 'schema.json', 'build-config.json', 'tests/**', 'tui/**', 'tools/**', '.github/workflows/installer-check.yml']
 
 permissions:
   contents: read
@@ -21,6 +21,26 @@ jobs:
 
       - name: ShellCheck (errors)
         run: shellcheck -S error installer
+
+      - name: Offline installation, radios, identity, routing and recovery
+        run: |
+          python3 tools/publish-catalog.py --check
+          for suite in satellite sdr identity radio-plan feeds lifecycle schema automation acars-hub observer migration-safety timer docker-profiles; do
+            bash "tests/$suite.sh"
+          done
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Website planner and catalog search
+        run: |
+          node --check site.js
+          npm install --prefix "$RUNNER_TEMP/site" --no-audit --no-fund --ignore-scripts jsdom@29.0.1
+          NODE_PATH="$RUNNER_TEMP/site/node_modules" node tests/site_dom_test.cjs
+
+      - name: Site metadata and xng mode catalog
+        run: python3 tests/site_metadata_test.py
 
       - name: Smoke test
         shell: bash
