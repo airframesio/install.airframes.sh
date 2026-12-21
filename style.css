@@ -506,14 +506,14 @@ footer nav a { color: var(--muted); font-weight: 500; }
 .clip-cover:hover span { background: #99ffe7; }
 .clip-link { min-height: 44px; color: var(--soft); font-size: .95rem; font-weight: 630; }
 .clip-link:hover { text-decoration: underline; }
-.recordings figcaption { margin-top: .8rem; gap: .45rem 1rem; }
+.recordings figcaption { margin-top: .8rem; gap: .15rem 1rem; }
 .recordings figcaption p {
-  flex: 1 1 34rem;
+  flex-basis: 100%;
   color: var(--soft);
   font-size: .94rem;
   text-wrap: pretty;
 }
-.recordings a[href="#recordings"] { color: var(--muted); }
+.recordings a[href="#recordings"] { margin-inline-start: auto; color: var(--muted); }
 .recordings a[href="#recordings"]:hover { color: white; }
 :is(.planner, .catalog, .tools) {
   padding-block: clamp(44px, 4.2vw, 68px);
@@ -726,6 +726,8 @@ legend { margin-bottom: .8rem; }
   .clips { gap: 0 1rem; }
   .clips a { font-size: .9rem; gap: .32em; }
   .recordings figure { scroll-margin-top: 7rem; }
+  .recordings figcaption { column-gap: .55rem; }
+  .recordings figcaption :is(a, button) { font-size: .86rem; }
   #status label { grid-template-columns: 1fr; gap: .45rem; padding: 1rem; }
   .assignment { grid-template-columns: 1fr 44px; row-gap: .5rem; }
   .assignment label:nth-child(2) { grid-column: 1 / -1; }
