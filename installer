@@ -8817,9 +8817,9 @@ PY
 
 fetch_catalog() {
   local url
-  for url in https://installer.airframes.io/catalog.json \
+  for url in https://install.airframes.sh/catalog.json \
              "https://raw.githubusercontent.com/${GITHUB_REPO}/main/catalog.json" \
-             https://install.airframes.sh/catalog.json \
+             https://installer.airframes.io/catalog.json \
              "https://github.com/${GITHUB_REPO}/releases/latest/download/catalog.json"; do
     if curl -fsSL --proto '=https' --proto-redir '=https' --max-filesize 262144 -m 6 "$url" -o "$1" 2>/dev/null &&
        catalog_check_file "$1"; then
@@ -9652,7 +9652,7 @@ prepare_datalink_receivers() {
   elif [ -n "$DATALINK_DEST" ] && [ "$(app_state "$DATALINK_DEST")" != running ]; then
     err "Start $DATALINK_DEST before updating its decoder, or run a fresh decoder setup without it."; return 1
   fi
-  if [[ " ${SELECTED_DECODERS[*]} " == *" acarsdec "* && "$SELECTED_METHOD" != docker ]]; then
+  if [[ -n "$DATALINK_DEST" && " ${SELECTED_DECODERS[*]} " == *" acarsdec "* && "$SELECTED_METHOD" != docker ]]; then
     if [ "$DATALINK_DEST" != acars-router ] ||
        ! sudo grep -Eq '^AR_SEND_UDP_ACARS=([^;]+;)*feed\.airframes\.io:5550(;|$)' "$APPS_DIR/acars-router/env"; then
       err "ACARS Router is missing the acarsdec route to Airframes. Review the ACARS destinations."; return 1

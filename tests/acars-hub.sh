@@ -72,6 +72,19 @@ reject plan dumpvdl2 acarshub --set acarshub.VDLM_CONNECTIONS=tcp://other:1234
 reject plan acars-router --set acars-router.AR_SEND_UDP_VDLM2='receiver:65536'
 reject plan acars-router --set acars-router.AR_SEND_UDP_HFDL='127.0.0.1:5556'
 reject plan acarsdec acarshub
+for method in binary source package; do
+  (
+    plan acarsdec --method "$method"
+    SDR_INDEX=0
+    prepare_datalink_receivers
+    build_run_command acarsdec | grep -Fq ' -j feed.airframes.io:5550 '
+    DATALINK_DEST=acars-router
+    app_state() { echo running; }
+    reject prepare_datalink_receivers
+    grep -q 'missing the acarsdec route' "$BUILD_DIR/failure"
+  )
+done
+echo 'ok native acarsdec feeds Airframes directly and verifies routed feeds'
 (
   plan acarsdec acars-router acarshub --set 'acars-router.AR_SEND_UDP_VDLM2=other:1234'
   prepare_datalink_receivers > /dev/null

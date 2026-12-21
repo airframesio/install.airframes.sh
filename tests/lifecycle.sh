@@ -153,8 +153,15 @@ printf '{"schema":1,"installer":"$(whoami)","clients":[{"id":"xng","version":"0.
 reject catalog_check_file "$BUILD_DIR/bad"
 (
   curl() {
+    [[ "$*" == *'https://install.airframes.sh/catalog.json'* ]] || exit 1
+    cp "$BUILD_DIR/local" "${@: -1}"
+  }
+  [ "$(fetch_catalog "$BUILD_DIR/remote")" = https://install.airframes.sh/catalog.json ]
+)
+(
+  curl() {
     local args="$*"
-    if [[ "$args" == *'installer.airframes.io'* ]]; then cp "$BUILD_DIR/bad" "${@: -1}"
+    if [[ "$args" == *'install.airframes.sh/catalog.json'* ]]; then cp "$BUILD_DIR/bad" "${@: -1}"
     elif [[ "$args" == *'raw.githubusercontent.com'* ]]; then cp "$BUILD_DIR/local" "${@: -1}"
     else exit 1; fi
   }
