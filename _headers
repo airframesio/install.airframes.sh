@@ -1,0 +1,5 @@
+# Keep channel selectors such as acars@131.55 intact in copyable commands.
+/
+  Cache-Control: public, max-age=0, must-revalidate, no-transform
+/index.html
+  Cache-Control: public, max-age=0, must-revalidate, no-transform
