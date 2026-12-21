@@ -3,6 +3,13 @@
 # setup. Actual apply/update/uninstall tests run in tests/e2e's isolated VM.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ $(uname -s) == Darwin ]]; then
+  # Apple's Bash 3 has to hand off a file, stream, or /dev/fd to modern Bash.
+  expected=$(bash installer --version --json)
+  [[ $(/bin/bash installer --version --json) == "$expected" ]]
+  [[ $(/bin/bash -s -- --version --json < installer) == "$expected" ]]
+  [[ $(/bin/bash <(cat installer) --version --json) == "$expected" ]]
+fi
 python3 - <<'PY'
 import json, os, pathlib, subprocess, tempfile
 
@@ -40,6 +47,22 @@ with tempfile.TemporaryDirectory() as folder:
     assert not direct["applied"]
     assert run("plan", "AcarsHub", "--app-method=docker")["data"]["target"] == "acarshub"
     assert run("plan", "acars-hub", "--app-method=docker")["data"]["target"] == "acarshub"
+    env["AIRFRAMES_SECRET_TZ"] = "UTC"
+    assert direct == run("plan", "tar1090", "--app-method=docker",
+                         "--set-env=tar1090.TZ=AIRFRAMES_SECRET_TZ")["data"]
+    env["AIRFRAMES_SECRET_FEEDER"] = "57d0d635-68a8-4af2-b580-69e79a9be9a6"
+    app = ["plane-watch", "--app-method=docker", "--set", "plane-watch.BEASTHOST=receiver.local"]
+    args1 = app + ["--planewatch-key-env","AIRFRAMES_SECRET_FEEDER"]
+    args2 = app + ["--set-env","plane-watch.API_KEY=AIRFRAMES_SECRET_FEEDER"]
+    one = run("plan","--config","-",stdin=json.dumps(args1))
+    assert one == run("plan", *args2)
+    assert env["AIRFRAMES_SECRET_FEEDER"] not in json.dumps(one)
+    for bad in ["PATH", "AIRFRAMES_SECRET_ABC[1]", "AIRFRAMES_SECRET_"]:
+        run("plan", *app, "--planewatch-key-env", bad, code=2)
+    run("plan", *app, "--planewatch-key-env", "AIRFRAMES_SECRET_NOT_DEFINED_123", code=3)
+    run("plan", "xng", "--service", code=2)
+    run("plan", "dumpvdl2", "--service", "--no-service", code=2)
+    print("ok private references resolve on the receiver and reject missing and invalid names")
     print("ok identical planning from direct argv, local stdin and a piped installer with an argv file")
 
     manifest = json.loads(pathlib.Path("schema.json").read_text())

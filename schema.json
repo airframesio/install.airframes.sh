@@ -521,10 +521,24 @@
     "--no-service": {
       "type": "flag",
       "takes_value": false,
-      "description": "Install classic clients for manual startup.",
+      "description": "Prepare classic clients for manual startup.",
       "aliases": [],
       "required": false,
-      "sensitive": false
+      "sensitive": false,
+      "conflicts": [
+        "--service"
+      ]
+    },
+    "--service": {
+      "type": "flag",
+      "takes_value": false,
+      "description": "Start the classic decoder after setup or reconfiguration.",
+      "aliases": [],
+      "required": false,
+      "sensitive": false,
+      "conflicts": [
+        "--no-service"
+      ]
     },
     "--app-method": {
       "type": "string",
@@ -543,6 +557,31 @@
         "auto"
       ],
       "default": "native"
+    },
+    "--set-env": {
+      "type": "string",
+      "takes_value": true,
+      "value": "APP.KEY=NAME",
+      "description": "Read an app setting from an AIRFRAMES_SECRET_* environment variable.",
+      "aliases": [],
+      "required": false,
+      "sensitive": true,
+      "repeatable": true,
+      "format": "APP.KEY=AIRFRAMES_SECRET_NAME"
+    },
+    "--planewatch-key-env": {
+      "type": "string",
+      "takes_value": true,
+      "value": "NAME",
+      "description": "Read the feeder UUID from an AIRFRAMES_SECRET_* variable.",
+      "aliases": [],
+      "required": false,
+      "sensitive": false,
+      "repeatable": false,
+      "pattern": "^AIRFRAMES_SECRET_[A-Z0-9_]+$",
+      "conflicts": [
+        "--planewatch-key"
+      ]
     },
     "--set": {
       "type": "string",
@@ -637,7 +676,10 @@
       "required": false,
       "sensitive": true,
       "repeatable": false,
-      "format": "uuid"
+      "format": "uuid",
+      "conflicts": [
+        "--planewatch-key-env"
+      ]
     },
     "--adsb-device": {
       "type": "string",
@@ -758,6 +800,7 @@
         "--freq",
         "--region",
         "--no-service",
+        "--service",
         "--station-id",
         "--feeds"
       ]
@@ -783,6 +826,7 @@
         "--freq",
         "--region",
         "--no-service",
+        "--service",
         "--station-id",
         "--feeds"
       ]
@@ -808,6 +852,7 @@
         "--freq",
         "--region",
         "--no-service",
+        "--service",
         "--station-id",
         "--feeds"
       ]
@@ -833,6 +878,7 @@
         "--freq",
         "--region",
         "--no-service",
+        "--service",
         "--station-id",
         "--feeds"
       ]
@@ -905,6 +951,7 @@
       "options": [
         "--app-method",
         "--set",
+        "--set-env",
         "--feeds",
         "--lat",
         "--lon"
@@ -983,6 +1030,7 @@
       "options": [
         "--app-method",
         "--set",
+        "--set-env",
         "--lat",
         "--lon"
       ],
@@ -1029,7 +1077,8 @@
       ],
       "options": [
         "--app-method",
-        "--set"
+        "--set",
+        "--set-env"
       ],
       "ports": [
         "30978:30978/tcp"
@@ -1080,6 +1129,7 @@
       "options": [
         "--app-method",
         "--set",
+        "--set-env",
         "--lat",
         "--lon"
       ],
@@ -1170,11 +1220,13 @@
       "options": [
         "--app-method",
         "--set",
+        "--set-env",
         "--feeds",
         "--lat",
         "--lon",
         "--alt",
-        "--planewatch-key"
+        "--planewatch-key",
+        "--planewatch-key-env"
       ]
     },
     "airplanes-live": {
@@ -1277,6 +1329,7 @@
       "options": [
         "--app-method",
         "--set",
+        "--set-env",
         "--feeds",
         "--lat",
         "--lon",
@@ -1468,6 +1521,7 @@
       "options": [
         "--app-method",
         "--set",
+        "--set-env",
         "--lat",
         "--lon"
       ],
@@ -1532,7 +1586,8 @@
       "sdr_types": [],
       "options": [
         "--app-method",
-        "--set"
+        "--set",
+        "--set-env"
       ],
       "ports": [
         "15550:15550/tcp",
@@ -1705,6 +1760,7 @@
       "options": [
         "--app-method",
         "--set",
+        "--set-env",
         "--station-id"
       ],
       "ports": [
@@ -1804,7 +1860,8 @@
       "sdr_types": [],
       "options": [
         "--app-method",
-        "--set"
+        "--set",
+        "--set-env"
       ],
       "architectures": [
         "amd64",
@@ -1872,6 +1929,7 @@
       "options": [
         "--app-method",
         "--set",
+        "--set-env",
         "--feeds"
       ],
       "ports": [
@@ -1905,7 +1963,8 @@
       "sdr_types": [],
       "options": [
         "--app-method",
-        "--set"
+        "--set",
+        "--set-env"
       ]
     },
     "rtl-airband": {
@@ -1947,7 +2006,8 @@
       ],
       "options": [
         "--app-method",
-        "--set"
+        "--set",
+        "--set-env"
       ],
       "ports": [
         "8000:8000/tcp"
@@ -1978,7 +2038,8 @@
       ],
       "options": [
         "--app-method",
-        "--set"
+        "--set",
+        "--set-env"
       ]
     },
     "radiosonde-auto-rx": {
@@ -2127,6 +2188,7 @@
       "options": [
         "--app-method",
         "--set",
+        "--set-env",
         "--lat",
         "--lon",
         "--alt",
@@ -2169,7 +2231,8 @@
       ],
       "options": [
         "--app-method",
-        "--set"
+        "--set",
+        "--set-env"
       ],
       "ports": [
         "8081:8081/tcp"
@@ -2244,6 +2307,7 @@
       "options": [
         "--app-method",
         "--set",
+        "--set-env",
         "--station-id"
       ]
     },
@@ -2352,6 +2416,7 @@
       "options": [
         "--app-method",
         "--set",
+        "--set-env",
         "--station-id"
       ]
     },
@@ -2423,6 +2488,7 @@
       "options": [
         "--app-method",
         "--set",
+        "--set-env",
         "--station-id"
       ]
     },
@@ -2514,6 +2580,7 @@
       "options": [
         "--app-method",
         "--set",
+        "--set-env",
         "--station-id"
       ]
     },
@@ -2549,7 +2616,52 @@
         "dumphfdl",
         "vdlm2dec"
       ],
-      "description": "Supported xng and classic feeds, including AIS via xng. ADS-B goes to partners."
+      "description": "Supported xng and classic feeds, including AIS via xng. ADS-B goes to partners.",
+      "xng_ingest": {
+        "acars": "gateway-or-direct",
+        "vdl2": "gateway-or-direct",
+        "hfdl": "gateway-or-direct",
+        "airband": "atc",
+        "ais": "gateway-or-direct",
+        "adsb": "partner-only",
+        "uat": "partner-only",
+        "sonde": "gateway-or-direct",
+        "iridium": "gateway-or-direct",
+        "std-c": "gateway",
+        "ads-l": "gateway",
+        "vdes": "gateway",
+        "dsc": "gateway",
+        "navtex": "gateway",
+        "sarsat": "gateway",
+        "aprs": "gateway",
+        "meshtastic": "gateway",
+        "meshcore": "gateway",
+        "fanet": "gateway",
+        "pocsag": "gateway",
+        "flex": "gateway",
+        "eot": "gateway",
+        "atcs": "gateway",
+        "itc": "gateway",
+        "time": "local",
+        "rid-wifi": "opt-in",
+        "dji-droneid": "opt-in",
+        "drone-link": "opt-in",
+        "fpv": "opt-in",
+        "analog-video": "gateway",
+        "ble": "gateway",
+        "ble5": "gateway",
+        "bt-classic": "gateway",
+        "rid-bt": "opt-in",
+        "drone-rf": "opt-in",
+        "aero-l": "gateway-or-direct",
+        "aero-c": "gateway-or-direct",
+        "dme": "gateway",
+        "vor": "local",
+        "ils": "local",
+        "ft8": "gateway",
+        "ft4": "gateway",
+        "wspr": "gateway"
+      }
     },
     "airplanes-live": {
       "name": "Airplanes.Live",
@@ -2595,6 +2707,7 @@
       "description": "ADS-B from a Beast receiver, with optional MLAT using the antenna position.",
       "required_one_of": [
         "--planewatch-key",
+        "--planewatch-key-env",
         "plane-watch.API_KEY"
       ]
     },
@@ -2724,6 +2837,7 @@
         "--alt",
         "--mlat-name",
         "--planewatch-key",
+        "--planewatch-key-env",
         "--adsb-device"
       ],
       "conflicts": [

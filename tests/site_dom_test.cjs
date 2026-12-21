@@ -67,6 +67,8 @@ async function run(offline, source = catalog) {
     assert.equal(get('#managed-client').parentElement.hidden, true);
     assert.ok(get('#status code').textContent.endsWith(' -- detect'));
     const command = () => get('#plan-command').textContent;
+    const routes = () => Object.fromEntries(all('#routes dt').map(label => [label.textContent, label.nextElementSibling.textContent]));
+    assert.deepEqual(routes(), {Airframes: 'ACARS'});
     assert.ok(command().endsWith("plan xng --modes '0=acars@131.55+131.725' --transport auto --feeds airframes"));
     change('.channels input', '131.55:');
     assert.equal(command(), '');
@@ -119,8 +121,29 @@ async function run(offline, source = catalog) {
     assert.equal(get('#hub').checked || get('#router').checked || get('#observer').checked, false);
     assert.ok(!command().includes('--app-method'));
     assert.ok(!command().includes('airplanes-live'));
+    assert.deepEqual(routes(), {'Local only': 'ADS-B'});
+    assert.equal(get('#transport').disabled, true);
     get('#partner').click();
     assert.ok(command().includes('--feeds airframes,airplanes-live'));
+    assert.deepEqual(routes(), {'Airplanes.Live': 'ADS-B'});
+    for (const [profile, label] of [['uat', 'UAT'], ['vor@113.2', 'VOR'], ['ils@110.3', 'ILS'], ['time', 'Time signals']]) {
+      change('.profile', profile);
+      assert.deepEqual(routes(), {'Local only': label});
+      assert.equal(get('#partner').parentElement.hidden, true);
+      assert.ok(!command().includes('airplanes-live'));
+      assert.ok(command().includes('--feeds airframes'));
+    }
+    change('.profile', 'rid-bt');
+    assert.deepEqual(routes(), {'Local by default': 'Bluetooth Remote ID'});
+    change('.profile', 'ais:vdes');
+    assert.equal(get('#transport').disabled, false);
+    assert.deepEqual(routes(), {Airframes: 'AIS', 'Gateway if supported': 'VDES'});
+    change('#transport', 'ports');
+    assert.deepEqual(routes(), {'Airframes · direct': 'AIS', 'Local only': 'VDES'});
+    change('.profile', 'vdes');
+    assert.deepEqual(routes(), {'Local only': 'VDES'});
+    assert.equal(get('#transport').disabled, false);
+    change('#transport', 'auto');
     change('.profile', 'acars');
     assert.ok(!command().includes('airplanes-live'));
     change('.selector', 'R2.01');
@@ -170,6 +193,7 @@ async function run(offline, source = catalog) {
     change('#ident', 'TEST-123');
     get('[value="script"]').click();
     const exported = decodeURIComponent(get('#download-config').href.split(',')[1]);
+    assert.deepEqual(routes(), {Airframes: 'HFDL', 'Airplanes.Live': 'ADS-B'});
     assert.deepEqual(JSON.parse(exported), JSON.parse(readFileSync('tests/e2e/website-station.json', 'utf8')));
     get('#start-over').click();
     assert.equal(all('#clients .entry').length,catalog.clients.length);

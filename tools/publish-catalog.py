@@ -32,6 +32,15 @@ for app in apps.values():
     clients.append(entry)
 catalog = dict(schema=1, installer=setting("VERSION"), clients=clients,
                modes=setting("XNG_MODES_ALL").split())
+ingest = {}
+for policy in ("gateway-or-direct", "gateway", "local", "atc", "partner-only", "opt-in"):
+    for mode in setting("XNG_INGEST_" + policy.upper().replace("-", "_")).split():
+        if mode in ingest:
+            sys.exit(f"Duplicate ingest policy for {mode}")
+        ingest[mode] = policy
+if set(ingest) != set(catalog["modes"]):
+    sys.exit(f"Check xng ingest policies for {sorted(set(ingest) ^ set(catalog['modes']))}")
+catalog["xng_ingest"] = {m: ingest[m] for m in catalog["modes"]}
 schema = manifest(catalog, apps, classic)
 
 
@@ -51,12 +60,17 @@ def pretty(data):
 engine = embed(source, "CATALOG_JSON", catalog)
 engine = embed(engine, "SCHEMA_JSON", schema)
 outputs = {root / "catalog.json": pretty(catalog), root / "schema.json": pretty(schema), script: engine}
+site = root / "site.js"
+js = site.read_text()
+start = js.index("  const ingest = ") + len("  const ingest = ")
+end = js.index(";\n  // End generated ingest", start)
+outputs[site] = js[:start] + pretty(catalog["xng_ingest"]).strip().replace("\n", "\n  ") + js[end:]
 for path, body in outputs.items():
     current = path.read_text() if path.exists() else None
     if current == body:
         continue
     if "--check" in sys.argv:
         sys.exit(f"Run python3 tools/publish-catalog.py to refresh {path.name}")
-    if path == script and current != source:
-        sys.exit("The installer changed while generating its catalog. Run the generator again.")
+    if (path == script and current != source) or (path == site and current != js):
+        sys.exit(f"{path.name} changed while generating the catalog. Run the generator again.")
     path.write_text(body)

@@ -7,6 +7,7 @@ mod ansi;
 mod app;
 mod catalog;
 mod engine;
+mod export;
 mod feeds;
 #[cfg(test)]
 mod interaction_tests;
@@ -169,6 +170,10 @@ fn run(engine: engine::Engine, show_intro: bool) -> io::Result<i32> {
         }
     }
     ratatui::restore();
+    // Preserve copyable commands after leaving the alternate screen, even over SSH.
+    for receipt in app.exported {
+        eprintln!("\n{receipt}");
+    }
     Ok(app.result)
 }
 

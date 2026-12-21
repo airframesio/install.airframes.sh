@@ -6,10 +6,11 @@
 
 - [Interactive installer](https://install.airframes.sh/#interactive) — Run `curl -sSL https://install.airframes.sh/installer | bash` in a terminal. Choose xng, assign compatible modes and channels to each radio and review your settings. Scan the sign-in code to link your account.
 - [Requirements](https://install.airframes.sh/#requirements) — Connect an SDR and antenna. Use curl and Bash 4 or newer on Linux, Raspberry Pi OS, macOS with Homebrew or Windows via WSL.
-- [Keyboard guide](https://install.airframes.sh/#setup) — Enter opens one client. Use Space to select multiple clients or modes and Tab to enter channels. Press End to review and P to preview.
+- [Keyboard guide](https://install.airframes.sh/#setup) — Enter opens one client. Use Space to select multiple clients or modes and Tab to enter channels. Press End to review and P to preview. Press E at review to export station arguments as a private JSON file for scripts or handoff.
 - [Plain questions](https://install.airframes.sh/#plain) — Use `--plain` for numbered terminal prompts.
 - [Scripts](https://install.airframes.sh/#automation) — With Bash 4+ and Python 3, use `bash installer schema --json` to discover commands and options. Use `bash installer detect --json` for hardware. Store a JSON array of argument strings in station.json. Preview with `bash installer plan --config station.json --non-interactive --json`. Check the exit code and JSON result before applying the same command without `plan`. Use `--config -` to read the array from standard input.
 - [CLI schema](https://install.airframes.sh/schema.json) — Machine-readable commands, options, clients and exit codes for the published release.
+- [Plane.Watch key](https://install.airframes.sh/#automation) — Set the feeder key in the environment and use `--planewatch-key-env AIRFRAMES_SECRET_PLANEWATCH_KEY` so the key stays out of station.json and shell history.
 - [Manage a station](https://install.airframes.sh/#manage) — Use status, sign-in, catalog check, update, reconfigure or fix on the receiver.
 - [Install reports](https://install.airframes.sh/#reports) — Anonymous installation reports are opt-in.
 
@@ -18,7 +19,7 @@
 - [Station planner](https://install.airframes.sh/#planner) — Build a command locally and preview it on the receiver with `plan xng` before installing. Use `detect` to find radio serials. Choose For scripts to export station.json.
 - [Sharing a radio](https://install.airframes.sh/#channels) — Join channels with + and shared modes with a colon, for example `--modes '0=acars@131.55+131.725:vdl2@136.975'` on an Airspy R2. Check tuning span, USB throughput and CPU load. ADS-B and UAT need dedicated radios.
 - [Station identity](https://install.airframes.sh/#station-uuid) — Pass a registered xng station UUID with `--station-uuid`. Keep its name in `--station-id`. Legacy ident-only configurations remain supported.
-- [Feed selection](https://install.airframes.sh/#destinations) — List networks with `feeds`. Include airframes for xng or classic clients when specifying `--feeds`. QUIC is available for xng. Automatic transport permits TLS and direct fallback. AIS-Catcher supports MarineTraffic, VesselFinder and AISHub with assigned UDP endpoints.
+- [Feed selection](https://install.airframes.sh/#destinations) — Include airframes for xng or classic clients when specifying `--feeds`. Automatic transport permits QUIC, TLS and direct fallback. Direct ports cover ACARS, VDL2, HFDL, AIS, Aero L-band, Aero C-band, Iridium and radiosondes. VDES requires gateway support. Time, VOR and ILS stay local. Drone detections require a separate opt-in. Airband uses the ATC connection. AIS-Catcher supports MarineTraffic, VesselFinder and AISHub with assigned UDP endpoints.
 - [Clients and feeds](https://install.airframes.sh/#catalog) — Search clients and installation methods. The [machine-readable catalog](https://install.airframes.sh/catalog.json) lists client versions and modes. Run `catalog check` on the receiver to check updates.
 
 ## Datalink tools
@@ -33,7 +34,7 @@
 
 - [xng mode catalog](https://install.airframes.sh/#signals) — The installer offers all 43 xng modes across compatible radios. Enter a receiver frequency in MHz for Aero, DME, VOR and ILS, for example --modes 0=vor@113.2.
 - [Aircraft](https://install.airframes.sh/#aircraft) — ACARS, VDL Mode 2, HFDL, Mode S, ADS-B, UAT and ADS-L.
-- [ADS-B feeds](https://install.airframes.sh/#adsb) — ADS-B can go to Airplanes.Live and Plane Watch, or to adsb.fi, ADSB.lol and TheAirTraffic via Docker Ultrafeeder. Airframes does not ingest ADS-B.
+- [ADS-B feeds](https://install.airframes.sh/#adsb) — ADS-B can go to Airplanes.Live and Plane Watch, or to adsb.fi, ADSB.lol and TheAirTraffic via Docker Ultrafeeder. Airframes does not ingest ADS-B or UAT. UAT stays local in this planner.
 - [Satellites](https://install.airframes.sh/#satellites) — xng supports Inmarsat Aero on C-band and L-band, Inmarsat STD-C/EGC on L-band and Iridium on L-band. Choose aero-cli for headless reception or SDRReceiver with JAERO on a desktop. Iridium clients include iridium-sniffer, gr-iridium and iridium-toolkit. inmarsat-sniffer receives multichannel Aero and experimental STD-C. All seven tools build natively or in Docker. Automatic startup and Airframes forwarding are opt-in for aero-cli, inmarsat-sniffer (Aero only), iridium-sniffer and gr-iridium. SatDump handles weather satellite imagery.
 - [Ships](https://install.airframes.sh/#ships) — AIS, VDES, DSC and NAVTEX.
 - [Balloons](https://install.airframes.sh/#balloons) — Radiosonde telemetry with xng or radiosonde_auto_rx.

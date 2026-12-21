@@ -1,6 +1,58 @@
 //! Only explicitly requested routes are added. Existing feeds are managed
 //! separately and are never implicitly uninstalled by reconfiguration.
 use crate::app::{App, Field};
+use std::collections::{BTreeSet, HashMap};
+use std::sync::OnceLock;
+
+/// Summarize exceptions to the selected transport, including mixed captures.
+/// The same table drives the browser planner and the CLI schema.
+#[derive(Default)]
+pub struct Ingest {
+    pub eligible: bool,
+    pub gateway: BTreeSet<String>,
+    pub local: BTreeSet<String>,
+    pub opt_in: BTreeSet<String>,
+    pub atc: bool,
+}
+
+impl Ingest {
+    pub fn add(&mut self, job: &str, ports: bool, sign_in: bool) {
+        #[derive(serde::Deserialize)]
+        struct Catalog {
+            xng_ingest: HashMap<String, String>,
+        }
+        static CATALOG: OnceLock<Catalog> = OnceLock::new();
+        let catalog = CATALOG.get_or_init(|| {
+            serde_json::from_str(include_str!("../../catalog.json")).expect("generated catalog")
+        });
+        for session in job.split(':') {
+            let mode = session.split('@').next().unwrap_or_default();
+            if mode.is_empty() || mode == "off" || mode.starts_with("keep-") {
+                continue;
+            }
+            let name = mode.to_ascii_uppercase();
+            match catalog.xng_ingest.get(mode).map(String::as_str) {
+                Some("gateway-or-direct") => self.eligible = true,
+                Some("gateway") if !ports => {
+                    self.eligible = true;
+                    self.gateway.insert(name);
+                }
+                Some("atc") if sign_in => {
+                    self.eligible = true;
+                    self.atc = true;
+                }
+                Some("opt-in") => {
+                    self.opt_in.insert(name);
+                }
+                Some("partner-only") => {}
+                _ => {
+                    self.local.insert(name);
+                }
+            }
+        }
+    }
+}
+
 
 const ULTRAFEEDER: [(&str, &str); 3] = [
     ("adsb-fi", "adsb.fi"),

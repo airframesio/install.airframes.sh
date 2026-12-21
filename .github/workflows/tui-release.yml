@@ -7,7 +7,7 @@ name: TUI release
 on:
   push:
     branches: [main]
-    paths: ['installer', 'tui/**', '.github/workflows/tui-release.yml']
+    paths: ['installer', 'catalog.json', 'schema.json', 'tui/**', '.github/workflows/tui-release.yml']
   workflow_dispatch:
     inputs:
       replace:
@@ -76,9 +76,20 @@ jobs:
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Name it
         run: cp tui/target/${{ matrix.target }}/release/airframes-installer-tui airframes-installer-tui-${{ matrix.name }}
-      - name: It starts
+      - name: Install modern Bash for the embedded engine
+        if: matrix.name == 'macos-arm64'
+        run: brew list --versions bash >/dev/null || brew install bash
+      - name: Check startup and embedded CLI
         if: matrix.name == 'linux-amd64' || matrix.name == 'macos-arm64'
-        run: ./airframes-installer-tui-${{ matrix.name }} --check
+        run: |
+          binary=./airframes-installer-tui-${{ matrix.name }}
+          "$binary" --check
+          "$binary" schema --json > embedded.json
+          python3 -c 'import json; assert json.load(open("embedded.json")) == json.load(open("schema.json"))'
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            /bin/bash -s -- --version --json < installer
+            /bin/bash <(cat installer) --version --json
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: tui-${{ matrix.name }}
@@ -89,6 +100,9 @@ jobs:
     needs: [plan, build]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - name: Check published manifests against the installer
+        run: python3 tools/publish-catalog.py --check
       - uses: actions/download-artifact@v4
         with:
           pattern: tui-*
@@ -99,12 +113,13 @@ jobs:
           TAG: installer-v${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
-          sha256sum airframes-installer-tui-* > SHA256SUMS
+          assets=(airframes-installer-tui-* installer catalog.json schema.json)
+          sha256sum "${assets[@]}" > SHA256SUMS
           cat SHA256SUMS
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" airframes-installer-tui-* SHA256SUMS --clobber -R "$GITHUB_REPOSITORY"
+            gh release upload "$TAG" "${assets[@]}" SHA256SUMS --clobber -R "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" airframes-installer-tui-* SHA256SUMS -R "$GITHUB_REPOSITORY" \
+            gh release create "$TAG" "${assets[@]}" SHA256SUMS -R "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" --title "Installer ${TAG#installer-v}" \
-              --notes "The full-screen interface of the Airframes Installer, one program per platform. The installer downloads the right one and checks it against SHA256SUMS; you don't need to fetch these yourself."
+              --notes "Airframes Installer with the matching catalog, CLI schema and full-screen binaries. The installer downloads and checks the binary for your platform."
           fi

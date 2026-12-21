@@ -95,9 +95,14 @@ OPTIONS = {
                       example="acarsdec=RX1,dumpvdl2=RX2", sensitive=True),
     "--freq": value("FREQUENCIES", "Provide space-separated classic frequencies in one argument.",
                     example="136.65 136.975"),
-    "--no-service": flag("Install classic clients for manual startup."),
+    "--no-service": flag("Prepare classic clients for manual startup.", conflicts=["--service"]),
+    "--service": flag("Start the classic decoder after setup or reconfiguration.", conflicts=["--no-service"]),
     "--app-method": value("METHOD", "Choose native, Docker or native where available with Docker fallback.",
                           aliases=["--apps-method"], choices=["native", "docker", "auto"], default="native"),
+    "--set-env": value("APP.KEY=NAME", "Read an app setting from an AIRFRAMES_SECRET_* environment variable.",
+                       repeatable=True, format="APP.KEY=AIRFRAMES_SECRET_NAME", sensitive=True),
+    "--planewatch-key-env": value("NAME", "Read the feeder UUID from an AIRFRAMES_SECRET_* variable.",
+                                 pattern=r"^AIRFRAMES_SECRET_[A-Z0-9_]+$", conflicts=["--planewatch-key"]),
     "--set": value("APP.KEY=VALUE", "Set a client setting. The last value for a key wins.",
                    repeatable=True, sensitive=True, example="tar1090.BEASTHOST=receiver.local"),
     "--feeds": value("IDS", "Enable comma-separated network IDs. Include airframes with xng or classic clients.",
@@ -109,7 +114,7 @@ OPTIONS = {
                    sensitive=True, requires=["--lat"]),
     "--alt": value("HEIGHT", "Antenna height above sea level. Use m or ft.", example="120m", sensitive=True),
     "--mlat-name": value("NAME", "Name shown on the MLAT map.", sensitive=True),
-    "--planewatch-key": value("KEY", "Use the Plane.Watch feeder UUID.", format="uuid", sensitive=True),
+    "--planewatch-key": value("KEY", "Use the Plane.Watch feeder UUID.", format="uuid", sensitive=True, conflicts=["--planewatch-key-env"]),
     "--adsb-device": value("ID", "Select a radio for a new ADS-B decoder.", sensitive=True),
     "--report": flag("Send an anonymous installation report.", conflicts=["--no-report"]),
     "--no-report": flag("Skip the installation report.", conflicts=["--report"]),
@@ -130,7 +135,7 @@ def networks(classic):
                            source_setting=key + ".BEASTHOST", mlat_options=["--lat", "--lon", "--alt"],
                            mlat_methods=["docker"] if key == "plane-watch" else ["native", "docker"],
                            description="ADS-B from a Beast receiver, with optional MLAT using the antenna position.")
-    routes["plane-watch"]["required_one_of"] = ["--planewatch-key", "plane-watch.API_KEY"]
+    routes["plane-watch"]["required_one_of"] = ["--planewatch-key", "--planewatch-key-env", "plane-watch.API_KEY"]
     for key, name in [("adsb-fi", "adsb.fi"), ("adsb-lol", "ADSB.lol"), ("theairtraffic", "TheAirTraffic")]:
         routes[key] = dict(name=name, clients=["ultrafeeder"], methods=["docker"],
                            description="1090 MHz ADS-B via Docker Ultrafeeder." + (" Data is published under CC0." if key == "adsb-lol" else ""))
@@ -204,6 +209,7 @@ CLIENT_ALIASES = {"xng": ["station", "migrate"], "acarshub": ["acars-hub"],
 
 def manifest(catalog, apps, classic):
     routes = networks(classic)
+    routes["airframes"]["xng_ingest"] = catalog["xng_ingest"]
     clients = {}
     for item in catalog["clients"]:
         key = item["id"]
@@ -217,13 +223,13 @@ def manifest(catalog, apps, classic):
                      requires_frequency=["aero-l", "aero-c", "dme", "vor", "ils"])
         elif key in classic:
             c.update(kind="classic", needs_sdr=True, conflicts=["xng"],
-                     options=["--method", "--device", "--sdr", "--freq", "--region", "--no-service",
+                     options=["--method", "--device", "--sdr", "--freq", "--region", "--no-service", "--service",
                               "--station-id", "--feeds"])
         else:
             app = apps[key]
             settings = app_settings(app)
             c.update(kind="app", needs_sdr=app["needs_sdr"], sdr_types=app["sdr_types"],
-                     options=["--app-method"] + (["--set"] if settings else []), settings=settings)
+                     options=["--app-method"] + (["--set", "--set-env"] if settings else []), settings=settings)
             if app.get("ports"):
                 c["ports"] = app["ports"]
             if key == "hfdl-observer":
@@ -239,7 +245,7 @@ def manifest(catalog, apps, classic):
             if key in ("airplanes-live", "plane-watch", "radiosonde-auto-rx"):
                 c["options"].append("--alt")
             if key == "plane-watch":
-                c["options"].append("--planewatch-key")
+                c["options"].extend(["--planewatch-key", "--planewatch-key-env"])
             if key == "airplanes-live":
                 c["options"].append("--mlat-name")
             if "STATION" in settings or key == "radiosonde-auto-rx":
@@ -250,7 +256,7 @@ def manifest(catalog, apps, classic):
         schema=1, installer=catalog["installer"],
         commands=COMMANDS, options=OPTIONS, clients=clients, networks=routes, modes=catalog["modes"],
         shortcuts={"all": {"clients": list(classic)}, "adsb": {"aliases": ["ads-b", "ADSB"],
-                   "options": ["--lat", "--lon", "--alt", "--mlat-name", "--planewatch-key", "--adsb-device"],
+                   "options": ["--lat", "--lon", "--alt", "--mlat-name", "--planewatch-key", "--planewatch-key-env", "--adsb-device"],
                    "conflicts": ["--feeds"]}},
         syntax=dict(case_sensitive_clients=False, value_forms=["--name VALUE", "--name=VALUE"],
                     repeat_policy="last", settings="--set APP.KEY=VALUE", client_arguments="positional",

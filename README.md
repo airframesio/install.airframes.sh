@@ -34,6 +34,7 @@ after `curl -sSL https://install.airframes.sh/installer | bash -s --` once relea
 | Configure a radio | `Enter` opens its modes, `Space` selects multiple modes, `Tab` edits the highlighted mode’s channels in MHz |
 | Adjust settings | `F2` reveals advanced options. Use `Esc` to go back. |
 | Check the plan | `End` jumps to review, `PgUp` and `PgDn` scroll, `P` previews without installing. Return to the settings to make changes or choose Install. Press `Y` when asked to confirm changes to existing services. |
+| Save for a script | At review, press `E`, check the path, then press `Enter` to save. `Q` exits and prints the preview and apply commands. `Esc` goes back. |
 | Manage a station | `S` shows status, `C` compares catalogs, `R` edits the highlighted managed client, `U` updates it with its saved settings |
 
 ```bash
@@ -45,6 +46,13 @@ installer plan acarsdec dumpvdl2 --device acarsdec=RX1,dumpvdl2=RX2 --station-id
 Selecting an app on its own leaves xng out. For example, choose only ACARS Hub
 to view messages from an existing decoder, or select xng with ACARS Hub to
 set up both. When editing a saved app, leave a field blank to keep its value.
+
+**From a terminal to a script** — press `End` then `E` to export without
+installing. The suggested file is `$HOME/airframes-station.json` (mode
+0600). Existing files are never overwritten. Treat the file as private.
+It can include a station name, UUID, location and feed destinations.
+The export leaves approval to the caller and references credentials by
+environment variable. [Replay a saved setup](docs/automation.md#2-build-a-plan).
 
 Replace indices and serials with those from `detect`. `plan` (also
 `--dry-run`) checks the setup without installing, signing in, registering a
@@ -112,8 +120,10 @@ installer reconfigure tar1090 --set tar1090.BEASTHOST=receiver.local
 
 `catalog` lists the 29 bundled clients offline. `catalog check --json`
 compares known versions with the catalog on installer.airframes.io, GitHub
-main or install.airframes.sh, in that order, and checks the xng release on
-GitHub. A missing catalog yields an offline result and a nonzero exit status.
+main, install.airframes.sh and the latest GitHub release, in that order.
+It skips invalid catalogs and those from older installer versions. It also
+checks the xng release on GitHub. If all catalogs fail, the result reports
+offline with a nonzero exit status.
 Only version data comes from the remote catalog. Use the latest installer to
 get updated recipes. A catalog version records the recipe for managed apps.
 A floating image tag or an upstream package may change independently.
@@ -124,7 +134,21 @@ service and restores the prior installation on a failed activation.
 `reconfigure` reuses saved settings and maps radios by serial. It keeps
 unlisted radios on their previous assignments and saves the previous TOML
 at `/opt/airframes/config/station.toml.previous`. If the installer cannot
-safely merge a custom file, it stops for review.
+safely merge a custom file, it stops for review. Before activating a pinned
+xng version, the installer checks the merged configuration for features that
+version cannot handle.
+
+On systemd receivers, `installer auto-update on` schedules weekly xng
+updates. The service downloads the installer to a private runtime directory
+and checks the download and Bash syntax before running it. Use
+`installer auto-update off` to disable it. On other systems, run
+`installer update xng` manually.
+
+For a classic decoder, start with `installer plan reconfigure dumpvdl2`.
+If an old profile has no saved device, the installer looks for its managed
+Compose settings. If it still needs the serial, pass `--device SERIAL`.
+Choose `--service` to run it at boot or `--no-service` for manual use.
+A manual setup stays manual by default.
 
 Update one client at a time. Managed app profiles are private and include
 the feed settings needed for a restart. An app installed before profiles
@@ -255,7 +279,7 @@ combining it with the older `adsb` shortcut.
 | --- | --- |
 | `airframes` | Supported xng or classic data. No ADS-B. |
 | `airplanes-live` | ADS-B from a Beast receiver, plus MLAT when an accurate position and altitude are provided. [Check reception](https://airplanes.live/myfeed). |
-| `plane-watch` | ADS-B from a Beast receiver. Enter the [feeder UUID key](https://atc.plane.watch) in the TUI or pass `--planewatch-key`. MLAT requires the Docker client. |
+| `plane-watch` | ADS-B from a Beast receiver. Enter the [feeder UUID key](https://atc.plane.watch) in the TUI or pass `--planewatch-key-env AIRFRAMES_SECRET_PLANEWATCH_KEY`. MLAT requires the Docker client. |
 | `adsb-fi`, `adsb-lol`, `theairtraffic` | 1090 MHz only through [Docker Ultrafeeder](https://github.com/sdr-enthusiasts/docker-adsb-ultrafeeder). Each network gets a separate, persistent identifier. Sending to adsb.lol contributes data under [CC0](https://www.adsb.lol/docs/privacy-license). |
 | `marinetraffic`, `vesselfinder`, `aishub` | Raw NMEA over UDP from [AIS-Catcher](https://jvde-github.github.io/AIS-catcher-docs/configuration/output/UDP/) to your assigned destinations. |
 
@@ -426,7 +450,7 @@ playwright screenshot --viewport-size 1200,630 --wait-for-timeout 500 "file://$P
 ```bash
 bash -n installer && shellcheck -S error installer
 python3 tools/publish-catalog.py --check
-for suite in satellite sdr identity radio-plan feeds lifecycle schema automation acars-hub observer migration-safety; do bash "tests/$suite.sh"; done
+for suite in satellite sdr identity radio-plan feeds lifecycle schema automation acars-hub observer migration-safety timer docker-profiles; do bash "tests/$suite.sh"; done
 python3 tests/site_metadata_test.py
 node tests/site_dom_test.cjs     # needs jsdom
 (cd tui && cargo test --locked)
@@ -436,6 +460,7 @@ pip install ziglang cargo-zigbuild
 tests/e2e/run.sh                 # all scenarios (needs Docker)
 # Set E2E_TUI_BIN to the absolute path of a Linux build for a different host architecture.
 tests/e2e/run.sh apps-native tui # just some
+bash tests/live/replay.sh        # fetch catalog xng, then replay silent IQ with networking off
 
 # Try the TUI against your working copy
 (cd tui && cargo run --locked -- --engine ../installer)
@@ -445,8 +470,8 @@ tests/e2e/run.sh apps-native tui # just some
 
 Bump `VERSION` in `installer` and `version` in `tui/Cargo.toml` together.
 Refresh `tui/Cargo.lock` with `(cd tui && cargo check)`, then run
-`python3 tools/publish-catalog.py`. Include the generated catalog and schema alongside their embedded copies.
-On `main`, the TUI release workflow publishes the six binaries and
-`SHA256SUMS` as `installer-v<VERSION>`. The installer downloads and checks
+`python3 tools/publish-catalog.py`. Include the generated catalog, schema and offline routing table in `site.js` alongside the embedded copies.
+On `main`, the TUI release workflow publishes the six binaries, `installer`,
+`schema.json`, `catalog.json` and `SHA256SUMS` as `installer-v<VERSION>`. The installer downloads and checks
 the matching binary. Until that release exists, the one-liner falls back
 to plain questions.

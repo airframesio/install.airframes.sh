@@ -81,8 +81,72 @@ PY
 )
 echo "ok radio reorder, partial edit, unchanged identity, custom ports, gain and ATC settings"
 
+(
+  XNG_CONFIG_DIR="$BUILD_DIR/pinned"
+  mkdir "$XNG_CONFIG_DIR"
+  saved="$XNG_CONFIG_DIR/station.toml"
+  # No local viewers were selected on this invocation. Their existing
+  # outputs must survive a rename and block incompatible version pins.
+  sed '/^\[outputs\]$/a\
+hfdl-output = ["udp://127.0.0.1:5542"]
+' "$toml" > "$saved"
+  printf '\n[outputs.airframes.acars]\ntargets = ["udp://feed.airframes.io:5550", "udp://127.0.0.1:5550"]\n' >> "$saved"
+  cp "$saved" "$BUILD_DIR/pinned-before"
+  XNG_VERSION=0.37.0
+  PLAN_ONLY=true
+  reject prepare_station_config "$BUILD_DIR/preview.toml"
+  grep -q 'hfdl-output.*0.38.0' "$BUILD_DIR/rejected"
+  XNG_VERSION=0.38.0
+  prepare_station_config "$BUILD_DIR/preview.toml"
+  grep -q '^hfdl-output ' "$BUILD_DIR/preview.toml"
+  grep -q '^targets ' "$BUILD_DIR/preview.toml"
+  cmp "$saved" "$BUILD_DIR/pinned-before"
+
+  PLAN_ONLY=false
+  COMMAND=update
+  xng_runs_where() { echo native; }
+  xng_installed_version() { echo 0.43.2; }
+  activate_station() { echo "$3" > "$BUILD_DIR/activation"; }
+  XNG_VERSION=0.37.0
+  reject cmd_update
+  grep -q 'hfdl-output.*0.38.0' "$BUILD_DIR/rejected"
+  sed '/^hfdl-output/d' "$BUILD_DIR/pinned-before" > "$saved"
+  XNG_VERSION=0.35.8
+  reject cmd_update
+  grep -q 'targets.*0.36.0' "$BUILD_DIR/rejected"
+  [ ! -f "$BUILD_DIR/activation" ]
+  XNG_VERSION=0.36.0
+  cmd_update >/dev/null
+  grep -qx 0.36.0 "$BUILD_DIR/activation"
+
+  # A shared capture must not turn into two independent opens of one SDR.
+  reject validate_xng_config_version 0.30.1 "$toml"
+  grep -q 'shared SDR.*0.31.0' "$BUILD_DIR/rejected"
+  validate_xng_config_version 0.31.0 "$toml"
+  # UUID support predates transport selection. A UUID alone is valid on 0.28.
+  sed '/^transport = /d' "$BUILD_DIR/new" > "$saved"
+  XNG_VERSION=0.28.0
+  FEED_TRANSPORT=auto
+  cmd_update >/dev/null
+  grep -qx 0.28.0 "$BUILD_DIR/activation"
+  reject validate_xng_config_version 0.28.0 "$BUILD_DIR/new"
+  grep -q 'transport.*0.29.0' "$BUILD_DIR/rejected"
+)
+echo "ok preview and update check saved station outputs and shared radios before activation"
+
 bundled_catalog > "$BUILD_DIR/local"
 catalog_check_file "$BUILD_DIR/local"
+printf '{"schema":1,"installer":"4.1.1","clients":[{"id":"xng","version":"0.43.2"}]}' > "$BUILD_DIR/stale"
+reject catalog_check_file "$BUILD_DIR/stale"
+(
+  curl() {
+    if [[ "$*" == *'/releases/latest/download/catalog.json'* ]]; then cp "$BUILD_DIR/local" "${@: -1}"
+    else cp "$BUILD_DIR/stale" "${@: -1}"; fi
+  }
+  mirror=$(fetch_catalog "$BUILD_DIR/remote")
+  [[ $mirror == "https://github.com/$GITHUB_REPO/releases/latest/download/catalog.json" ]]
+  cmp "$BUILD_DIR/local" "$BUILD_DIR/remote"
+)
 printf '{"schema":1,"installer":"5.1.0","clients":[{"id":"xng","version":"0.44.0"},{"id":"xng","version":"0.44.0"}]}' > "$BUILD_DIR/bad"
 reject catalog_check_file "$BUILD_DIR/bad"
 printf '{"schema":1,"installer":"$(whoami)","clients":[{"id":"xng","version":"0.44.0"}]}' > "$BUILD_DIR/bad"

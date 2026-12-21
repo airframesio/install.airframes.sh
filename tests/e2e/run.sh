@@ -6,7 +6,7 @@
 set -u
 cd "$(dirname "$0")/../.."
 IMAGE="${E2E_IMAGE:-python:3.11-slim-bookworm}"
-ALL="unattended signin qr sign-in-later port-taken failed status update reconfigure update-fails auto-update uninstall checksum checksum-bad feed-check preflight fix-healthy fix-service fix-ask fix-drivers fix-serial fix-clock fix-auto-update fix-none migration-failure migrate-systemd migrate-docker migrate-compose keep-old report report-off report-failed report-not-running report-ask apps app-upgrade classic-upgrade binary-cli automation web-export apps-sdr apps-xng apps-errors apps-clash apps-sonde apps-airplanes apps-native apps-satellite apps-ask modes plain tui-fallback tui"
+ALL="unattended signin qr sign-in-later port-taken failed status update reconfigure update-fails auto-update uninstall checksum checksum-bad feed-check preflight fix-healthy fix-service fix-ask fix-drivers fix-serial fix-clock fix-auto-update fix-none migration-failure migrate-systemd migrate-docker migrate-compose keep-old report report-off report-failed report-not-running report-ask apps app-upgrade classic-upgrade legacy-profile policy-preview binary-cli automation web-export apps-sdr apps-xng apps-errors apps-clash apps-sonde apps-airplanes apps-native apps-satellite apps-ask modes plain tui-fallback tui-export tui"
 # On ARM hosts, supply a matching Linux build outside the default CI path.
 mount=()
 if [ -n "${E2E_TUI_BIN:-}" ]; then

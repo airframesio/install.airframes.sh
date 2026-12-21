@@ -577,6 +577,18 @@ legend { margin-bottom: .8rem; }
   margin-top: .9rem;
   color: var(--soft);
 }
+#routes {
+  display: grid;
+  grid-template-columns: minmax(6rem, 1fr) minmax(0, 1.45fr);
+  gap: .25rem 1rem;
+  margin: 1rem 0 0;
+  padding-top: .85rem;
+  border-top: 1px solid var(--edge);
+  font-size: .91rem;
+}
+#routes dt { color: var(--mint); }
+#routes dd { margin: 0; }
+#transport:disabled { cursor: default; color: var(--muted); }
 #plan-error:not(:empty) { padding: 0 1.35rem 1.35rem; color: #ffae89; }
 .action-choice {
   display: flex;

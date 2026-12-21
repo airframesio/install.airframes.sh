@@ -574,6 +574,51 @@ Y
     out=$(run --non-interactive reconfigure xng --station-id ELSEWHERE --json); echo "$out"
     check "rename keeps both readers" 'echo "$out" | grep -qx "EXIT=0" && grep -q ELSEWHERE "$TOML" && grep -q "127.0.0.1:25556" "$TOML" && grep -q "127.0.0.1:5542" "$TOML"'
     ;;
+  legacy-profile)
+    # A 4.1.1 profile has a runCommand but lacks device and service.
+    folder=/opt/airframes/config
+    mkdir -p "$folder/dumpvdl2"
+    file=$folder/dumpvdl2.json
+    cat > "$file" <<'PROFILE'
+{"decoder":"dumpvdl2","stationIdent":"ARCHIVE","feedHost":"feed.airframes.io","feedPort":5552,"frequencies":"136.65 136.975","region":"europe","sdrType":"rtlsdr","installMethod":"docker","runCommand":"dumpvdl2 --rtlsdr 0 $(touch /tmp/never-run)","installerVersion":"4.1.1"}
+PROFILE
+    cp "$file" /tmp/prior-profile
+    out=$(run --non-interactive --json update dumpvdl2); echo "$out"
+    check "missing receiver has an actionable next step" 'echo "$out" | grep -q "plan reconfigure dumpvdl2 --device SERIAL" && cmp "$file" /tmp/prior-profile'
+    printf 'services:\n  dumpvdl2:\n    container_name: airframes-dumpvdl2\n    environment:\n      SERIAL: "00000002"\n' > "$folder/dumpvdl2/docker-compose.yml"
+    out=$(run --non-interactive --json update dumpvdl2); echo "$out"
+    check "v4 serial is recovered from managed Compose" 'echo "$out" | grep -qx EXIT=0 && grep -q "\"device\": \"00000002\"" "$file"'
+    check "no automatic start or evaluation" '[ ! -e /tmp/never-run ] && ! grep -q "compose up" /tmp/fake/docker.log && grep -q "\"service\": \"no\"" "$file"'
+    out=$(run plan reconfigure dumpvdl2 --device 00000001 --service --json); echo "$out"
+    check "plan explicitly starts and reassigns decoder" 'echo "$out" | grep -q "\"service\":true" && echo "$out" | grep -q "\"device\":\"00000001\"" && ! grep -q "compose up" /tmp/fake/docker.log'
+    out=$(run --non-interactive reconfigure dumpvdl2 --device 00000001 --service --json); echo "$out"
+    check "explicit service choice persists" 'echo "$out" | grep -qx EXIT=0 && grep -q "compose up" /tmp/fake/docker.log && grep -q "\"service\": \"yes\"" "$file" && grep -q "\"device\": \"00000001\"" "$file"'
+    ;;
+  policy-preview)
+    fake_release 0.43.2
+    export XNG_LATEST=v0.43.2 XNG_SUMS=good
+    out=$(run plan xng --modes 0=adsb,1=off --feeds airframes,airplanes-live --app-method docker --json); echo "$out"
+    check "ADS-B goes only to partner" 'echo "$out" | grep -q "\"feeds\":\\[\"airplanes-live\"\\]" && echo "$out" | grep -q "\"airframes\":\"partner-only\""'
+    out=$(run plan xng --modes 0=ais:vdes,1=off --transport ports --json); echo "$out"
+    check "direct supports AIS and keeps VDES local" 'echo "$out" | grep -q "\"airframes\":\"direct\"" && echo "$out" | grep -q "\"airframes\":\"local\""'
+    out=$(run plan xng --modes 0=ais:vdes,1=off --transport auto --json); echo "$out"
+    check "gateway accepts VDES and direct fallback remains for AIS" 'echo "$out" | grep -q "\"airframes\":\"gateway-or-direct\"" && echo "$out" | grep -q "\"airframes\":\"gateway\""'
+    out=$(run plan xng --modes 0=adsb,1=off --json); echo "$out"
+    check "ADS-B alone claims no delivery" 'echo "$out" | grep -q "\"feeds\":\\[\\]" && echo "$out" | grep -q "\"requested_feeds\":\\[\"airframes\"\\]"'
+    ;;
+  tui-export)
+    mkdir -p /tmp/home
+    out=$(HOME=/tmp/home AIRFRAMES_NO_TTY= TERM=xterm-256color python3 -I $T/tui_drive.py \
+      'Choose what to set up' enter 'Sign in to Airframes' right 'Not now' end 'Install now' e 'Export for' enter '' q -- "$TUI" --no-intro; printf "\nEXIT=%s\n" "$?")
+    echo "$out" | tail -8
+    config=/tmp/home/airframes-station.json
+    check "review exported privately" '[ "$(stat -c %a "$config")" = 600 ] && echo "$out" | grep -qx EXIT=0'
+    check "no consent stored, no changes" '[ ! -e "$TOML" ] && ! grep -Eq "\"(-y|--yes|--non-interactive|--sign-in)\"" "$config" && grep -q -- "--no-sign-in" "$config"'
+    check "pins both SDRs and preserves older decoders" 'grep -q -- "--keep-old-decoders" "$config" && grep -q "00000001=acars" "$config" && grep -q "00000002=vdl2" "$config"'
+    check "SSH receipt shows preview command" 'echo "$out" | grep -Fq "./installer plan --config"'
+    out=$(run plan --config "$config" --json); echo "$out"
+    check "export plans in the normal CLI" 'echo "$out" | grep -qx EXIT=0 && echo "$out" | grep -q "\"applied\":false" && [ ! -e "$TOML" ]'
+    ;;
   binary-cli)
     [ -x "$TUI" ] || { echo "ASSERT FAIL the TUI binary is built ($TUI)"; exit 0; }
     "$TUI" --help --json >/tmp/manifest

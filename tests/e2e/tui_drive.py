@@ -8,7 +8,7 @@
 # exits with the command's exit code (124 after 120 s).
 import os, pty, re, select, struct, sys, time, fcntl, termios
 KEYS = {"enter": b"\r", "space": b" ", "up": b"\x1b[A", "down": b"\x1b[B", "right": b"\x1b[C", "left": b"\x1b[D",
-        "end": b"\x1b[F", "home": b"\x1b[H", "esc": b"\x1b", "q": b"q", "y": b"y", "i": b"i", "d": b"d"}
+        "end": b"\x1b[F", "home": b"\x1b[H", "esc": b"\x1b", "e": b"e", "q": b"q", "y": b"y", "i": b"i", "d": b"d"}
 sep = sys.argv.index("--")
 steps = sys.argv[1:sep]
 cmd = sys.argv[sep + 1:]

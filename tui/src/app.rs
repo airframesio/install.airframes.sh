@@ -3,6 +3,7 @@
 use crate::ansi;
 use crate::catalog;
 use crate::engine::{self, Detect, Engine, Run};
+use crate::export;
 use crate::intro;
 use crate::radio;
 use crate::theme;
@@ -97,8 +98,7 @@ impl Field {
         }
     }
     fn secret(&self) -> bool {
-        ["PWKEY", "API_KEY", "PASSWORD", "SECRET", "TOKEN"].iter()
-            .any(|suffix| self.id.to_ascii_uppercase().ends_with(suffix))
+        export::is_credential(&self.id, &self.value)
     }
 }
 
@@ -152,6 +152,8 @@ pub struct App {
     pub(crate) editing_profile: Option<String>,
     pub(crate) review_offset: usize,
     review_limit: usize,
+    pub(crate) export: Option<export::Dialog>,
+    pub(crate) exported: Vec<String>,
     preview: bool,
 
     run: Option<Run>,
@@ -246,7 +248,7 @@ pub(crate) fn field_default(cf: &catalog::Field) -> String {
 
 /// Breaks a styled line into rows of at most `width` cells; continuation
 /// rows are indented to sit under the text.
-fn wrap(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
+pub(crate) fn wrap(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
     use ratatui::text::Span as S;
     let total: usize = line.spans.iter().map(|s| s.content.chars().count()).sum();
     if total <= width {
@@ -326,6 +328,8 @@ impl App {
             editing_profile: None,
             review_offset: 0,
             review_limit: 0,
+            export: None,
+            exported: Vec::new(),
             preview: false,
             run: None,
             run_title: String::new(),
@@ -429,7 +433,9 @@ impl App {
             items.push(act(Action::Update, "Update xng"));
             items.push(act(Action::Fix, "Find and fix problems"));
             items.push(act(Action::SignIn, "Sign in to Airframes"));
-            items.push(act(Action::AutoUpdate(!d.auto_update), if d.auto_update { "Turn weekly updates off" } else { "Turn weekly updates on" }));
+            if d.systemd {
+                items.push(act(Action::AutoUpdate(!d.auto_update), if d.auto_update { "Turn weekly updates off" } else { "Turn weekly updates on" }));
+            }
             items.push(act(Action::RestoreDecoders, "Switch back to the old decoders"));
             items.push(act(Action::Uninstall, "Remove the xng station"));
         }
@@ -677,19 +683,23 @@ impl App {
             if !d.airband.is_empty() && !d.modes.values().any(|v| v.contains("airband@")) {
                 f.push(Field::text("xng.airband", "Airband directory", &d.airband, "Saved directory channels in MHz. Use nearest to refresh. Manual radio channels take precedence.", false));
             }
-            f.push(Field::header("Station service"));
+            if d.xng.is_empty() || d.systemd {
+                f.push(Field::header("Station service"));
+            }
             if self.det.xng.is_empty() {
                 f.push(Field::choice("xng.method", "Install xng", "auto",
                     vec![opt("auto", "Native, then Docker"), opt("native","Native only"),opt("docker","Docker only")],
                     "Auto tries the native binary first and falls back to Docker. Choose Native only to prevent installing Docker for xng."));
             }
-            f.push(Field::choice(
-                "xng.autoupdate",
-                "Weekly updates",
-                if d.xng.is_empty() || d.auto_update { "yes" } else { "no" },
-                yes_no("Update xng automatically", "I'll update it myself"),
-                "A systemd timer moves xng to the newest release once a week and keeps your configuration.",
-            ));
+            if d.systemd {
+                f.push(Field::choice(
+                    "xng.autoupdate",
+                    "Weekly updates",
+                    if d.xng.is_empty() || d.auto_update { "yes" } else { "no" },
+                    yes_no("Update xng automatically", "I'll update it myself"),
+                    "A systemd timer moves xng to the newest release once a week and keeps your configuration.",
+                ));
+            }
             if !d.decoders.is_empty() && d.xng.is_empty() {
                 f.push(Field::choice(
                     "xng.takeover",
@@ -850,6 +860,10 @@ impl App {
 
     /// The installer's arguments for what was chosen, or the field to fix.
     pub fn build_args(&self) -> Result<Vec<String>, (usize, String)> {
+        self.plan_args(false)
+    }
+
+    pub(crate) fn plan_args(&self, exporting: bool) -> Result<Vec<String>, (usize, String)> {
         if let Some(id) = &self.editing_profile {
             return self.profile_args(id);
         }
@@ -945,6 +959,12 @@ impl App {
                 a.extend(["--xng-method".into(), method]);
             }
             let taken: Vec<usize> = self.app_sdr_indexes().into_iter().map(|(i, _)| i).collect();
+            // A fresh export must survive USB reordering and the change to
+            // --no-sign-in. A migration is different: detect has no map of
+            // legacy SDRs to jobs. Let the engine restore their assignments
+            // before applying the operator's edits, just as on live setup.
+            let fresh_export = exporting && self.det.xng.is_empty();
+            let pin_defaults = fresh_export && self.det.decoders.is_empty();
             let mut modes = Vec::new();
             let mut changed = false;
             let mut active = false;
@@ -953,17 +973,25 @@ impl App {
             let mut manual_airband = false;
             for (i, s) in self.det.sdrs.iter().enumerate() {
                 let v = self.value(&format!("xng.sdr.{i}"));
+                if fresh_export {
+                    let key = self.sdr_key(i);
+                    if key.contains([',', '=']) || key.contains(char::is_whitespace)
+                        || self.det.sdrs.iter().enumerate().any(|(j, other)| j != i && other.serial == key) {
+                        return Err((self.field_index(&format!("xng.sdr.{i}")), "Give each SDR a unique serial before exporting.".into()));
+                    }
+                }
                 if taken.contains(&i) {
                     if self.app_displaces_xng(i) {
                         return Err((self.field_index(&format!("xng.sdr.{i}")), "Turn off this xng radio before assigning it to an app.".into()));
                     }
-                    if !self.det.xng.is_empty() && !self.saved_mode(i).starts_with("keep-") {
+                    if pin_defaults || (!self.det.xng.is_empty() && !self.saved_mode(i).starts_with("keep-")) {
                         changed |= self.saved_mode(i) != "off";
                         modes.push(format!("{}=off", self.sdr_key(i)));
                     }
                     continue;
                 }
-                if v.is_empty() || v.starts_with("keep-") {
+                if v.is_empty() || v.starts_with("keep-") || (pin_defaults && !s.busy.is_empty() && v == s.default_job) {
+                    if pin_defaults { modes.push(format!("{}=off", self.sdr_key(i))); }
                     continue;
                 }
                 let at = self.fields.iter().position(|f| f.id == format!("xng.mhz.{i}"))
@@ -990,7 +1018,7 @@ impl App {
                 changed |= selected != self.saved_mode(i);
                 // New installs keep implicit defaults so legacy decoder migration
                 // and unsigned airband fallback can still choose the right job.
-                if selected != s.default_job || !self.det.xng.is_empty() {
+                if pin_defaults || selected != s.default_job || !self.det.xng.is_empty() {
                     modes.push(format!("{}={selected}", self.sdr_key(i)));
                 }
             }
@@ -1005,8 +1033,10 @@ impl App {
             if auto_airband && !manual_airband && !airband.is_empty() {
                 a.extend(["--airband".into(), airband]);
             }
-            a.push(if self.value("xng.autoupdate") == "no" { "--no-auto-update".into() } else { "--auto-update".into() });
-            if self.value("xng.takeover") == "no" {
+            if self.det.systemd {
+                a.push(if self.value("xng.autoupdate") == "no" { "--no-auto-update".into() } else { "--auto-update".into() });
+            }
+            if pin_defaults || self.value("xng.takeover") == "no" {
                 a.push("--keep-old-decoders".into());
             }
         }
@@ -1314,6 +1344,10 @@ impl App {
 
     pub fn key(&mut self, k: KeyEvent) {
         let ctrl_c = k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c');
+        if self.export.is_some() {
+            self.export_key(k);
+            return;
+        }
         if let Some(c) = self.confirm.take() {
             match k.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => match c.action {
@@ -1535,6 +1569,7 @@ impl App {
             KeyCode::Left | KeyCode::Char('h') => self.cycle(-1),
             KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ') if kind != FKind::Text && kind != FKind::Button => self.cycle(1),
             KeyCode::Char('i') if kind != FKind::Text => self.fcur = self.fields.len() - 1,
+            KeyCode::Char('e' | 'E') if kind == FKind::Button => self.open_export(),
             KeyCode::Char('p' | 'P') if kind != FKind::Text => self.preview_plan(),
             KeyCode::PageDown | KeyCode::PageUp if kind == FKind::Button && self.review_limit > 0 => {
                 self.review_offset = if k.code == KeyCode::PageDown {
@@ -1584,7 +1619,9 @@ impl App {
                 let id = self.editing_profile.as_deref().unwrap_or_default();
                 let note = if matches!(self.value("routes").as_str(), "replace" | "clear") { " Replace saved routes as shown." } else { "" };
                 self.confirm = Some(Confirm {
-                    text: format!("Apply these changes to {id}?{note} The service may restart."),
+                    text: if self.value("dec.service") == "no" {
+                        format!("Prepare files for {id}? Any running service will stay up.")
+                    } else { format!("Apply these changes to {id}?{note} The service may restart.") },
                     action: ConfirmAction::Run { title: format!("Reconfiguring {id}"), args, sudo: true },
                 });
             }
@@ -1663,6 +1700,10 @@ impl App {
         }
         let [head, body, foot] = Layout::vertical([Constraint::Length(2), Constraint::Min(5), Constraint::Length(2)]).areas(area);
         self.draw_header(f, head);
+        if let Some(dialog) = &mut self.export {
+            dialog.draw(f, Rect { height: body.height + foot.height, ..body });
+            return;
+        }
         if let Some(picker) = &self.picker {
             picker.draw(f, Rect { height: body.height + foot.height, ..body });
             return;
@@ -1764,8 +1805,9 @@ impl App {
                     spans.extend(key("ctrl+u", "clear"));
                     spans.extend(key("esc", "cancel"));
                 } else {
-                    hint = if self.fields[self.fcur].kind == FKind::Button && self.review_limit > 0 {
-                        " PgUp/PgDn  Read full plan    P  Preview    Esc  Back".into()
+                    hint = if self.fields[self.fcur].kind == FKind::Button {
+                        if self.review_limit > 0 { " E  Export --config    PgUp/PgDn  Read full plan" }
+                        else { " E  Export --config for scripts    P  Preview" }.into()
                     } else if self.editing_profile.is_some() {
                         " Blank keeps saved settings    End  Review".into()
                     } else {
@@ -1778,6 +1820,7 @@ impl App {
                             spans.extend(key("end", "review"));
                         }
                         FKind::Button => {
+                            spans.extend(key("e", "export"));
                             if self.fields[self.fcur].id == "preview" {
                                 spans.extend(key("enter", "preview"));
                             } else {
@@ -1812,7 +1855,7 @@ impl App {
         f.render_widget(Paragraph::new(vec![msg, Line::from(spans)]), area);
     }
 
-    fn panel(title: &str) -> Block<'static> {
+    pub(crate) fn panel(title: &str) -> Block<'static> {
         Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
@@ -2088,7 +2131,7 @@ impl App {
                         }
                     } else if here && self.editing.is_some() {
                         let buf = self.editing.clone().unwrap_or_default();
-                        let shown: String = if fd.secret() { "•".repeat(buf.chars().count().min(room)) } else {
+                        let shown: String = if export::is_credential(&fd.id, &buf) { "•".repeat(buf.chars().count().min(room)) } else {
                             buf.chars().rev().take(room).collect::<Vec<_>>().into_iter().rev().collect()
                         };
                         cursor_at = Some((inner.x + 2 + label_w as u16 + shown.chars().count() as u16, inner.y + lines.len() as u16));
@@ -2187,6 +2230,17 @@ impl App {
             ]));
         };
         let args = self.build_args();
+        let held = self.app_sdr_indexes();
+        let mut ingest = crate::feeds::Ingest::default();
+        if self.sel_xng {
+            let ports = self.value("xng.transport") == "ports";
+            let sign_in = !self.det.signin.is_empty() || self.value("xng.signin") == "yes";
+            for i in 0..self.det.sdrs.len() {
+                if !held.iter().any(|(index, _)| *index == i) {
+                    ingest.add(&self.sdr_plan(i), ports, sign_in);
+                }
+            }
+        }
         if let Some(id) = &self.editing_profile {
             row("Edit", id.clone());
             for field in &self.fields {
@@ -2202,11 +2256,21 @@ impl App {
                 row("Identity", if uuid.is_empty() {
                     if self.det.station_uuid.is_empty() { "automatic" } else { "keep UUID" }.into()
                 } else if uuid == "legacy" { "legacy idents".into() } else { format!("UUID {}…", uuid.chars().take(8).collect::<String>()) });
-                row("Airframes", self.value("xng.transport"));
+                if ingest.eligible {
+                    row("Airframes", self.value("xng.transport"));
+                } else {
+                    row("Airframes", "No xng ingest for these modes".into());
+                }
+                let list = |set: &BTreeSet<String>| set.iter().cloned().collect::<Vec<_>>().join(", ");
+                if !ingest.gateway.is_empty() {
+                    row("Gateway", format!("{} if supported", list(&ingest.gateway)));
+                }
+                if !ingest.local.is_empty() { row("Local", list(&ingest.local)); }
+                if !ingest.opt_in.is_empty() { row("Opt-in", format!("{} local by default", list(&ingest.opt_in))); }
+                if ingest.atc { row("ATC", "Airband when signed in".into()); }
                 row("Account", match self.value("xng.signin").as_str() {
                     "yes" => "sign in on apply", "keep" => "keep signed in", _ => "skip sign-in",
                 }.into());
-                let held = self.app_sdr_indexes();
                 for (i, _) in self.det.sdrs.iter().enumerate() {
                     let job = held.iter().find(|(index, _)| *index == i).map(|(_, name)| name.clone())
                         .unwrap_or_else(|| radio::display(&self.sdr_plan(i)));
@@ -2214,7 +2278,7 @@ impl App {
                 }
                 if self.det.sdrs.is_empty() { row("Radios", "No SDR plugged in".into()); }
                 if self.det.xng.is_empty() { row("Install", self.value("xng.method")); }
-                row("Weekly", self.value("xng.autoupdate"));
+                if self.det.systemd { row("Weekly", self.value("xng.autoupdate")); }
             }
             if self.sel_adsb {
                 row("Partners", if self.value("adsb.pwkey").is_empty() { "Airplanes.Live" } else { "Airplanes.Live, Plane.Watch" }.into());
@@ -2242,7 +2306,10 @@ impl App {
             }
             if let Ok(args) = &args {
                 if let Some(route) = args.windows(2).find(|a| a[0] == "--feeds") {
-                    row("Routes", route[1].replace(',', ", "));
+                    let routes = route[1].split(',').filter(|&id| {
+                        id != "airframes" || ingest.eligible || !self.sel_dec.is_empty()
+                    }).collect::<Vec<_>>();
+                    if !routes.is_empty() { row("Routes", routes.join(", ")); }
                 }
             }
             row("Report", self.value("report"));
@@ -2250,6 +2317,9 @@ impl App {
         let mut detail = Vec::new();
         if let Err((_, message)) = args {
             detail.insert(0, Line::from(Span::styled(message, Style::default().fg(theme::amber()))));
+        }
+        if self.value("dec.service") == "no" {
+            detail.push(Line::from(Span::styled("Manual start won't stop a running decoder.", Style::default().fg(theme::amber()))));
         }
         if self.value("xng.takeover") == "yes" {
             detail.push(Line::from(Span::styled("Existing decoders will stop.", Style::default().fg(theme::amber()))));

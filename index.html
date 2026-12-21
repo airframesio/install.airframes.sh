@@ -226,9 +226,15 @@
                         <option value="hfdl">HFDL · HF receiver</option>
                         <option value="ais">AIS</option>
                         <option value="ais:vdes">AIS + VDES</option>
+                        <option value="vdes">VDES</option>
                         <option value="adsb">ADS-B · 1090 MHz</option>
+                        <option value="uat">UAT · 978 MHz</option>
                         <option value="sonde">Weather balloons</option>
                         <option value="iridium">Iridium · L-band</option>
+                        <option value="time">Time signals · HF</option>
+                        <option value="vor@113.2">VOR · set channel</option>
+                        <option value="ils@110.3">ILS · set channel</option>
+                        <option value="rid-bt">Drone Remote ID · Bluetooth</option>
                         <option value="off">Leave unused</option>
                       </select>
                     </label>
@@ -246,8 +252,8 @@
                 <p>These optional tools use Docker and keep your Airframes feed. <a href="#tools">Check requirements</a></p>
               </fieldset>
               <fieldset>
-                <legend>Airframes feed</legend>
-                <label>Transport
+                <legend>Feed options</legend>
+                <label>Airframes transport
                   <select id="transport">
                     <option value="auto">Automatic · try QUIC first</option>
                     <option value="quic">QUIC · skip TLS retry</option>
@@ -267,6 +273,7 @@
               <h3 id="preview-title"><svg class="line" aria-hidden="true"><use href="images/icons.svg#terminal"/></svg>Station preview</h3>
               <div class="readout">
                 <div id="radio-summary"></div>
+                <dl id="routes" aria-label="Planned destinations" aria-live="polite" hidden></dl>
                 <p id="radio-note"></p>
               </div>
               <p id="plan-error" role="status"></p>
@@ -362,7 +369,7 @@
               <h3>Feed destinations</h3>
               <div class="entry" data-role="feed">
                 <strong>Airframes</strong>
-                <span>Use xng for ACARS, VDL2, HFDL, AIS and other supported messages. Classic clients use the legacy feeds.</span>
+                <span>Use xng for ACARS, VDL2, HFDL, AIS and other supported messages. ADS-B and UAT stay outside Airframes.</span>
                 <code>airframes</code>
               </div>
               <div class="entry" data-role="feed">
@@ -406,7 +413,7 @@
             <div id="aircraft">
               <h3><svg aria-hidden="true"><use href="images/signals.svg#aircraft"/></svg>Aircraft</h3>
               <p><strong>ACARS, VDL2 and HFDL</strong> carry messages between aircraft and ground stations. Track positions with Mode S and ADS-B at 1090 MHz, UAT at 978 MHz or ADS-L for light aircraft.</p>
-              <p>Choose xng or install <code>acarsdec</code>, <code>dumpvdl2</code>, <code>vdlm2dec</code> or <code>dumphfdl</code> separately. ADS-B data can go to <a href="#adsb">partner networks</a>.</p>
+              <p>Choose xng or install <code>acarsdec</code>, <code>dumpvdl2</code>, <code>vdlm2dec</code> or <code>dumphfdl</code> separately. ADS-B data can go to <a href="#adsb">partner networks</a>. Airframes does not ingest ADS-B or UAT.</p>
               <dl><dt>In the installer</dt><dd><code>acars</code> <code>vdl2</code> <code>hfdl</code> <code>adsb</code> <code>uat</code> <code>ads-l</code></dd></dl>
             </div>
             <div id="ships">
@@ -433,7 +440,7 @@
             <div id="airband">
               <h3><svg aria-hidden="true"><use href="images/signals.svg#airband"/></svg>Airband</h3>
               <p><strong>Airband voice</strong> lets you hear pilots and controllers. Choose airband in xng to use nearby channels from the Airframes ATC directory. The community apps also include <code>rtl_airband</code>.</p>
-              <p>To monitor DME/TACAN, VOR or ILS ground stations, enter the local channel in MHz when prompted. These modes are for monitoring only.</p>
+              <p>To monitor DME/TACAN, VOR or ILS ground stations, enter the local channel in MHz when prompted. VOR and ILS stay local. Airband audio uses a separate ATC connection.</p>
               <dl>
                 <dt>In the installer</dt><dd><code>airband</code> <code>dme</code> <code>vor</code> <code>ils</code></dd>
               </dl>
@@ -442,6 +449,7 @@
               <h3><svg aria-hidden="true"><use href="images/signals.svg#drones"/></svg>Drones</h3>
               <p><strong>Remote ID</strong> broadcasts drone identification over Wi-Fi or Bluetooth. DJI DroneID is a separate identification signal.</p>
               <p>xng can also recognize radio signatures, detect control links and analog FPV transmitters, and display PAL or NTSC video.</p>
+              <p>Drone detections can include pilot locations. They stay local by default. Gateway sharing requires an explicit opt-in in xng.</p>
               <dl>
                 <dt>In the installer</dt><dd><code>rid-wifi</code> <code>dji-droneid</code> <code>drone-link</code> <code>fpv</code> <code>analog-video</code> <code>rid-bt</code> <code>drone-rf</code></dd>
               </dl>
@@ -490,7 +498,7 @@
                 <div itemprop="text">
                   <p>Run <a href="#interactive">Guided setup</a> in a terminal on the computer connected to your SDR. Select <strong>xng</strong> and press <kbd>Enter</kbd>. To include other clients, mark each with <kbd>Space</kbd> first. Press <kbd>/</kbd> to find a client or <kbd>F5</kbd> to check for a newly attached radio.</p>
                   <p>On a radio, press <kbd>Enter</kbd> to open the modes, <kbd>Space</kbd> to select one or more, then <kbd>Tab</kbd> to enter custom channels. Press <kbd>F2</kbd> for advanced options.</p>
-                  <p>Press <kbd>End</kbd> to review, <kbd>P</kbd> to preview changes or <kbd>Esc</kbd> to go back. When ready, confirm the installation. Scan the sign-in code with your phone to link your station.</p>
+                  <p>Press <kbd>End</kbd> to review, <kbd>P</kbd> to preview changes or <kbd>Esc</kbd> to go back. From review, press <kbd>E</kbd> to export your station arguments to a private JSON file for a script or handoff. When ready, confirm the installation. Scan the sign-in code with your phone to link your station.</p>
                   <p>You can <a href="https://github.com/airframesio/install.airframes.sh/blob/main/installer">inspect the installer script</a> before running it.</p>
                 </div>
               </div>
@@ -518,6 +526,8 @@
               <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
                 <div itemprop="text">
                   <p>xng can send supported messages to Airframes over QUIC. Use <code>--transport auto</code> to try QUIC first with TLS and direct delivery as fallbacks. <code>quic</code> skips the TLS retry but can still fall back to direct ports. Use <code>ports</code> for legacy delivery.</p>
+                  <p>Direct ports cover ACARS, VDL2, HFDL, AIS, Aero L-band, Aero C-band, Iridium and radiosondes. Modes such as VDES can reach Airframes only when the gateway advertises support. In ports mode they stay local.</p>
+                  <p>The <code>airframes</code> option applies only to supported signals. ADS-B and UAT never go to Airframes. Time signals, VOR and ILS stay local. Drone detection sharing requires a separate opt-in in xng.</p>
                   <p>List available feeds and prerequisites on the receiver. Enter feeder keys and provider destinations there.</p>
                   <div class="command"><code>curl -fsSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- feeds</code></div>
                   <p>For a dedicated ADS-B radio, feed adsb.fi and ADSB.lol with Ultrafeeder in Docker.</p>
@@ -544,10 +554,10 @@
               </div>
             </details>
             <details id="adsb" itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
-              <summary itemprop="name">Where does my ADS-B data go?</summary>
+              <summary itemprop="name">Where do my ADS-B and UAT data go?</summary>
               <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
                 <div itemprop="text">
-                  <p>Airframes doesn’t ingest ADS-B. Choose ADS-B in the installer to feed our partners <a href="https://airplanes.live">Airplanes.Live</a> and <a href="https://plane.watch">Plane Watch</a>, or run the command below.</p>
+                  <p>Airframes doesn’t ingest ADS-B or UAT. The planner keeps both local unless you choose a partner for ADS-B. UAT needs a separate compatible feeder for sharing. For 1090 MHz ADS-B, choose <a href="https://airplanes.live">Airplanes.Live</a> or <a href="https://plane.watch">Plane.Watch</a> in the installer or run the command below.</p>
                   <div class="command"><code>curl -sSL https://<wbr>install.airframes.sh<wbr>/installer <span>| bash</span> -s -- adsb</code></div>
                   <p>Already running PiAware or another ADS-B decoder? The installer can use it. Add a second SDR for ACARS, VDL2, HFDL or airband voice.</p>
                 </div>
@@ -575,6 +585,8 @@
                   <div class="command"><code>bash installer --config station.json --non-interactive --json</code></div>
                   <p>Check the resulting station separately.</p>
                   <div class="command"><code>bash installer status --json</code></div>
+                  <p>For Plane.Watch, have your script or secret manager set <code>AIRFRAMES_SECRET_PLANEWATCH_KEY</code> in the environment. Pass its name to the installer so the feeder key stays out of <code>station.json</code> and shell history. This example previews a dedicated ADS-B receiver running readsb in Docker.</p>
+                  <div class="command"><code>bash installer plan readsb --app-method docker --feeds plane-watch --planewatch-key-env AIRFRAMES_SECRET_PLANEWATCH_KEY --non-interactive --json</code></div>
                   <p>Already using the standalone terminal app? Replace <code>bash installer</code> with the path to your executable. It includes the same commands and opens guided setup when run without arguments in a terminal. See the <a href="https://github.com/airframesio/install.airframes.sh/blob/main/docs/automation.md">automation guide</a> for a Python example.</p>
                 </div>
               </div>

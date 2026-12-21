@@ -447,3 +447,317 @@ fn standalone_classic_and_xng_advanced_choices_reach_the_engine() {
     assert!(pair(&args, "--freq", "136.65 136.975"));
     assert!(args.contains(&"--no-service".into()));
 }
+
+#[test]
+fn weekly_updates_are_only_available_with_systemd() {
+    for (detect, supported) in [
+        ("", false),
+        ("systemd=false\n", false),
+        ("systemd=true\n", true),
+    ] {
+        let mut app = station(&format!("{RETURNING}{detect}"));
+        assert_eq!(
+            app.items
+                .iter()
+                .any(|item| item.title.contains("weekly updates")),
+            supported
+        );
+        press(&mut app, Char('r'));
+        assert_eq!(
+            app.fields.iter().any(|f| f.id == "xng.autoupdate"),
+            supported
+        );
+        let args = app.build_args().unwrap();
+        assert_eq!(args.iter().any(|v| v.contains("auto-update")), supported);
+        press(&mut app, End);
+        assert_eq!(screen(&mut app, 120, 40).contains("Weekly"), supported);
+        if supported {
+            assert!(args.contains(&"--no-auto-update".into()));
+            set(&mut app, "xng.autoupdate", "yes");
+            assert!(app.build_args().unwrap().contains(&"--auto-update".into()));
+        }
+    }
+}
+
+#[test]
+fn review_shows_only_actual_destinations_for_adsb_and_uat() {
+    let mut app = station("");
+    app.det.sdrs[1].jobs.push("uat".into());
+    press(&mut app, Enter);
+    set(&mut app, "xng.sdr.0", "adsb");
+    set(&mut app, "xng.sdr.1", "uat");
+    set(&mut app, "feed.airplanes-live", "yes");
+    press(&mut app, End);
+    let view = screen(&mut app, 120, 40);
+    assert!(view.contains("No xng ingest"));
+    assert!(view.contains("airplanes-live"));
+    assert!(!view.contains("airframes, airplanes-live"));
+    set(&mut app, "xng.sdr.1", "vdl2");
+    assert!(screen(&mut app, 120, 40).contains("airframes, airplanes-live"));
+}
+
+#[test]
+fn review_accounts_for_gateway_only_local_and_optional_feeds() {
+    let mut app = station("");
+    press(&mut app, Enter);
+    set(&mut app, "xng.sdr.0", "vor@111.1");
+    set(&mut app, "xng.sdr.1", "vdes");
+    set(&mut app, "xng.transport", "ports");
+    press(&mut app, End);
+    let view = screen(&mut app, 120, 40);
+    assert!(view.contains("No xng ingest"));
+    assert!(view.contains("VDES, VOR"));
+    set(&mut app, "xng.transport", "auto");
+    assert!(screen(&mut app, 120, 40).contains("VDES if supported"));
+
+    let mut routes = crate::feeds::Ingest::default();
+    routes.add("rid-bt:airband@121.5", false, false);
+    assert!(!routes.eligible && routes.local.contains("AIRBAND") && routes.opt_in.contains("RID-BT"));
+    routes.add("airband", false, true);
+    assert!(routes.eligible && routes.atc);
+    let mut mixed = crate::feeds::Ingest::default();
+    mixed.add("ais@161.975+162.025:vdes", true, false);
+    assert!(mixed.eligible && mixed.local.contains("VDES"));
+}
+
+#[test]
+fn classic_service_change_is_explicit_on_return_visits() {
+    let mut app = station("app_profile=dumpvdl2\n");
+    type_text(&mut app, "/dumpvdl2");
+    press(&mut app, Enter);
+    press(&mut app, Char('R'));
+    assert!(app.build_args().is_err());
+    set(&mut app, "dec.device", "00000002");
+    assert!(!app
+        .build_args()
+        .unwrap()
+        .iter()
+        .any(|v| v.contains("service")));
+    set(&mut app, "dec.device", "");
+    app.fcur = app.field_index("dec.service");
+    press(&mut app, Right);
+    assert_eq!(
+        app.build_args().unwrap(),
+        ["-y", "--no-report", "reconfigure", "dumpvdl2", "--service"]
+    );
+    press(&mut app, Right);
+    assert!(app.build_args().unwrap().contains(&"--no-service".into()));
+    press(&mut app, End);
+    assert!(screen(&mut app, 80, 24).contains("won't stop"));
+    press(&mut app, Char('E'));
+    assert!(app.export.is_some());
+    press(&mut app, Esc);
+    press(&mut app, Enter);
+    assert!(app.confirm.as_ref().unwrap().text.contains("stay up"));
+}
+
+#[test]
+fn export_keeps_the_plan_private_and_prints_copyable_commands_after_ssh_exit() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut app = station("");
+    press(&mut app, Enter);
+    set(&mut app, "xng.sdr.1", "adsb");
+    set(&mut app, "feed.pwkey", "testsecret");
+    let original = app.build_args().unwrap();
+    press(&mut app, End);
+    assert!(screen(&mut app, 60, 16).contains("Export"));
+    press(&mut app, Char('e'));
+    let prompt = screen(&mut app, 100, 30);
+    assert!(prompt.contains("station data"));
+    assert!(prompt.contains("AIRFRAMES_SECRET_PLANEWATCH_KEY"));
+    assert!(!prompt.contains("testsecret"));
+    press(&mut app, Esc);
+    assert!(app.exported.is_empty());
+    press(&mut app, Up);
+    press(&mut app, Char('E'));
+    let path = std::env::temp_dir().join(format!("airframes 'test' {}.json", std::process::id()));
+    let path = path.to_str().unwrap();
+    app.key(KeyEvent::new(Char('u'), KeyModifiers::CONTROL));
+    type_text(&mut app, path);
+    press(&mut app, Enter);
+    let receipt = app.exported.first().unwrap().clone();
+    assert!(receipt.contains("plan --config"));
+    assert!(receipt.contains("installer sign-in"));
+    assert!(receipt.contains("--non-interactive --json"));
+    assert!(receipt.contains("'\\''test'\\''"));
+    assert!(!receipt.contains("testsecret"));
+    let data = std::fs::read_to_string(path).unwrap();
+    assert_eq!(
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(!data.contains("testsecret"));
+    let args: Vec<String> = serde_json::from_str(&data).unwrap();
+    assert!(pair(
+        &args,
+        "--planewatch-key-env",
+        "AIRFRAMES_SECRET_PLANEWATCH_KEY"
+    ));
+    assert!(args.contains(&"--no-sign-in".into()));
+    assert!(pair(&args, "--modes", "00000001=acars,00000002=adsb"));
+    assert!(args.contains(&"--keep-old-decoders".into()));
+    assert!(!args
+        .iter()
+        .any(|v| matches!(v.as_str(), "-y" | "--sign-in" | "--non-interactive")));
+    assert_eq!(app.build_args().unwrap(), original);
+    assert!(screen(&mut app, 60, 16).contains("PgUp/PgDn"));
+    for _ in 0..10 {
+        press(&mut app, PageDown);
+    }
+    assert!(screen(&mut app, 60, 16).contains("Apply after checking"));
+    press(&mut app, Enter);
+    assert!(!app.running());
+    press(&mut app, Esc);
+    press(&mut app, Char('e'));
+    app.key(KeyEvent::new(Char('u'), KeyModifiers::CONTROL));
+    type_text(&mut app, path);
+    press(&mut app, Enter);
+    assert!(screen(&mut app, 60, 16).contains("File exists"));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), data);
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(app.exported.len(), 1);
+}
+
+#[test]
+fn export_of_a_profile_omits_xng_defaults_and_hidden_secrets() {
+    let mut app = station("app_profile=plane-watch\n");
+    press(&mut app, Enter);
+    press(&mut app, Esc);
+    app.edit_saved_client("plane-watch");
+    press(&mut app, End);
+    press(&mut app, Char('e'));
+    assert!(app.export.is_none());
+    assert!(app.message.contains("Change a setting"));
+    set(&mut app, "app.plane-watch.API_KEY", "private-value");
+    press(&mut app, End);
+    press(&mut app, Char('e'));
+    let display = screen(&mut app, 100, 30);
+    assert!(display.contains("AIRFRAMES_SECRET_PLANE_WATCH_API_KEY"));
+    assert!(!display.contains("private-value"));
+    assert!(!display.contains("--no-sign-in"));
+}
+
+#[test]
+fn bash_and_exports_share_credential_references_but_only_bash_gets_the_environment() {
+    let args: Vec<_> = [
+        "plan",
+        "-y",
+        "--report",
+        "--sign-in",
+        "xng",
+        "--planewatch-key",
+        "--flag-shaped-key",
+        "--set",
+        "plane-watch.API_KEY=my-key",
+        "--set",
+        "radiosonde-auto-rx.MQTT_PASSWORD=private-password",
+        "--set",
+        "acarshub.ADSB_URL=https://user:private@receiver.local/",
+        "--set",
+        "plane-watch.BEASTHOST=receiver.local",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    let live = crate::export::prepare(args.clone(), false).unwrap();
+    let file = crate::export::prepare(args, true).unwrap();
+    for references in [&live.args, &file.args] {
+        assert!(pair(
+            references,
+            "--planewatch-key-env",
+            "AIRFRAMES_SECRET_PLANEWATCH_KEY"
+        ));
+        assert!(pair(
+            references,
+            "--set-env",
+            "plane-watch.API_KEY=AIRFRAMES_SECRET_PLANE_WATCH_API_KEY"
+        ));
+        assert!(pair(
+            references,
+            "--set",
+            "plane-watch.BEASTHOST=receiver.local"
+        ));
+        assert!(!references
+            .iter()
+            .any(|v| v.contains("private") || v.contains("-key") && v != "--planewatch-key-env"));
+    }
+    assert!(live.args.contains(&"--sign-in".into()));
+    assert!(live.args.contains(&"-y".into()));
+    assert_eq!(live.env.len(), 4);
+    assert!(file.env.is_empty());
+    assert!(live.env.contains(&(
+        "AIRFRAMES_SECRET_PLANEWATCH_KEY".into(),
+        "--flag-shaped-key".into()
+    )));
+    assert!(!file.args.contains(&"--sign-in".into()));
+    assert!(!file.args.contains(&"-y".into()));
+}
+
+#[test]
+fn fresh_xng_exports_pin_serials_and_never_change_live_defaults() {
+    let mut app = station(
+        "sdr=rtlsdr|AIRPORT|2|RTL-SDR|airband|airband vdl2 off|\n\
+        sdr=rtlsdr|EXTERNAL|3|RTL-SDR|keep-adsb|adsb off|readsb\n",
+    );
+    press(&mut app, Enter);
+    assert!(!app.build_args().unwrap().contains(&"--modes".into()));
+    let export = app.plan_args(true).unwrap();
+    assert!(pair(
+        &export,
+        "--modes",
+        "00000001=acars,00000002=vdl2,AIRPORT=airband,EXTERNAL=off"
+    ));
+    assert!(export.contains(&"--keep-old-decoders".into()));
+    set(&mut app, "xng.sdr.0", "ais@161.975+162.025:vdes");
+    set(&mut app, "xng.sdr.1", "off");
+    let export = app.plan_args(true).unwrap();
+    assert!(pair(
+        &export,
+        "--modes",
+        "00000001=ais@161.975+162.025:vdes,00000002=off,AIRPORT=airband,EXTERNAL=off"
+    ));
+    assert!(pair(
+        &app.build_args().unwrap(),
+        "--modes",
+        "00000001=ais@161.975+162.025:vdes,00000002=off"
+    ));
+}
+
+#[test]
+fn exported_joint_install_leaves_the_apps_radio_off_in_xng() {
+    let mut app = station("");
+    app.sel_xng = true;
+    app.sel_apps.insert("ais-catcher".into());
+    app.build_fields();
+    set(&mut app, "app.ais-catcher.AIS_SERIAL", "00000001");
+    let args = app.plan_args(true).unwrap();
+    assert!(pair(&args, "--modes", "00000001=off,00000002=vdl2"));
+    assert!(pair(&args, "--set", "ais-catcher.AIS_SERIAL=00000001"));
+}
+
+#[test]
+fn exports_preserve_migration_choices_and_saved_station_patches() {
+    let mut app = station("decoder=acarsdec\n");
+    press(&mut app, Enter);
+    let takeover = app.plan_args(true).unwrap();
+    assert!(!takeover.contains(&"--modes".into()));
+    assert!(!takeover.contains(&"--keep-old-decoders".into()));
+    set(&mut app, "xng.takeover", "no");
+    set(&mut app, "xng.sdr.1", "ais");
+    let keep = app.plan_args(true).unwrap();
+    assert!(keep.contains(&"--keep-old-decoders".into()));
+    assert!(pair(&keep, "--modes", "00000002=ais"));
+    let mut app = station(RETURNING);
+    press(&mut app, Char('R'));
+    assert_eq!(app.plan_args(true).unwrap(), app.build_args().unwrap());
+    assert!(!app.plan_args(true).unwrap().contains(&"--modes".into()));
+}
+
+#[test]
+fn ambiguous_index_and_serial_do_not_silently_swap_radios_on_export() {
+    let mut app = station("");
+    app.det.sdrs[0].serial = "unknown".to_owned();
+    app.det.sdrs[1].serial = "0".to_owned();
+    press(&mut app, Enter);
+    assert!(app.plan_args(true).unwrap_err().1.contains("unique serial"));
+}

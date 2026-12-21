@@ -66,8 +66,19 @@ impl App {
                 "dec.device",
                 "RTL-SDR serial",
                 "",
-                "Only for RTL-SDR. Leave blank to keep the current device.",
+                "Leave blank to keep the saved RTL-SDR. For 4.x profiles missing a device, enter the receiver's serial.",
                 false,
+            ));
+            fields.push(Field::choice(
+                "dec.service",
+                "Start decoder",
+                "",
+                vec![
+                    ("".into(), "Keep saved".into()),
+                    ("yes".into(), "Start service".into()),
+                    ("no".into(), "Manual start".into()),
+                ],
+                "Manual start prepares files only. A running service stays up. Older 4.x profiles may need the RTL-SDR serial.",
             ));
         }
         if fields.len() < 2 {
@@ -109,6 +120,17 @@ impl App {
                         return Err((i, "Use positive frequencies separated by spaces.".into()));
                     }
                     "--freq"
+                }
+                "dec.service" => {
+                    args.push(
+                        if value == "yes" {
+                            "--service"
+                        } else {
+                            "--no-service"
+                        }
+                        .into(),
+                    );
+                    continue;
                 }
                 "dec.device" => "--device",
                 "dec.station" => "--station-id",

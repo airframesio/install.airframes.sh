@@ -28,6 +28,7 @@ pub struct Detect {
     pub distro: String,
     pub hostname: String,
     pub docker: bool,
+    pub systemd: bool,
     pub signin: String,
     pub sdrs: Vec<Sdr>,
     pub adsb: Vec<String>,
@@ -104,9 +105,14 @@ impl Engine {
 
     /// Runs the installer with `args`; its output arrives line by line.
     pub fn run(&self, args: &[String], columns: u16) -> std::io::Result<Run> {
+        // Use the same credential references as --config. Keys entered in
+        // the TUI must never appear in bash's command-line arguments.
+        let invocation = crate::export::prepare(args.to_vec(), false)
+            .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg))?;
         // One pipe for stdout and stderr keeps the lines in order
         let mut c = Command::new("bash");
-        c.arg("-c").arg("exec bash \"$0\" \"$@\" 2>&1").arg(&self.script).args(args);
+        c.arg("-c").arg("exec bash \"$0\" \"$@\" 2>&1").arg(&self.script)
+            .args(invocation.args).envs(invocation.env);
         c.env("AIRFRAMES_ENGINE", "1")
             .env("AIRFRAMES_NO_TTY", "1")
             .env("AIRFRAMES_COLOR", "1")
@@ -164,6 +170,7 @@ pub fn parse_detect(text: &str) -> Detect {
             "distro" => d.distro = v.into(),
             "hostname" => d.hostname = v.into(),
             "docker" => d.docker = v == "true",
+            "systemd" => d.systemd = v == "true",
             "native" => d.native = v == "true",
             "signin" => d.signin = v.into(),
             "adsb" => d.adsb.push(v.into()),

@@ -7,6 +7,24 @@ python3 tools/publish-catalog.py --check
 source <(sed '/^# Entry point\./,$d' installer)
 bundled_schema > "$BUILD_DIR/manifest"
 bundled_catalog > "$BUILD_DIR/catalog"
+# Keep offline discovery and generated review screens in sync with Bash for
+# every mode, both transports, and receivers without an Airframes sign-in.
+(
+  for mode in $XNG_MODES_ALL; do
+    AF_USERNAME=test
+    XNG_CAN_GATEWAY=true
+    FEED_TRANSPORT=auto
+    printf '%s %s ' "$mode" "$(xng_feed_policy "$mode")"
+    FEED_TRANSPORT=ports
+    printf '%s ' "$(xng_feed_policy "$mode")"
+    FEED_TRANSPORT=auto
+    XNG_CAN_GATEWAY=false
+    printf '%s ' "$(xng_feed_policy "$mode")"
+    XNG_CAN_GATEWAY=true
+    AF_USERNAME=""
+    xng_feed_policy "$mode"
+  done
+) > "$BUILD_DIR/ingest"
 {
   for client in "${CATALOG_APPS[@]}"; do
     echo "[$client]"
@@ -26,6 +44,14 @@ assert doc == json.loads(Path("schema.json").read_text())
 assert doc["installer"] == catalog["installer"]
 assert doc["schema"] == 1
 assert doc["modes"] == catalog["modes"]
+policy = doc["networks"]["airframes"]["xng_ingest"]
+assert policy == catalog["xng_ingest"] and set(policy) == set(doc["modes"])
+for row in (base / "ingest").read_text().splitlines():
+    mode, auto, ports, legacy, unsigned = row.split()
+    assert auto == policy[mode], row
+    assert ports == legacy == {"gateway": "local", "gateway-or-direct": "direct"}.get(auto, auto), row
+    assert unsigned == ("local" if auto == "atc" else auto), row
+print("ok all xng routes with gateway, direct, legacy and signed-out stations")
 assert set(doc["exit_codes"]) == set("01234")
 assert doc["config"]["items"] == {"type": "string"}
 print("ok published CLI manifest matches embedded schema and catalog")

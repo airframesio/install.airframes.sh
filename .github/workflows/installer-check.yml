@@ -25,7 +25,7 @@ jobs:
       - name: Offline installation, radios, identity, routing and recovery
         run: |
           python3 tools/publish-catalog.py --check
-          for suite in satellite sdr identity radio-plan feeds lifecycle schema automation acars-hub observer migration-safety; do
+          for suite in satellite sdr identity radio-plan feeds lifecycle schema automation acars-hub observer migration-safety timer docker-profiles; do
             bash "tests/$suite.sh"
           done
 
