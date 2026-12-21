@@ -47,6 +47,12 @@ class DiscoveryTest(unittest.TestCase):
         self.assertEqual([e.text for e in sitemap.findall(".//{*}loc")], [URL])
         self.assertIn("Sitemap: " + URL + "sitemap.xml", (ROOT / "robots.txt").read_text())
 
+    def test_page_assets_match_their_cache_keys(self):
+        for name, attr in (("style.css", "href"), ("site.js", "src")):
+            url, = [t[attr] for t in self.page.tags if t.get(attr, "").split("?")[0] == name]
+            digest = hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
+            self.assertEqual(url, f"{name}?v={digest[:12]}")
+
     def test_share_card(self):
         meta = self.page.meta
         self.assertEqual(meta("twitter:card"), "summary_large_image")

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Publish the same discovery data to the static site and the one-file installer."""
+import hashlib
 import json
 import re
 import sys
@@ -65,12 +66,27 @@ js = site.read_text()
 start = js.index("  const ingest = ") + len("  const ingest = ")
 end = js.index(";\n  // End generated ingest", start)
 outputs[site] = js[:start] + pretty(catalog["xng_ingest"]).strip().replace("\n", "\n  ") + js[end:]
+
+# Pages can cache JS and CSS longer than HTML. Stamp the actual generated
+# bytes so returning browsers pick up a matching pair on every release.
+index = root / "index.html"
+original_html = html = index.read_text()
+for asset in (site, root / "style.css"):
+    data = outputs[asset].encode() if asset in outputs else asset.read_bytes()
+    version = hashlib.sha256(data).hexdigest()[:12]
+    html, count = re.subn(r'"' + re.escape(asset.name) + r'(?:\?v=[a-f0-9]+)?"',
+                          f'"{asset.name}?v={version}"', html)
+    if count != 1:
+        sys.exit(f"Expected one reference to {asset.name} in index.html")
+outputs[index] = html
+originals = {script: source, site: js, index: original_html}
+
 for path, body in outputs.items():
     current = path.read_text() if path.exists() else None
     if current == body:
         continue
     if "--check" in sys.argv:
         sys.exit(f"Run python3 tools/publish-catalog.py to refresh {path.name}")
-    if (path == script and current != source) or (path == site and current != js):
+    if path in originals and current != originals[path]:
         sys.exit(f"{path.name} changed while generating the catalog. Run the generator again.")
     path.write_text(body)

@@ -448,38 +448,48 @@ footer nav a { color: var(--muted); font-weight: 500; }
 .shortcuts a:hover { color: white; text-decoration: underline; }
 
 /* The fragments double as share links. Downloads also work without JS. */
-.recordings, .clips, .recordings figcaption {
+.clips, .recordings figcaption {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: .4rem 2rem;
 }
 .recordings {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: .4rem 2rem;
   padding: 1rem 0;
   border-bottom: 1px solid var(--edge);
 }
 .recordings h2 { font-size: 1.22rem; }
 .recordings a { min-height: 44px; font-size: .95rem; font-weight: 630; }
+.clips { gap: .5rem 1.5rem; }
 .clips a { text-decoration: none; }
+.clips a[aria-current] { color: var(--white); }
+.clips a[aria-current] svg { color: var(--mint); }
 .clips svg { width: 1em; height: 1em; }
 .clips span { color: var(--muted); font-size: .85rem; font-variant-numeric: tabular-nums; }
 .recordings figure {
+  grid-column: 1 / -1;
   width: 100%;
-  margin: .5rem 0 0;
-  scroll-margin-top: 5rem;
+  min-width: 0;
+  max-width: 960px;
+  max-width: min(960px, 118svh);
+  margin: .75rem auto 0;
+  scroll-margin-top: 5.5rem;
 }
 .recordings figure:not(:target) { display: none; }
 .recordings video, .clip-cover {
   display: block;
   width: 100%;
-  max-width: 118svh;
+  min-width: 0;
+  aspect-ratio: 16 / 9;
   height: auto;
-  margin: 0 auto;
-  border-radius: 10px;
-  background: #050c1b;
+  border-radius: 12px;
+  background: #050c1b center / contain no-repeat;
+  box-shadow: 0 0 0 1px var(--edge);
 }
 .clip-cover { position: relative; }
-.clip-cover img { display: block; width: 100%; height: auto; border-radius: inherit; }
 .clip-cover span {
   position: absolute;
   top: 50%;
@@ -496,7 +506,7 @@ footer nav a { color: var(--muted); font-weight: 500; }
 .clip-cover:hover span { background: #99ffe7; }
 .clip-link { min-height: 44px; color: var(--soft); font-size: .95rem; font-weight: 630; }
 .clip-link:hover { text-decoration: underline; }
-.recordings figcaption { margin-top: .8rem; gap: .4rem 1.2rem; }
+.recordings figcaption { margin-top: .8rem; gap: .45rem 1rem; }
 .recordings figcaption p {
   flex: 1 1 34rem;
   color: var(--soft);
@@ -712,6 +722,7 @@ legend { margin-bottom: .8rem; }
   header nav a[href="#catalog"] { display: none; }
   header nav a[aria-label="Docs"] { font-size: 0; }
   .shortcuts { gap: .5rem 1rem; font-size: .85rem; justify-content: center; }
+  .recordings { grid-template-columns: minmax(0, 1fr); }
   .clips { gap: 0 1rem; }
   .clips a { font-size: .9rem; gap: .32em; }
   .recordings figure { scroll-margin-top: 7rem; }
