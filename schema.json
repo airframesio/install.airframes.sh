@@ -1,0 +1,2818 @@
+{
+  "schema": 1,
+  "installer": "5.0.0",
+  "commands": {
+    "help": {
+      "description": "Show usage or settings for a client. With --json return the CLI manifest.",
+      "aliases": [],
+      "mutates": false,
+      "json": true,
+      "output": "schema",
+      "targets": [
+        "client"
+      ]
+    },
+    "schema": {
+      "description": "Read this CLI manifest offline.",
+      "aliases": [],
+      "mutates": false,
+      "json": true,
+      "output": "schema"
+    },
+    "catalog": {
+      "description": "List the bundled clients or compare with the published catalog.",
+      "aliases": [],
+      "mutates": false,
+      "json": true,
+      "output": "catalog",
+      "choices": [
+        "list",
+        "check"
+      ],
+      "default": "list",
+      "outputs": {
+        "list": "catalog",
+        "check": "catalog_check"
+      }
+    },
+    "detect": {
+      "description": "Discover attached radios, running services and saved station settings.",
+      "aliases": [],
+      "mutates": false,
+      "json": true,
+      "output": "envelope"
+    },
+    "apps": {
+      "description": "List community apps and their installation state.",
+      "aliases": [
+        "list-apps"
+      ],
+      "mutates": false,
+      "json": true,
+      "output": "envelope"
+    },
+    "feeds": {
+      "description": "List available sharing networks and requirements.",
+      "aliases": [],
+      "mutates": false,
+      "json": true,
+      "output": "envelope"
+    },
+    "status": {
+      "description": "Check the station, versions and reception.",
+      "aliases": [
+        "doctor"
+      ],
+      "mutates": false,
+      "json": true,
+      "output": "envelope"
+    },
+    "plan": {
+      "description": "Validate setup or reconfiguration without applying it.",
+      "aliases": [],
+      "mutates": false,
+      "json": true,
+      "output": "envelope",
+      "targets": [
+        "client",
+        "shortcut"
+      ],
+      "accepts": [
+        "reconfigure"
+      ]
+    },
+    "setup": {
+      "description": "Install clients. The command name can be omitted before a client.",
+      "aliases": [],
+      "mutates": true,
+      "json": true,
+      "output": "envelope",
+      "targets": [
+        "client",
+        "shortcut"
+      ],
+      "implicit": true
+    },
+    "reconfigure": {
+      "description": "Edit an existing configuration.",
+      "aliases": [],
+      "mutates": true,
+      "json": true,
+      "output": "envelope",
+      "targets": [
+        "client"
+      ],
+      "default": "xng"
+    },
+    "update": {
+      "description": "Update one client using its saved profile.",
+      "aliases": [
+        "upgrade"
+      ],
+      "mutates": true,
+      "json": true,
+      "output": "envelope",
+      "targets": [
+        "client"
+      ],
+      "default": "xng",
+      "max_targets": 1
+    },
+    "uninstall": {
+      "description": "Remove xng or named community apps.",
+      "aliases": [
+        "remove"
+      ],
+      "mutates": true,
+      "json": true,
+      "output": "envelope",
+      "targets": [
+        "xng",
+        "app"
+      ],
+      "default": "xng"
+    },
+    "sign-in": {
+      "description": "Associate this station with an account using the device code.",
+      "aliases": [
+        "signin",
+        "login"
+      ],
+      "mutates": true,
+      "json": false,
+      "output": null,
+      "options": [
+        "--station-id"
+      ]
+    },
+    "auto-update": {
+      "description": "Manage the weekly xng systemd timer.",
+      "aliases": [
+        "autoupdate"
+      ],
+      "mutates": true,
+      "json": true,
+      "output": "envelope",
+      "choices": [
+        "on",
+        "off"
+      ],
+      "value_aliases": {
+        "yes": "on",
+        "no": "off"
+      }
+    },
+    "fix": {
+      "description": "Check for problems and apply selected repairs.",
+      "aliases": [
+        "repair"
+      ],
+      "mutates": true,
+      "json": true,
+      "output": "envelope"
+    },
+    "restore-decoders": {
+      "description": "Stop xng and restore previously migrated services.",
+      "aliases": [
+        "switch-back"
+      ],
+      "mutates": true,
+      "json": true,
+      "output": "envelope"
+    }
+  },
+  "options": {
+    "--help": {
+      "type": "flag",
+      "takes_value": false,
+      "description": "Show usage. With --json return the CLI manifest.",
+      "aliases": [
+        "-h"
+      ],
+      "required": false,
+      "sensitive": false,
+      "output": "schema"
+    },
+    "--version": {
+      "type": "flag",
+      "takes_value": false,
+      "description": "Show the installer version.",
+      "aliases": [
+        "-v"
+      ],
+      "required": false,
+      "sensitive": false,
+      "output": "envelope"
+    },
+    "--json": {
+      "type": "flag",
+      "takes_value": false,
+      "description": "Write a single JSON document to stdout. Changes require --yes or --non-interactive.",
+      "aliases": [],
+      "required": false,
+      "sensitive": false
+    },
+    "--no-color": {
+      "type": "flag",
+      "takes_value": false,
+      "description": "Disable terminal colors.",
+      "aliases": [],
+      "required": false,
+      "sensitive": false
+    },
+    "--yes": {
+      "type": "flag",
+      "takes_value": false,
+      "description": "Accept confirmations. Explicit device-code sign-in still needs interaction.",
+      "aliases": [
+        "-y"
+      ],
+      "required": false,
+      "sensitive": false
+    },
+    "--non-interactive": {
+      "type": "flag",
+      "takes_value": false,
+      "description": "Accept confirmations and never prompt for login or sudo.",
+      "aliases": [],
+      "required": false,
+      "sensitive": false,
+      "implies": [
+        "--yes"
+      ],
+      "conflicts": [
+        "--sign-in"
+      ]
+    },
+    "--config": {
+      "type": "path",
+      "takes_value": true,
+      "value": "FILE",
+      "description": "Insert an ordered JSON argument array here. Use - for standard input.",
+      "aliases": [],
+      "required": false,
+      "sensitive": false,
+      "repeatable": false,
+      "format": "argv"
+    },
+    "--dry-run": {
+      "type": "flag",
+      "takes_value": false,
+      "description": "Preview setup or reconfiguration without applying changes.",
+      "aliases": [],
+      "required": false,
+      "sensitive": false,
+      "command": "plan"
+    },
+    "--plain": {
+      "type": "flag",
+      "takes_value": false,
+      "description": "Ask setup questions one at a time.",
+      "aliases": [
+        "--no-tui"
+      ],
+      "required": false,
+      "sensitive": false
+    },
+    "--no-intro": {
+      "type": "flag",
+      "takes_value": false,
+      "description": "Skip the full-screen introduction.",
+      "aliases": [],
+      "required": false,
+      "sensitive": false
+    },
+    "--token": {
+      "type": "string",
+      "takes_value": true,
+      "value": "TOKEN",
+      "description": "Use the web wizard station token.",
+      "aliases": [],
+      "required": false,
+      "sensitive": true,
+      "repeatable": false,
+      "conflicts": [
+        "--feeds",
+        "--dry-run"
+      ]
+    },
+    "--station-id": {
+      "type": "string",
+      "takes_value": true,
+      "value": "IDENT",
+      "description": "Station name or classic feed ident.",
+      "aliases": [],
+      "required": false,
+      "sensitive": true,
+      "repeatable": false
+    },
+    "--station-uuid": {
+      "type": "string",
+      "takes_value": true,
+      "value": "UUID",
+      "description": "Use a registered xng UUID, or legacy for per-mode names.",
+      "aliases": [],
+      "required": false,
+      "sensitive": true,
+      "repeatable": false,
+      "format": "uuid",
+      "literals": [
+        "legacy"
+      ]
+    },
+    "--transport": {
+      "type": "string",
+      "takes_value": true,
+      "value": "MODE",
+      "description": "Select the xng Airframes transport. QUIC skips TLS retry but allows direct fallback.",
+      "aliases": [],
+      "required": false,
+      "sensitive": false,
+      "repeatable": false,
+      "choices": [
+        "auto",
+        "quic",
+        "ports"
+      ],
+      "value_aliases": {
+        "udp": "ports"
+      },
+      "default": "auto"
+    },
+    "--sign-in": {
+      "type": "flag",
+      "takes_value": false,
+      "description": "Authenticate with a device code.",
+      "aliases": [],
+      "required": false,
+      "sensitive": false,
+      "conflicts": [
+        "--no-sign-in",
+        "--non-interactive"
+      ]
+    },
+    "--no-sign-in": {
+      "type": "flag",
+      "takes_value": false,
+      "description": "Skip device-code sign-in.",
+      "aliases": [],
+      "required": false,
+      "sensitive": false,
+      "conflicts": [
+        "--sign-in"
+      ]
+    },
+    "--modes": {
+      "type": "string",
+      "takes_value": true,
+      "value": "ASSIGNMENTS",
+      "description": "Assign modes per receiver. Use off alone to reserve a radio for other tools.",
+      "aliases": [],
+      "required": false,
+      "sensitive": false,
+      "repeatable": true,
+      "format": "receiver=mode[@MHz[+MHz...]][:mode...][,receiver=...]",
+      "example": "RX1=acars@131.55+131.725:vdl2@136.975,RX2=off",
+      "implies_client": "xng"
+    },
+    "--airband": {
+      "type": "string",
+      "takes_value": true,
+      "value": "CHANNELS",
+      "description": "Use nearest or comma-separated MHz from the ATC directory.",
+      "aliases": [],
+      "required": false,
+      "sensitive": false,
+      "repeatable": false,
+      "default": "nearest",
+      "implies_client": "xng"
+    },
+    "--xng-method": {
+      "type": "string",
+      "takes_value": true,
+      "value": "METHOD",
+      "description": "Select how xng runs.",
+      "aliases": [],
+      "required": false,
+      "sensitive": false,
+      "repeatable": false,
+      "choices": [
+        "native",
+        "docker"
+      ],
+      "implies_client": "xng"
+    },
+    "--xng-version": {
+      "type": "string",
+      "takes_value": true,
+      "value": "VERSION",
+      "description": "Pin an xng release such as 0.43.2.",
+      "aliases": [],
+      "required": false,
+      "sensitive": false,
+      "repeatable": false,
+      "format": "release",
+      "implies_client": "xng"
+    },
+    "--keep-old-decoders": {
+      "type": "flag",
+      "takes_value": false,
+      "description": "Keep existing decoders on their radios.",
+      "aliases": [],
+      "required": false,
+      "sensitive": false,
+      "implies_client": "xng"
+    },
+    "--auto-update": {
+      "type": "flag",
+      "takes_value": false,
+      "description": "Enable weekly xng updates.",
+      "aliases": [],
+      "required": false,
+      "sensitive": false,
+      "conflicts": [
+        "--no-auto-update"
+      ]
+    },
+    "--no-auto-update": {
+      "type": "flag",
+      "takes_value": false,
+      "description": "Disable automatic xng updates.",
+      "aliases": [],
+      "required": false,
+      "sensitive": false,
+      "conflicts": [
+        "--auto-update"
+      ]
+    },
+    "--method": {
+      "type": "string",
+      "takes_value": true,
+      "value": "METHOD",
+      "description": "Choose a classic decoder install method.",
+      "aliases": [],
+      "required": false,
+      "sensitive": false,
+      "repeatable": false,
+      "default": "binary",
+      "choices": [
+        "binary",
+        "source",
+        "docker"
+      ],
+      "value_aliases": {
+        "package": "source"
+      }
+    },
+    "--region": {
+      "type": "string",
+      "takes_value": true,
+      "value": "REGION",
+      "description": "Select the classic decoder frequency plan.",
+      "aliases": [],
+      "required": false,
+      "sensitive": false,
+      "repeatable": false,
+      "choices": [
+        "north_america",
+        "europe",
+        "asia_pacific",
+        "global"
+      ]
+    },
+    "--sdr": {
+      "type": "string",
+      "takes_value": true,
+      "value": "TYPE",
+      "description": "Choose a classic decoder radio type.",
+      "aliases": [],
+      "required": false,
+      "sensitive": false,
+      "repeatable": false,
+      "choices": [
+        "rtlsdr",
+        "airspy",
+        "sdrplay"
+      ],
+      "default": "rtlsdr"
+    },
+    "--device": {
+      "type": "string",
+      "takes_value": true,
+      "value": "ID",
+      "description": "Choose an RTL-SDR serial, index or comma-separated client=serial pairs.",
+      "aliases": [],
+      "required": false,
+      "sensitive": true,
+      "repeatable": false,
+      "example": "acarsdec=RX1,dumpvdl2=RX2"
+    },
+    "--freq": {
+      "type": "string",
+      "takes_value": true,
+      "value": "FREQUENCIES",
+      "description": "Provide space-separated classic frequencies in one argument.",
+      "aliases": [],
+      "required": false,
+      "sensitive": false,
+      "repeatable": false,
+      "example": "136.65 136.975"
+    },
+    "--no-service": {
+      "type": "flag",
+      "takes_value": false,
+      "description": "Install classic clients for manual startup.",
+      "aliases": [],
+      "required": false,
+      "sensitive": false
+    },
+    "--app-method": {
+      "type": "string",
+      "takes_value": true,
+      "value": "METHOD",
+      "description": "Choose native, Docker or native where available with Docker fallback.",
+      "aliases": [
+        "--apps-method"
+      ],
+      "required": false,
+      "sensitive": false,
+      "repeatable": false,
+      "choices": [
+        "native",
+        "docker",
+        "auto"
+      ],
+      "default": "native"
+    },
+    "--set": {
+      "type": "string",
+      "takes_value": true,
+      "value": "APP.KEY=VALUE",
+      "description": "Set a client setting. The last value for a key wins.",
+      "aliases": [],
+      "required": false,
+      "sensitive": true,
+      "repeatable": true,
+      "example": "tar1090.BEASTHOST=receiver.local"
+    },
+    "--feeds": {
+      "type": "string",
+      "takes_value": true,
+      "value": "IDS",
+      "description": "Enable comma-separated network IDs. Include airframes with xng or classic clients.",
+      "aliases": [],
+      "required": false,
+      "sensitive": false,
+      "repeatable": false,
+      "separator": ",",
+      "conflicts": [
+        "--token"
+      ],
+      "unique": true,
+      "literals": [
+        "none"
+      ],
+      "clear_clients": [
+        "ais-catcher",
+        "ultrafeeder"
+      ]
+    },
+    "--lat": {
+      "type": "number",
+      "takes_value": true,
+      "value": "DEGREES",
+      "description": "Antenna latitude.",
+      "aliases": [],
+      "required": false,
+      "sensitive": true,
+      "repeatable": false,
+      "minimum": -90,
+      "maximum": 90,
+      "requires": [
+        "--lon"
+      ]
+    },
+    "--lon": {
+      "type": "number",
+      "takes_value": true,
+      "value": "DEGREES",
+      "description": "Antenna longitude.",
+      "aliases": [],
+      "required": false,
+      "sensitive": true,
+      "repeatable": false,
+      "minimum": -180,
+      "maximum": 180,
+      "requires": [
+        "--lat"
+      ]
+    },
+    "--alt": {
+      "type": "string",
+      "takes_value": true,
+      "value": "HEIGHT",
+      "description": "Antenna height above sea level. Use m or ft.",
+      "aliases": [],
+      "required": false,
+      "sensitive": true,
+      "repeatable": false,
+      "example": "120m"
+    },
+    "--mlat-name": {
+      "type": "string",
+      "takes_value": true,
+      "value": "NAME",
+      "description": "Name shown on the MLAT map.",
+      "aliases": [],
+      "required": false,
+      "sensitive": true,
+      "repeatable": false
+    },
+    "--planewatch-key": {
+      "type": "string",
+      "takes_value": true,
+      "value": "KEY",
+      "description": "Use the Plane.Watch feeder UUID.",
+      "aliases": [],
+      "required": false,
+      "sensitive": true,
+      "repeatable": false,
+      "format": "uuid"
+    },
+    "--adsb-device": {
+      "type": "string",
+      "takes_value": true,
+      "value": "ID",
+      "description": "Select a radio for a new ADS-B decoder.",
+      "aliases": [],
+      "required": false,
+      "sensitive": true,
+      "repeatable": false
+    },
+    "--report": {
+      "type": "flag",
+      "takes_value": false,
+      "description": "Send an anonymous installation report.",
+      "aliases": [],
+      "required": false,
+      "sensitive": false,
+      "conflicts": [
+        "--no-report"
+      ]
+    },
+    "--no-report": {
+      "type": "flag",
+      "takes_value": false,
+      "description": "Skip the installation report.",
+      "aliases": [],
+      "required": false,
+      "sensitive": false,
+      "conflicts": [
+        "--report"
+      ]
+    },
+    "--purge": {
+      "type": "flag",
+      "takes_value": false,
+      "description": "Remove xng configuration and sign-in on uninstall.",
+      "aliases": [],
+      "required": false,
+      "sensitive": false,
+      "commands": [
+        "uninstall"
+      ]
+    }
+  },
+  "clients": {
+    "xng": {
+      "name": "xng",
+      "methods": [
+        "native",
+        "docker"
+      ],
+      "aliases": [
+        "station",
+        "migrate"
+      ],
+      "settings": {},
+      "kind": "xng",
+      "conflicts": [
+        "acarsdec",
+        "dumpvdl2",
+        "dumphfdl",
+        "vdlm2dec"
+      ],
+      "needs_sdr": true,
+      "options": [
+        "--modes",
+        "--airband",
+        "--xng-method",
+        "--xng-version",
+        "--keep-old-decoders",
+        "--auto-update",
+        "--no-auto-update",
+        "--station-id",
+        "--station-uuid",
+        "--sign-in",
+        "--no-sign-in",
+        "--transport",
+        "--feeds",
+        "--lat",
+        "--lon"
+      ],
+      "dedicated_modes": [
+        "adsb",
+        "uat",
+        "drone-rf",
+        "drone-link",
+        "analog-video",
+        "fpv",
+        "rid-bt"
+      ],
+      "requires_frequency": [
+        "aero-l",
+        "aero-c",
+        "dme",
+        "vor",
+        "ils"
+      ]
+    },
+    "acarsdec": {
+      "name": "acarsdec",
+      "methods": [
+        "binary",
+        "source",
+        "docker"
+      ],
+      "aliases": [],
+      "settings": {},
+      "kind": "classic",
+      "needs_sdr": true,
+      "conflicts": [
+        "xng"
+      ],
+      "options": [
+        "--method",
+        "--device",
+        "--sdr",
+        "--freq",
+        "--region",
+        "--no-service",
+        "--station-id",
+        "--feeds"
+      ]
+    },
+    "dumpvdl2": {
+      "name": "dumpvdl2",
+      "methods": [
+        "binary",
+        "source",
+        "docker"
+      ],
+      "aliases": [],
+      "settings": {},
+      "kind": "classic",
+      "needs_sdr": true,
+      "conflicts": [
+        "xng"
+      ],
+      "options": [
+        "--method",
+        "--device",
+        "--sdr",
+        "--freq",
+        "--region",
+        "--no-service",
+        "--station-id",
+        "--feeds"
+      ]
+    },
+    "dumphfdl": {
+      "name": "dumphfdl",
+      "methods": [
+        "binary",
+        "source",
+        "docker"
+      ],
+      "aliases": [],
+      "settings": {},
+      "kind": "classic",
+      "needs_sdr": true,
+      "conflicts": [
+        "xng"
+      ],
+      "options": [
+        "--method",
+        "--device",
+        "--sdr",
+        "--freq",
+        "--region",
+        "--no-service",
+        "--station-id",
+        "--feeds"
+      ]
+    },
+    "vdlm2dec": {
+      "name": "vdlm2dec",
+      "methods": [
+        "binary",
+        "source",
+        "docker"
+      ],
+      "aliases": [],
+      "settings": {},
+      "kind": "classic",
+      "needs_sdr": true,
+      "conflicts": [
+        "xng"
+      ],
+      "options": [
+        "--method",
+        "--device",
+        "--sdr",
+        "--freq",
+        "--region",
+        "--no-service",
+        "--station-id",
+        "--feeds"
+      ]
+    },
+    "ultrafeeder": {
+      "name": "ADS-B Ultrafeeder",
+      "methods": [
+        "native",
+        "docker"
+      ],
+      "aliases": [],
+      "settings": {
+        "READSB_DEVICE_TYPE": {
+          "type": "string",
+          "default": "rtlsdr",
+          "required": false,
+          "sensitive": false
+        },
+        "READSB_GAIN": {
+          "type": "string",
+          "default": "autogain",
+          "required": false,
+          "sensitive": false,
+          "label": "Gain",
+          "description": "Receiver gain, or 'autogain'."
+        },
+        "READSB_LAT": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Latitude",
+          "description": "Antenna latitude (decimal degrees). Leave blank to use the location in Settings."
+        },
+        "READSB_LON": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Longitude",
+          "description": "Antenna longitude (decimal degrees). Leave blank to use the location in Settings."
+        },
+        "TZ": {
+          "type": "string",
+          "default": "UTC",
+          "required": false,
+          "sensitive": false
+        },
+        "READSB_NET_ENABLE": {
+          "type": "string",
+          "default": "true",
+          "required": false,
+          "sensitive": false
+        },
+        "READSB_RTLSDR_DEVICE": {
+          "type": "sdr",
+          "default": "",
+          "required": true,
+          "sensitive": true,
+          "label": "SDR device",
+          "description": "Serial of the RTL-SDR to use. Leave blank to auto-select the first one.",
+          "auto_assign": true
+        }
+      },
+      "kind": "app",
+      "needs_sdr": true,
+      "sdr_types": [
+        "rtlsdr"
+      ],
+      "options": [
+        "--app-method",
+        "--set",
+        "--feeds",
+        "--lat",
+        "--lon"
+      ],
+      "ports": [
+        "8080:80/tcp",
+        "30003:30003/tcp",
+        "30005:30005/tcp"
+      ]
+    },
+    "readsb": {
+      "name": "readsb",
+      "methods": [
+        "native",
+        "docker"
+      ],
+      "aliases": [],
+      "settings": {
+        "READSB_DEVICE_TYPE": {
+          "type": "string",
+          "default": "rtlsdr",
+          "required": false,
+          "sensitive": false
+        },
+        "READSB_GAIN": {
+          "type": "string",
+          "default": "autogain",
+          "required": false,
+          "sensitive": false,
+          "label": "Gain",
+          "description": "Receiver gain, or 'autogain'."
+        },
+        "READSB_LAT": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Latitude",
+          "description": "Antenna latitude (decimal degrees). Leave blank to use the location in Settings."
+        },
+        "READSB_LON": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Longitude",
+          "description": "Antenna longitude (decimal degrees). Leave blank to use the location in Settings."
+        },
+        "TZ": {
+          "type": "string",
+          "default": "UTC",
+          "required": false,
+          "sensitive": false
+        },
+        "READSB_RTLSDR_DEVICE": {
+          "type": "sdr",
+          "default": "",
+          "required": true,
+          "sensitive": true,
+          "label": "SDR device",
+          "description": "Serial of the RTL-SDR to use. Leave blank to auto-select the first one.",
+          "auto_assign": true
+        },
+        "READSB_NET_ENABLE": {
+          "type": "string",
+          "default": "true",
+          "required": false,
+          "sensitive": false
+        }
+      },
+      "kind": "app",
+      "needs_sdr": true,
+      "sdr_types": [
+        "rtlsdr"
+      ],
+      "options": [
+        "--app-method",
+        "--set",
+        "--lat",
+        "--lon"
+      ],
+      "ports": [
+        "8078:8080/tcp",
+        "30003:30003/tcp",
+        "30005:30005/tcp"
+      ]
+    },
+    "dump978": {
+      "name": "dump978",
+      "methods": [
+        "native",
+        "docker"
+      ],
+      "aliases": [],
+      "settings": {
+        "TZ": {
+          "type": "string",
+          "default": "UTC",
+          "required": false,
+          "sensitive": false
+        },
+        "DUMP978_DEVICE_TYPE": {
+          "type": "string",
+          "default": "rtlsdr",
+          "required": false,
+          "sensitive": false
+        },
+        "DUMP978_RTLSDR_DEVICE": {
+          "type": "sdr",
+          "default": "",
+          "required": true,
+          "sensitive": true,
+          "label": "SDR device",
+          "description": "Serial of the RTL-SDR to use for 978 MHz UAT. Leave blank to auto-select.",
+          "auto_assign": true
+        }
+      },
+      "kind": "app",
+      "needs_sdr": true,
+      "sdr_types": [
+        "rtlsdr"
+      ],
+      "options": [
+        "--app-method",
+        "--set"
+      ],
+      "ports": [
+        "30978:30978/tcp"
+      ]
+    },
+    "tar1090": {
+      "name": "tar1090",
+      "methods": [
+        "native",
+        "docker"
+      ],
+      "aliases": [],
+      "settings": {
+        "TZ": {
+          "type": "string",
+          "default": "UTC",
+          "required": false,
+          "sensitive": false
+        },
+        "BEASTHOST": {
+          "type": "string",
+          "default": "airframes-readsb",
+          "required": false,
+          "sensitive": true,
+          "label": "Beast source host",
+          "description": "Container providing Beast data (e.g. airframes-readsb or airframes-ultrafeeder)."
+        },
+        "LAT": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Latitude",
+          "description": "Leave blank to use the location in Settings."
+        },
+        "LONG": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Longitude",
+          "description": "Leave blank to use the location in Settings."
+        }
+      },
+      "kind": "app",
+      "needs_sdr": false,
+      "sdr_types": [],
+      "options": [
+        "--app-method",
+        "--set",
+        "--lat",
+        "--lon"
+      ],
+      "ports": [
+        "8082:80/tcp"
+      ]
+    },
+    "plane-watch": {
+      "name": "Plane.Watch Feeder",
+      "methods": [
+        "native",
+        "docker"
+      ],
+      "aliases": [],
+      "settings": {
+        "API_KEY": {
+          "type": "string",
+          "default": "",
+          "required": true,
+          "sensitive": true,
+          "label": "Plane.Watch API key",
+          "description": "Sign in at https://atc.plane.watch, open Feeders, choose New Feeder and copy the API key it shows (it looks like 0a1b2c3d-1234-5678-9abc-0123456789ab).",
+          "alternative": "--planewatch-key",
+          "format": "uuid"
+        },
+        "BEASTHOST": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "ADS-B source",
+          "description": "Where the Beast data comes from: airframes-xng, airframes-readsb, airframes-ultrafeeder, or the address of a receiver on your network. Set by the Plane.Watch setup."
+        },
+        "BEASTPORT": {
+          "type": "number",
+          "default": "30005",
+          "required": false,
+          "sensitive": false,
+          "label": "ADS-B source port",
+          "description": "30005 for apps on this device."
+        },
+        "LAT": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Latitude",
+          "description": "Antenna latitude in decimal degrees. Required for MLAT. Leave blank to use the location in Settings."
+        },
+        "LONG": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Longitude",
+          "description": "Antenna longitude in decimal degrees. Required for MLAT. Leave blank to use the location in Settings."
+        },
+        "ALT": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Antenna altitude",
+          "description": "Altitude with unit suffix, e.g. 100ft or 30m. Required for MLAT. Leave blank to use the location in Settings."
+        },
+        "ENABLE_MLAT": {
+          "type": "string",
+          "default": "true",
+          "required": false,
+          "sensitive": true,
+          "choices": [
+            "true",
+            "false"
+          ],
+          "label": "Enable MLAT",
+          "description": "Multilateration: contributes receiver timing so Plane.Watch can position aircraft that do not broadcast ADS-B locations. Needs accurate latitude, longitude, and altitude."
+        },
+        "TZ": {
+          "type": "string",
+          "default": "UTC",
+          "required": false,
+          "sensitive": false
+        }
+      },
+      "kind": "app",
+      "needs_sdr": false,
+      "sdr_types": [],
+      "options": [
+        "--app-method",
+        "--set",
+        "--feeds",
+        "--lat",
+        "--lon",
+        "--alt",
+        "--planewatch-key"
+      ]
+    },
+    "airplanes-live": {
+      "name": "Airplanes.Live Feeder",
+      "methods": [
+        "native",
+        "docker"
+      ],
+      "aliases": [],
+      "settings": {
+        "BEASTHOST": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "ADS-B source"
+        },
+        "BEASTPORT": {
+          "type": "number",
+          "default": "30005",
+          "required": false,
+          "sensitive": false,
+          "label": "ADS-B source port"
+        },
+        "LAT": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Latitude"
+        },
+        "LONG": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Longitude"
+        },
+        "ALT": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Antenna altitude",
+          "description": "Above sea level, with m or ft, for example 120m."
+        },
+        "MLAT_USER": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Name on the MLAT map"
+        },
+        "ENABLE_MLAT": {
+          "type": "string",
+          "default": "true",
+          "required": false,
+          "sensitive": true,
+          "choices": [
+            "true",
+            "false"
+          ],
+          "label": "Enable MLAT",
+          "description": "Needs the antenna position."
+        },
+        "UUID": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true
+        },
+        "ULTRAFEEDER_CONFIG": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": false
+        },
+        "TAR1090_DISABLE": {
+          "type": "string",
+          "default": "true",
+          "required": false,
+          "sensitive": false
+        },
+        "GRAPHS1090_DISABLE": {
+          "type": "string",
+          "default": "true",
+          "required": false,
+          "sensitive": false
+        },
+        "TZ": {
+          "type": "string",
+          "default": "UTC",
+          "required": false,
+          "sensitive": false
+        }
+      },
+      "kind": "app",
+      "needs_sdr": false,
+      "sdr_types": [],
+      "options": [
+        "--app-method",
+        "--set",
+        "--feeds",
+        "--lat",
+        "--lon",
+        "--alt",
+        "--mlat-name"
+      ]
+    },
+    "acarshub": {
+      "name": "ACARS Hub",
+      "methods": [
+        "docker"
+      ],
+      "aliases": [
+        "acars-hub"
+      ],
+      "settings": {
+        "TZ": {
+          "type": "string",
+          "default": "UTC",
+          "required": false,
+          "sensitive": false
+        },
+        "ENABLE_ACARS": {
+          "type": "string",
+          "default": "true",
+          "required": false,
+          "sensitive": false,
+          "choices": [
+            "true",
+            "false"
+          ],
+          "label": "Enable ACARS",
+          "description": "Receive classic VHF ACARS JSON. Local acarsdec defaults to airframes-acarshub:5550."
+        },
+        "ACARS_CONNECTIONS": {
+          "type": "string",
+          "default": "udp://0.0.0.0:5550",
+          "required": false,
+          "sensitive": false,
+          "label": "ACARS connections",
+          "description": "Comma-separated descriptors. Use udp://0.0.0.0:5550 for direct decoder input or zmq://airframes-acars-router:45550 when using acars_router."
+        },
+        "ENABLE_VDLM": {
+          "type": "string",
+          "default": "true",
+          "required": false,
+          "sensitive": false,
+          "choices": [
+            "true",
+            "false"
+          ],
+          "label": "Enable VDLM2",
+          "description": "Receive VDL Mode 2 decoded JSON."
+        },
+        "VDLM_CONNECTIONS": {
+          "type": "string",
+          "default": "udp://0.0.0.0:5555",
+          "required": false,
+          "sensitive": false,
+          "label": "VDLM2 connections",
+          "description": "Comma-separated descriptors. The local VDL2 decoder is read from zmq://airframes-dumpvdl2:5555; use udp://0.0.0.0:5555 for decoders that push JSON over UDP."
+        },
+        "ENABLE_HFDL": {
+          "type": "string",
+          "default": "true",
+          "required": false,
+          "sensitive": false,
+          "choices": [
+            "true",
+            "false"
+          ],
+          "label": "Enable HFDL",
+          "description": "Receive HF datalink messages from dumphfdl or acars_router."
+        },
+        "HFDL_CONNECTIONS": {
+          "type": "string",
+          "default": "udp://0.0.0.0:5556",
+          "required": false,
+          "sensitive": false,
+          "label": "HFDL connections"
+        },
+        "ENABLE_IMSL": {
+          "type": "string",
+          "default": "false",
+          "required": false,
+          "sensitive": false
+        },
+        "IMSL_CONNECTIONS": {
+          "type": "string",
+          "default": "udp://0.0.0.0:5557",
+          "required": false,
+          "sensitive": false
+        },
+        "ENABLE_IRDM": {
+          "type": "string",
+          "default": "false",
+          "required": false,
+          "sensitive": false
+        },
+        "IRDM_CONNECTIONS": {
+          "type": "string",
+          "default": "udp://0.0.0.0:5558",
+          "required": false,
+          "sensitive": false
+        },
+        "ENABLE_ADSB": {
+          "type": "string",
+          "default": "false",
+          "required": false,
+          "sensitive": false,
+          "choices": [
+            "true",
+            "false"
+          ],
+          "label": "Show ADS-B aircraft",
+          "description": "Overlay aircraft from readsb/tar1090 inside ACARS Hub."
+        },
+        "ADSB_URL": {
+          "type": "string",
+          "default": "http://airframes-readsb/tar1090/data/aircraft.json",
+          "required": false,
+          "sensitive": true,
+          "label": "ADS-B aircraft.json URL",
+          "description": "Use a readsb/tar1090 aircraft.json endpoint when ADS-B overlay is enabled."
+        },
+        "ADSB_LAT": {
+          "type": "string",
+          "default": "0",
+          "required": false,
+          "sensitive": true,
+          "label": "ADS-B site latitude",
+          "description": "Leave blank to use the location in Settings."
+        },
+        "ADSB_LON": {
+          "type": "string",
+          "default": "0",
+          "required": false,
+          "sensitive": true,
+          "label": "ADS-B site longitude",
+          "description": "Leave blank to use the location in Settings."
+        },
+        "DB_SAVEALL": {
+          "type": "string",
+          "default": "true",
+          "required": false,
+          "sensitive": false,
+          "choices": [
+            "true",
+            "false"
+          ],
+          "label": "Save blank messages"
+        },
+        "DB_SAVE_DAYS": {
+          "type": "number",
+          "default": "7",
+          "required": false,
+          "sensitive": false,
+          "label": "Message retention days"
+        },
+        "DB_ALERT_SAVE_DAYS": {
+          "type": "string",
+          "default": "120",
+          "required": false,
+          "sensitive": false
+        },
+        "ALLOW_REMOTE_UPDATES": {
+          "type": "string",
+          "default": "False",
+          "required": false,
+          "sensitive": false
+        },
+        "MIN_LOG_LEVEL": {
+          "type": "string",
+          "default": "3",
+          "required": false,
+          "sensitive": false,
+          "choices": [
+            "3",
+            "4",
+            "5"
+          ],
+          "label": "Log level",
+          "description": "3 is warnings/errors, 4 adds informational logs, 5 includes debug logs."
+        }
+      },
+      "kind": "app",
+      "needs_sdr": false,
+      "sdr_types": [],
+      "options": [
+        "--app-method",
+        "--set",
+        "--lat",
+        "--lon"
+      ],
+      "ports": [
+        "8900:80/tcp",
+        "5550:5550/udp",
+        "5555:5555/udp",
+        "5556:5556/udp",
+        "5557:5557/udp",
+        "5558:5558/udp"
+      ]
+    },
+    "acars-router": {
+      "name": "ACARS Router",
+      "methods": [
+        "docker"
+      ],
+      "aliases": [
+        "acars_router"
+      ],
+      "settings": {
+        "AR_SEND_UDP_ACARS": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": false,
+          "label": "Send ACARS to (UDP host:port)",
+          "description": "Optional. Select ACARS Hub to connect it automatically. Separate other host:port targets with a semicolon."
+        },
+        "AR_SEND_UDP_VDLM2": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": false,
+          "label": "Send VDLM2 to (UDP host:port)",
+          "description": "Optional. Select ACARS Hub to connect it automatically. Separate other host:port targets with a semicolon."
+        },
+        "AR_RECV_ZMQ_VDLM2": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": false,
+          "label": "Receive VDLM2 from (ZMQ host:port)"
+        },
+        "TZ": {
+          "type": "string",
+          "default": "UTC",
+          "required": false,
+          "sensitive": false
+        },
+        "AR_SEND_UDP_HFDL": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": false,
+          "label": "Send HFDL to (UDP host:port)",
+          "description": "Optional. Select ACARS Hub to connect it automatically. Separate other host:port targets with a semicolon."
+        }
+      },
+      "kind": "app",
+      "needs_sdr": false,
+      "sdr_types": [],
+      "options": [
+        "--app-method",
+        "--set"
+      ],
+      "ports": [
+        "15550:15550/tcp",
+        "15555:15555/tcp",
+        "15556:15556/tcp",
+        "25550:5550/udp",
+        "25555:5555/udp",
+        "25556:5556/udp"
+      ]
+    },
+    "hfdl-observer": {
+      "name": "HFDL Observer",
+      "methods": [
+        "docker"
+      ],
+      "aliases": [
+        "hfdlobserver"
+      ],
+      "settings": {
+        "SOURCE": {
+          "type": "string",
+          "default": "passive",
+          "required": false,
+          "sensitive": false,
+          "choices": [
+            "passive",
+            "web888"
+          ],
+          "label": "HFDL source",
+          "description": "Passive listens for local JSON. Select xng HFDL to connect it automatically. Web-888 manages your network receiver."
+        },
+        "HOST": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Web-888 address",
+          "description": "IP address or DNS name reachable from Docker. Required for Web-888.",
+          "required_when": {
+            "SOURCE": [
+              "web888"
+            ]
+          },
+          "applicable_when": {
+            "SOURCE": [
+              "web888"
+            ]
+          }
+        },
+        "PORT": {
+          "type": "number",
+          "default": "8073",
+          "required": false,
+          "sensitive": false,
+          "label": "Web-888 port",
+          "minimum": 1,
+          "maximum": 65535,
+          "applicable_when": {
+            "SOURCE": [
+              "web888"
+            ]
+          }
+        },
+        "RECEIVERS": {
+          "type": "number",
+          "default": "1",
+          "required": false,
+          "sensitive": false,
+          "label": "Web-888 receiver slots",
+          "description": "Reserve 1 to 13 free slots on this Web-888.",
+          "minimum": 1,
+          "maximum": 13,
+          "applicable_when": {
+            "SOURCE": [
+              "web888"
+            ]
+          }
+        },
+        "RANKED": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": false,
+          "label": "Preferred ground stations",
+          "description": "Web-888 only. List HFDL ground station IDs in priority order, e.g. 1,2,9. Remaining stations follow.",
+          "separator": ",",
+          "unique": true,
+          "item_choices": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            13,
+            14,
+            15,
+            16,
+            17
+          ],
+          "applicable_when": {
+            "SOURCE": [
+              "web888"
+            ]
+          }
+        },
+        "AIRFRAMES": {
+          "type": "string",
+          "default": "false",
+          "required": false,
+          "sensitive": false,
+          "choices": [
+            "false",
+            "true"
+          ],
+          "label": "Send Web-888 data to Airframes",
+          "description": "Uses the dumphfdl TCP feed. Avoid enabling if another tool already forwards this data.",
+          "applicable_when": {
+            "SOURCE": [
+              "web888"
+            ]
+          }
+        },
+        "STATION": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Web-888 station ident",
+          "description": "Required for an Airframes feed from Web-888.",
+          "required_when": {
+            "AIRFRAMES": [
+              "true"
+            ]
+          },
+          "alternative": "--station-id",
+          "pattern": "^[a-zA-Z0-9_-]{2,40}$",
+          "applicable_when": {
+            "SOURCE": [
+              "web888"
+            ]
+          }
+        },
+        "HUB": {
+          "type": "string",
+          "default": "false",
+          "required": false,
+          "sensitive": false,
+          "choices": [
+            "false",
+            "true"
+          ],
+          "label": "Send Web-888 data to ACARS Hub",
+          "description": "Select ACARS Hub too or use an existing managed Hub with its HFDL input enabled.",
+          "applicable_when": {
+            "SOURCE": [
+              "web888"
+            ]
+          }
+        }
+      },
+      "kind": "app",
+      "needs_sdr": false,
+      "sdr_types": [],
+      "options": [
+        "--app-method",
+        "--set",
+        "--station-id"
+      ],
+      "ports": [
+        "127.0.0.1:5542:5542/udp",
+        "127.0.0.1:8765:8765/tcp"
+      ],
+      "architectures": [
+        "amd64",
+        "arm64"
+      ]
+    },
+    "acars-bridge": {
+      "name": "ACARS Bridge",
+      "methods": [
+        "docker"
+      ],
+      "aliases": [],
+      "settings": {
+        "AB_SOURCE": {
+          "type": "string",
+          "default": "",
+          "required": true,
+          "sensitive": true,
+          "label": "Decoder host",
+          "description": "A decoder serving a TCP stream or a ZeroMQ publisher reachable from Docker.",
+          "format": "host"
+        },
+        "AB_SOURCE_PORT": {
+          "type": "number",
+          "default": "",
+          "required": true,
+          "sensitive": false,
+          "label": "Decoder port",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "AB_SOURCE_PROTOCOL": {
+          "type": "string",
+          "default": "tcp",
+          "required": false,
+          "sensitive": false,
+          "choices": [
+            "tcp",
+            "zmq"
+          ],
+          "label": "Decoder protocol"
+        },
+        "AB_DESTINATION": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Receiver host",
+          "description": "Blank counts messages in the log. Enter the receiving host to also forward them.",
+          "format": "host",
+          "requires": [
+            "AB_DESTINATION_PORT"
+          ]
+        },
+        "AB_DESTINATION_PORT": {
+          "type": "number",
+          "default": "",
+          "required": false,
+          "sensitive": false,
+          "label": "Receiver port",
+          "description": "Required with a receiver host. For HFDL Observer use airframes-hfdl-observer and UDP 5542.",
+          "minimum": 1,
+          "maximum": 65535,
+          "requires": [
+            "AB_DESTINATION"
+          ]
+        },
+        "AB_DESTINATION_PROTOCOL": {
+          "type": "string",
+          "default": "udp",
+          "required": false,
+          "sensitive": false,
+          "choices": [
+            "udp",
+            "tcp"
+          ],
+          "label": "Receiver protocol"
+        },
+        "AB_STAT_INTERVAL": {
+          "type": "number",
+          "default": "5",
+          "required": false,
+          "sensitive": false,
+          "label": "Log interval (minutes)",
+          "description": "Print message counts every 1 to 1440 minutes.",
+          "minimum": 1,
+          "maximum": 1440
+        }
+      },
+      "kind": "app",
+      "needs_sdr": false,
+      "sdr_types": [],
+      "options": [
+        "--app-method",
+        "--set"
+      ],
+      "architectures": [
+        "amd64",
+        "arm64",
+        "armv7"
+      ]
+    },
+    "ais-catcher": {
+      "name": "AIS-Catcher",
+      "methods": [
+        "native",
+        "docker"
+      ],
+      "aliases": [],
+      "settings": {
+        "TZ": {
+          "type": "string",
+          "default": "UTC",
+          "required": false,
+          "sensitive": false
+        },
+        "AIS_SERIAL": {
+          "type": "sdr",
+          "default": "",
+          "required": true,
+          "sensitive": true,
+          "label": "SDR device",
+          "description": "Serial of the RTL-SDR to use for AIS reception.",
+          "auto_assign": true
+        },
+        "MARINETRAFFIC": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "format": "host:port",
+          "network": "marinetraffic",
+          "label": "MarineTraffic UDP endpoint"
+        },
+        "VESSELFINDER": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "format": "host:port",
+          "network": "vesselfinder",
+          "label": "VesselFinder UDP endpoint"
+        },
+        "AISHUB": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "format": "host:port",
+          "network": "aishub",
+          "label": "AISHub UDP endpoint"
+        }
+      },
+      "kind": "app",
+      "needs_sdr": true,
+      "sdr_types": [
+        "rtlsdr",
+        "airspy"
+      ],
+      "options": [
+        "--app-method",
+        "--set",
+        "--feeds"
+      ],
+      "ports": [
+        "8100:8100/tcp"
+      ]
+    },
+    "shipfeeder": {
+      "name": "Ship Feeder",
+      "methods": [
+        "docker"
+      ],
+      "aliases": [],
+      "settings": {
+        "TZ": {
+          "type": "string",
+          "default": "UTC",
+          "required": false,
+          "sensitive": false
+        },
+        "AISCATCHER_UDP_INPUTS": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": false,
+          "label": "AIS-Catcher UDP inputs",
+          "description": "UDP feed inputs, e.g. airframes-ais-catcher:4002."
+        }
+      },
+      "kind": "app",
+      "needs_sdr": false,
+      "sdr_types": [],
+      "options": [
+        "--app-method",
+        "--set"
+      ]
+    },
+    "rtl-airband": {
+      "name": "rtl_airband",
+      "methods": [
+        "native",
+        "docker"
+      ],
+      "aliases": [],
+      "settings": {
+        "TZ": {
+          "type": "string",
+          "default": "UTC",
+          "required": false,
+          "sensitive": false
+        },
+        "RTLSDRAIRBAND_SERIAL": {
+          "type": "sdr",
+          "default": "",
+          "required": true,
+          "sensitive": true,
+          "label": "SDR device",
+          "description": "Serial of the RTL-SDR to use. Leave blank if only one is connected.",
+          "auto_assign": true
+        },
+        "RTLSDRAIRBAND_GAIN": {
+          "type": "string",
+          "default": "25",
+          "required": false,
+          "sensitive": false,
+          "label": "Gain",
+          "description": "Dongle gain (dB)."
+        }
+      },
+      "kind": "app",
+      "needs_sdr": true,
+      "sdr_types": [
+        "rtlsdr"
+      ],
+      "options": [
+        "--app-method",
+        "--set"
+      ],
+      "ports": [
+        "8000:8000/tcp"
+      ]
+    },
+    "rtl-433": {
+      "name": "rtl_433",
+      "methods": [
+        "native",
+        "docker"
+      ],
+      "aliases": [],
+      "settings": {
+        "RTL_433_SERIAL": {
+          "type": "sdr",
+          "default": "",
+          "required": true,
+          "sensitive": true,
+          "label": "SDR device",
+          "description": "Serial of the RTL-SDR to use (rtl_433 selects the device by serial).",
+          "auto_assign": true
+        }
+      },
+      "kind": "app",
+      "needs_sdr": true,
+      "sdr_types": [
+        "rtlsdr"
+      ],
+      "options": [
+        "--app-method",
+        "--set"
+      ]
+    },
+    "radiosonde-auto-rx": {
+      "name": "radiosonde_auto_rx",
+      "methods": [
+        "native",
+        "docker"
+      ],
+      "aliases": [],
+      "settings": {
+        "SONDE_SERIAL": {
+          "type": "sdr",
+          "default": "",
+          "required": true,
+          "sensitive": true,
+          "label": "SDR device",
+          "auto_assign": true
+        },
+        "SONDE_CALLSIGN": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Station ident (callsign)",
+          "description": "Credits your reception on Airframes and SondeHub, for example XX-KSEA-SONDE."
+        },
+        "AIRFRAMES": {
+          "type": "string",
+          "default": "true",
+          "required": false,
+          "sensitive": false,
+          "choices": [
+            "true",
+            "false"
+          ],
+          "label": "Feed Airframes",
+          "description": "Over MQTT (mqtt.airframes.io, TLS), which carries every frame in full, and the UDP summary to feed.airframes.io."
+        },
+        "AIRFRAMES_API_KEY": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Airframes API key (optional)",
+          "description": "Publishes for your own stations. Blank feeds anonymously."
+        },
+        "LAT": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Latitude"
+        },
+        "LONG": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Longitude"
+        },
+        "ALT": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Antenna altitude"
+        },
+        "SONDEHUB": {
+          "type": "string",
+          "default": "true",
+          "required": false,
+          "sensitive": false,
+          "choices": [
+            "true",
+            "false"
+          ],
+          "label": "Upload to SondeHub"
+        },
+        "MQTT_HOST": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Own MQTT broker (instead of Airframes')",
+          "description": "Every decoded frame is published in full to sonde/<serial> on this broker. The UDP summary carries only part of it. Blank for no MQTT; off turns it off again."
+        },
+        "MQTT_PORT": {
+          "type": "number",
+          "default": "1883",
+          "required": false,
+          "sensitive": false,
+          "label": "MQTT port"
+        },
+        "MQTT_USER": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "MQTT user"
+        },
+        "MQTT_PASSWORD": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "MQTT password"
+        },
+        "MQTT_TLS": {
+          "type": "string",
+          "default": "false",
+          "required": false,
+          "sensitive": false,
+          "choices": [
+            "false",
+            "true"
+          ],
+          "label": "MQTT over TLS"
+        },
+        "MQTT_TOPIC": {
+          "type": "string",
+          "default": "sonde/",
+          "required": false,
+          "sensitive": false,
+          "label": "MQTT topic prefix"
+        },
+        "UDP_HOST": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "UDP summary to (blank: automatic)"
+        },
+        "UDP_PORT": {
+          "type": "number",
+          "default": "55673",
+          "required": false,
+          "sensitive": false,
+          "label": "UDP summary port"
+        }
+      },
+      "kind": "app",
+      "needs_sdr": true,
+      "sdr_types": [
+        "rtlsdr"
+      ],
+      "options": [
+        "--app-method",
+        "--set",
+        "--lat",
+        "--lon",
+        "--alt",
+        "--station-id"
+      ],
+      "ports": [
+        "5000:5000/tcp"
+      ]
+    },
+    "satdump": {
+      "name": "SatDump",
+      "methods": [
+        "native",
+        "docker"
+      ],
+      "aliases": [],
+      "settings": {
+        "TZ": {
+          "type": "string",
+          "default": "UTC",
+          "required": false,
+          "sensitive": false
+        },
+        "SOAPYSDRDRIVER": {
+          "type": "sdr",
+          "default": "driver=rtlsdr",
+          "required": true,
+          "sensitive": true,
+          "label": "SDR device",
+          "description": "Select which connected SDR this app should use.",
+          "auto_assign": true
+        }
+      },
+      "kind": "app",
+      "needs_sdr": true,
+      "sdr_types": [
+        "rtlsdr",
+        "airspy",
+        "hackrf"
+      ],
+      "options": [
+        "--app-method",
+        "--set"
+      ],
+      "ports": [
+        "8081:8081/tcp"
+      ]
+    },
+    "jaero": {
+      "name": "JAERO",
+      "methods": [
+        "native",
+        "docker"
+      ],
+      "aliases": [],
+      "settings": {},
+      "kind": "app",
+      "needs_sdr": false,
+      "sdr_types": [],
+      "options": [
+        "--app-method"
+      ]
+    },
+    "iridium-sniffer": {
+      "name": "iridium-sniffer",
+      "methods": [
+        "native",
+        "docker"
+      ],
+      "aliases": [],
+      "settings": {
+        "RUN": {
+          "type": "string",
+          "default": "manual",
+          "required": false,
+          "sensitive": false,
+          "choices": [
+            "manual",
+            "local",
+            "feed"
+          ],
+          "label": "Startup",
+          "description": "Manual installs the tools. Local starts reception at boot. Feed also sends decoded ACARS to Airframes."
+        },
+        "SDR": {
+          "type": "sdr",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Radio for startup",
+          "description": "Choose an RTL-SDR or HackRF, or leave blank to assign a free one.",
+          "auto_assign": true
+        },
+        "STATION": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Station ID for feeding",
+          "description": "Required for feed unless a station ID was provided.",
+          "required_when": {
+            "RUN": [
+              "feed"
+            ]
+          },
+          "alternative": "--station-id"
+        }
+      },
+      "kind": "app",
+      "needs_sdr": false,
+      "sdr_types": [
+        "rtlsdr",
+        "hackrf"
+      ],
+      "options": [
+        "--app-method",
+        "--set",
+        "--station-id"
+      ]
+    },
+    "iridium-toolkit": {
+      "name": "iridium-toolkit",
+      "methods": [
+        "native",
+        "docker"
+      ],
+      "aliases": [],
+      "settings": {},
+      "kind": "app",
+      "needs_sdr": false,
+      "sdr_types": [],
+      "options": [
+        "--app-method"
+      ]
+    },
+    "aero-cli": {
+      "name": "aero-cli",
+      "methods": [
+        "native",
+        "docker"
+      ],
+      "aliases": [],
+      "settings": {
+        "RUN": {
+          "type": "string",
+          "default": "manual",
+          "required": false,
+          "sensitive": false,
+          "choices": [
+            "manual",
+            "local",
+            "feed"
+          ],
+          "label": "Startup",
+          "description": "Manual installs the tools. Local starts reception at boot. Feed also sends decoded ACARS to Airframes."
+        },
+        "SDR": {
+          "type": "sdr",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Radio for startup",
+          "description": "Leave blank to assign a free RTL-SDR when starting automatically.",
+          "auto_assign": true
+        },
+        "STATION": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Station ID for feeding",
+          "description": "Required for feed unless a station ID was provided.",
+          "required_when": {
+            "RUN": [
+              "feed"
+            ]
+          },
+          "alternative": "--station-id"
+        },
+        "BAND": {
+          "type": "string",
+          "default": "L",
+          "required": false,
+          "sensitive": false,
+          "choices": [
+            "L",
+            "C"
+          ],
+          "label": "Inmarsat band"
+        },
+        "MHZ": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": false,
+          "label": "Receiver MHz",
+          "description": "For automatic startup. Use the downconverted frequency for C-band.",
+          "required_when": {
+            "RUN": [
+              "local",
+              "feed"
+            ]
+          }
+        },
+        "RATE": {
+          "type": "string",
+          "default": "1200",
+          "required": false,
+          "sensitive": false,
+          "choices": [
+            "600",
+            "1200",
+            "10500"
+          ],
+          "label": "Bit rate"
+        }
+      },
+      "kind": "app",
+      "needs_sdr": false,
+      "sdr_types": [
+        "rtlsdr"
+      ],
+      "options": [
+        "--app-method",
+        "--set",
+        "--station-id"
+      ]
+    },
+    "sdrreceiver": {
+      "name": "SDRReceiver",
+      "methods": [
+        "native",
+        "docker"
+      ],
+      "aliases": [],
+      "settings": {},
+      "kind": "app",
+      "needs_sdr": false,
+      "sdr_types": [],
+      "options": [
+        "--app-method"
+      ]
+    },
+    "gr-iridium": {
+      "name": "gr-iridium",
+      "methods": [
+        "native",
+        "docker"
+      ],
+      "aliases": [],
+      "settings": {
+        "RUN": {
+          "type": "string",
+          "default": "manual",
+          "required": false,
+          "sensitive": false,
+          "choices": [
+            "manual",
+            "local",
+            "feed"
+          ],
+          "label": "Startup",
+          "description": "Manual installs the tools. Local starts reception at boot. Feed also sends decoded ACARS to Airframes."
+        },
+        "SDR": {
+          "type": "sdr",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Radio for startup",
+          "description": "Leave blank to assign a free RTL-SDR when starting automatically.",
+          "auto_assign": true
+        },
+        "STATION": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Station ID for feeding",
+          "description": "Required for feed unless a station ID was provided.",
+          "required_when": {
+            "RUN": [
+              "feed"
+            ]
+          },
+          "alternative": "--station-id"
+        }
+      },
+      "kind": "app",
+      "needs_sdr": false,
+      "sdr_types": [
+        "rtlsdr"
+      ],
+      "options": [
+        "--app-method",
+        "--set",
+        "--station-id"
+      ]
+    },
+    "inmarsat-sniffer": {
+      "name": "inmarsat-sniffer",
+      "methods": [
+        "native",
+        "docker"
+      ],
+      "aliases": [],
+      "settings": {
+        "RUN": {
+          "type": "string",
+          "default": "manual",
+          "required": false,
+          "sensitive": false,
+          "choices": [
+            "manual",
+            "local",
+            "feed"
+          ],
+          "label": "Startup",
+          "description": "Manual installs the tools. Local starts reception at boot. Feed also sends decoded ACARS to Airframes."
+        },
+        "SDR": {
+          "type": "sdr",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Radio for startup",
+          "description": "Choose an RTL-SDR or HackRF, or leave blank to assign a free one.",
+          "auto_assign": true
+        },
+        "STATION": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "sensitive": true,
+          "label": "Station ID for feeding",
+          "description": "Required for feed unless a station ID was provided.",
+          "required_when": {
+            "RUN": [
+              "feed"
+            ]
+          },
+          "alternative": "--station-id"
+        },
+        "SAT": {
+          "type": "string",
+          "default": "choose",
+          "required": false,
+          "sensitive": false,
+          "choices": [
+            "choose",
+            "4F3",
+            "3F5",
+            "AF1",
+            "F1"
+          ],
+          "label": "Inmarsat satellite",
+          "description": "Match the antenna pointing. 4F3 at 98W, 3F5 at 54W, AF1 at 25E, F1 at 83.5E.",
+          "required_when": {
+            "RUN": [
+              "local",
+              "feed"
+            ]
+          }
+        },
+        "MODE": {
+          "type": "string",
+          "default": "aero",
+          "required": false,
+          "sensitive": false,
+          "choices": [
+            "aero",
+            "stdc",
+            "full"
+          ],
+          "label": "Signals",
+          "description": "Aero supports feeding. Experimental STD-C is local only. Full receives both on a HackRF. F1 is Aero only."
+        }
+      },
+      "kind": "app",
+      "needs_sdr": false,
+      "sdr_types": [
+        "rtlsdr",
+        "hackrf"
+      ],
+      "options": [
+        "--app-method",
+        "--set",
+        "--station-id"
+      ]
+    },
+    "hfdl-autopilot": {
+      "name": "hfdl-autopilot",
+      "methods": [
+        "native"
+      ],
+      "aliases": [],
+      "settings": {},
+      "kind": "app",
+      "needs_sdr": false,
+      "sdr_types": [],
+      "options": [
+        "--app-method"
+      ],
+      "architectures": [
+        "arm64",
+        "armhf"
+      ],
+      "requires": [
+        "dumphfdl"
+      ]
+    }
+  },
+  "networks": {
+    "airframes": {
+      "name": "Airframes",
+      "clients": [
+        "xng",
+        "acarsdec",
+        "dumpvdl2",
+        "dumphfdl",
+        "vdlm2dec"
+      ],
+      "description": "Supported xng and classic feeds, including AIS via xng. ADS-B goes to partners."
+    },
+    "airplanes-live": {
+      "name": "Airplanes.Live",
+      "clients": [
+        "airplanes-live"
+      ],
+      "source_clients": [
+        "xng",
+        "readsb",
+        "ultrafeeder"
+      ],
+      "source_setting": "airplanes-live.BEASTHOST",
+      "mlat_options": [
+        "--lat",
+        "--lon",
+        "--alt"
+      ],
+      "mlat_methods": [
+        "native",
+        "docker"
+      ],
+      "description": "ADS-B from a Beast receiver, with optional MLAT using the antenna position."
+    },
+    "plane-watch": {
+      "name": "Plane.Watch",
+      "clients": [
+        "plane-watch"
+      ],
+      "source_clients": [
+        "xng",
+        "readsb",
+        "ultrafeeder"
+      ],
+      "source_setting": "plane-watch.BEASTHOST",
+      "mlat_options": [
+        "--lat",
+        "--lon",
+        "--alt"
+      ],
+      "mlat_methods": [
+        "docker"
+      ],
+      "description": "ADS-B from a Beast receiver, with optional MLAT using the antenna position.",
+      "required_one_of": [
+        "--planewatch-key",
+        "plane-watch.API_KEY"
+      ]
+    },
+    "adsb-fi": {
+      "name": "adsb.fi",
+      "clients": [
+        "ultrafeeder"
+      ],
+      "methods": [
+        "docker"
+      ],
+      "description": "1090 MHz ADS-B via Docker Ultrafeeder."
+    },
+    "adsb-lol": {
+      "name": "ADSB.lol",
+      "clients": [
+        "ultrafeeder"
+      ],
+      "methods": [
+        "docker"
+      ],
+      "description": "1090 MHz ADS-B via Docker Ultrafeeder. Data is published under CC0."
+    },
+    "theairtraffic": {
+      "name": "TheAirTraffic",
+      "clients": [
+        "ultrafeeder"
+      ],
+      "methods": [
+        "docker"
+      ],
+      "description": "1090 MHz ADS-B via Docker Ultrafeeder."
+    },
+    "marinetraffic": {
+      "name": "MarineTraffic",
+      "clients": [
+        "ais-catcher"
+      ],
+      "required_settings": [
+        "ais-catcher.MARINETRAFFIC"
+      ],
+      "description": "AIS to a station-specific UDP destination assigned by the network."
+    },
+    "vesselfinder": {
+      "name": "VesselFinder",
+      "clients": [
+        "ais-catcher"
+      ],
+      "required_settings": [
+        "ais-catcher.VESSELFINDER"
+      ],
+      "description": "AIS to a station-specific UDP destination assigned by the network."
+    },
+    "aishub": {
+      "name": "AISHub",
+      "clients": [
+        "ais-catcher"
+      ],
+      "required_settings": [
+        "ais-catcher.AISHUB"
+      ],
+      "description": "AIS to a station-specific UDP destination assigned by the network."
+    }
+  },
+  "modes": [
+    "acars",
+    "vdl2",
+    "hfdl",
+    "airband",
+    "ais",
+    "adsb",
+    "uat",
+    "sonde",
+    "iridium",
+    "std-c",
+    "ads-l",
+    "vdes",
+    "dsc",
+    "navtex",
+    "sarsat",
+    "aprs",
+    "meshtastic",
+    "meshcore",
+    "fanet",
+    "pocsag",
+    "flex",
+    "eot",
+    "atcs",
+    "itc",
+    "time",
+    "rid-wifi",
+    "dji-droneid",
+    "drone-link",
+    "fpv",
+    "analog-video",
+    "ble",
+    "ble5",
+    "bt-classic",
+    "rid-bt",
+    "drone-rf",
+    "aero-l",
+    "aero-c",
+    "dme",
+    "vor",
+    "ils",
+    "ft8",
+    "ft4",
+    "wspr"
+  ],
+  "shortcuts": {
+    "all": {
+      "clients": [
+        "acarsdec",
+        "dumpvdl2",
+        "dumphfdl",
+        "vdlm2dec"
+      ]
+    },
+    "adsb": {
+      "aliases": [
+        "ads-b",
+        "ADSB"
+      ],
+      "options": [
+        "--lat",
+        "--lon",
+        "--alt",
+        "--mlat-name",
+        "--planewatch-key",
+        "--adsb-device"
+      ],
+      "conflicts": [
+        "--feeds"
+      ]
+    }
+  },
+  "syntax": {
+    "case_sensitive_clients": false,
+    "value_forms": [
+      "--name VALUE",
+      "--name=VALUE"
+    ],
+    "repeat_policy": "last",
+    "settings": "--set APP.KEY=VALUE",
+    "client_arguments": "positional",
+    "omitted_command": "setup",
+    "setting_defaults": "Recipe defaults before discovery and saved settings."
+  },
+  "config": {
+    "type": "array",
+    "items": {
+      "type": "string"
+    },
+    "stdin": "-",
+    "nested": false,
+    "expansion": "in-place",
+    "min_items": 1,
+    "max_items": 4096,
+    "max_bytes": 262144,
+    "max_item_bytes": 32768,
+    "advice": "Supply credentials through --config - or a private file to keep them out of process arguments."
+  },
+  "output": {
+    "envelope": [
+      "schema",
+      "installer",
+      "command",
+      "ok",
+      "exit_code",
+      "data",
+      "error",
+      "warnings"
+    ],
+    "error": [
+      "code",
+      "message",
+      "step"
+    ],
+    "mutation_requires_one_of": [
+      "--yes",
+      "--non-interactive"
+    ],
+    "excludes": [
+      "sign-in"
+    ],
+    "forbidden_options_except_plan": [
+      "--sign-in"
+    ]
+  },
+  "exit_codes": {
+    "0": "Success",
+    "1": "Operation failed",
+    "2": "Invalid arguments",
+    "3": "Additional input required",
+    "4": "Activation unhealthy"
+  },
+  "examples": [
+    [
+      "detect",
+      "--json"
+    ],
+    [
+      "plan",
+      "xng",
+      "--modes",
+      "0=ais:vdes",
+      "--json"
+    ],
+    [
+      "catalog",
+      "check",
+      "--json"
+    ],
+    [
+      "update",
+      "xng",
+      "--non-interactive",
+      "--json"
+    ]
+  ]
+}

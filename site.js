@@ -82,13 +82,13 @@ function enableCopy(row) {
       label.textContent = 'Copied';
       icon.setAttribute('href', 'images/icons.svg#check');
       message.classList.add('sr-only');
-      message.textContent = 'Command copied.';
+      message.textContent = row.classList.contains('json') ? 'JSON copied.' : 'Command copied.';
       resetTimer = setTimeout(reset, 4000);
     } catch {
       if (value === code.textContent && !row.closest('[hidden]')) {
         window.getSelection()?.selectAllChildren(code);
         message.classList.remove('sr-only');
-        message.textContent = 'Clipboard unavailable. Copy the selected command manually.';
+        message.textContent = 'Clipboard unavailable. Copy the selected text manually.';
       }
     } finally {
       copying = false;
@@ -108,21 +108,28 @@ function revealTarget(hash) {
   }
 }
 // Reopen a panel even when the URL already has its fragment.
-document.querySelectorAll('a[href^="#"]').forEach(link => {
-  link.addEventListener('click', () => {
-    if (link.hash === location.hash) revealTarget(link.hash);
-  });
+document.addEventListener('click', event => {
+  const link = event.target.closest('a[href^="#"]');
+  if (!link) return;
+  if (link.dataset.task) {
+    task.value = link.dataset.task;
+    changeTask();
+  }
+  if (link.hash === location.hash) revealTarget(link.hash);
 });
 window.addEventListener('hashchange', () => revealTarget(location.hash));
 revealTarget(location.hash);
 
 const run = 'curl -fsSL https://install.airframes.sh/installer | bash -s -- ';
 const task = document.getElementById('task');
+const managed = document.getElementById('managed-client');
 const taskHints = {
   status: 'Check what’s running and when Airframes last received data from each feed.',
   detect: 'List radios, serials, installed clients and the current station on this machine.',
+  apps: 'Check which community apps are installed and running.',
   'catalog check': 'Compare the installed station with the remote catalog without updating.',
   update: 'Update xng and keep your station configuration.',
+  'plan reconfigure': 'Review the saved radio assignments and current setup without changing anything.',
   reconfigure: 'Start from your saved xng settings and review changes.',
   'sign-in': 'Link your station to Airframes with the device code.',
   fix: 'Inspect common problems and choose which repairs to apply.'
@@ -135,12 +142,41 @@ function setCommand(code, value) {
 }
 
 function changeTask() {
-  setCommand(document.querySelector('#status code'), run + task.value);
-  document.querySelector('#status p').textContent = taskHints[task.value];
+  const chooseClient = task.value === 'update' && managed.options.length > 1;
+  managed.parentElement.hidden = !chooseClient;
+  const id = chooseClient && managed.value;
+  setCommand(document.querySelector('#status code'), run + task.value + (id ? ' ' + id : ''));
+  document.querySelector('#status p').textContent = id
+    ? 'Update this client with its saved installer settings. Its service may restart.'
+    : taskHints[task.value];
 }
 task.addEventListener('change', changeTask);
+managed.addEventListener('change', changeTask);
 task.parentElement.hidden = false;
 changeTask();
+
+// Each recipe starts as a read-only check. Switch only the individual
+// example the operator is looking at to its interactive install command.
+document.querySelectorAll('.recipe').forEach(row => {
+  const code = row.querySelector('code');
+  const preview = code.textContent;
+  const choices = document.createElement('div');
+  choices.className = 'action-choice';
+  for (const [value, text] of [['preview', 'Preview only'], ['review', 'Install with review']]) {
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'radio';
+    input.name = row.parentElement.id;
+    input.value = value;
+    input.checked = value === 'preview';
+    input.addEventListener('change', () => {
+      setCommand(code, value === 'preview' ? preview : preview.replace(' -- plan ', ' -- '));
+    });
+    label.append(input, text);
+    choices.append(label);
+  }
+  row.before(choices);
+});
 
 // A local example only. The installer on the receiver checks actual USB
 // devices, signal compatibility, occupied radios and any migration settings.
@@ -151,11 +187,30 @@ function enablePlanner() {
   const uuid = document.getElementById('uuid');
   const ident = document.getElementById('ident');
   const partner = document.getElementById('partner');
+  const hub = document.getElementById('hub');
+  const router = document.getElementById('router');
+  const observer = document.getElementById('observer');
   const summary = document.getElementById('radio-summary');
   const error = document.getElementById('plan-error');
   const actions = document.getElementById('plan-actions');
   const command = document.getElementById('plan-command');
   const add = document.getElementById('add-radio');
+  const scripts = document.getElementById('script-settings');
+  const config = document.getElementById('download-config');
+  const step = document.getElementById('script-step');
+  const scriptCommand = document.getElementById('script-command');
+  const scriptHint = document.getElementById('script-hint');
+
+  function showStep() {
+    const steps = {
+      plan: ['plan --config station.json --non-interactive --json', 'Read the JSON result and check the exit status before installing.'],
+      apply: ['--config station.json --non-interactive --json', 'This installs software and may restart services. Run with administrator permissions.'],
+      status: ['status --json', 'Check station status after installation.']
+    };
+    const [args, hint] = steps[step.value];
+    setCommand(scriptCommand, 'bash installer ' + args);
+    scriptHint.textContent = hint;
+  }
 
   function addRadio(key, preset, focus) {
     const row = document.getElementById('assignment').content.firstElementChild.cloneNode(true);
@@ -199,6 +254,7 @@ function enablePlanner() {
     let errorText = '';
     let active = false;
     let adsb = false;
+    const signals = new Set();
     summary.replaceChildren();
     for (const row of assignments.children) {
       const selector = row.querySelector('.selector');
@@ -230,6 +286,7 @@ function enablePlanner() {
         }).join(':');
       }
       if (mode !== 'off') active = true;
+      for (const part of mode.split(':')) signals.add(part.split('@')[0]);
       modes.push(key + '=' + mode);
       const detail = document.createElement('div');
       const name = document.createElement('code');
@@ -253,6 +310,15 @@ function enablePlanner() {
     }
     partner.parentElement.hidden = !adsb;
     if (!adsb) partner.checked = false;
+    const datalink = ['acars', 'vdl2', 'hfdl'].some(id => signals.has(id));
+    document.getElementById('local-viewer').hidden = !datalink;
+    if (!datalink) hub.checked = false;
+    router.parentElement.hidden = !hub.checked;
+    if (!hub.checked) router.checked = false;
+    observer.parentElement.hidden = !signals.has('hfdl');
+    if (!signals.has('hfdl')) observer.checked = false;
+    if (hub.checked) warnings.add('View messages in ACARS Hub on port 8900. Requires xng 0.36 or newer.');
+    if (observer.checked) warnings.add('HFDL Observer needs xng 0.38 or newer and a 64-bit ARM or x86 host.');
     if (!active) errorText ||= 'Choose a signal on at least one radio.';
     const station = uuid.value.trim();
     const name = ident.value.trim();
@@ -265,26 +331,52 @@ function enablePlanner() {
     document.getElementById('radio-note').textContent = [...warnings].join(' ');
     actions.hidden = Boolean(errorText);
     if (error.textContent !== errorText) error.textContent = errorText;
+    // Never leave an outdated download or an apply step selected after editing the station.
+    config.removeAttribute('href');
+    step.value = 'plan';
+    scripts.hidden = true;
+    setCommand(scriptCommand, '');
     if (errorText) {
       setCommand(command, '');
       return;
     }
 
-    const preview = panel.querySelector('input[name="action"]:checked').value === 'plan';
-    const args = [preview ? 'plan xng' : 'xng', "--modes '" + modes.join(',') + "'", '--transport ' + transport.value];
-    args.push(partner.checked ? '--feeds airframes,airplanes-live' : '--feeds airframes');
-    if (station) args.push('--station-uuid ' + station);
-    if (name) args.push('--station-id ' + name);
-    setCommand(command, run + args.join(' '));
-    document.getElementById('action-hint').textContent = preview
-      ? 'Checks the plan on your receiver without installing anything.'
-      : 'Review the plan in your terminal before confirming installation.';
+    // The JSON config contains actual argv entries. Quote only for shell display.
+    const action = panel.querySelector('input[name="action"]:checked').value;
+    const args = ['xng'];
+    if (router.checked) args.push('acars-router');
+    if (hub.checked) args.push('acarshub');
+    if (observer.checked) args.push('hfdl-observer');
+    if (hub.checked || observer.checked) args.push('--app-method', 'docker');
+    args.push('--modes', modes.join(','), '--transport', transport.value);
+    args.push('--feeds', partner.checked ? 'airframes,airplanes-live' : 'airframes');
+    if (station) args.push('--station-uuid', station);
+    if (name) args.push('--station-id', name);
+    command.parentElement.classList.toggle('json', action === 'script');
+    const hint = document.getElementById('action-hint');
+    if (action === 'script') {
+      args.push('--keep-old-decoders', '--no-sign-in', '--no-report');
+      const json = JSON.stringify(args);
+      setCommand(command, json);
+      hint.textContent = 'JSON arguments for station.json. Keeps existing decoders, skips login and disables install reports.';
+      config.href = 'data:application/json;charset=utf-8,' + encodeURIComponent(json);
+      scripts.hidden = false;
+      showStep();
+    } else {
+      if (action === 'plan') args.unshift('plan');
+      const text = args.map((arg, i) => args[i - 1] === '--modes' ? "'" + arg + "'" : arg);
+      setCommand(command, run + text.join(' '));
+      hint.textContent = action === 'plan'
+        ? 'Checks the plan on your receiver without installing anything.'
+        : 'Review the plan in your terminal before confirming installation.';
+    }
   }
 
   function reset() {
     assignments.replaceChildren();
     addRadio('0', 'acars@131.55+131.725', false);
     transport.value = 'auto';
+    partner.checked = hub.checked = router.checked = observer.checked = false;
     ident.value = uuid.value = '';
     document.getElementById('identity').open = false;
     panel.querySelector('[value="plan"]').checked = true;
@@ -299,9 +391,13 @@ function enablePlanner() {
     render();
   });
   document.getElementById('start-over').addEventListener('click', reset);
-  panel.addEventListener('input', render);
+  panel.addEventListener('input', event => {
+    if (event.target !== step) render();
+  });
+  step.addEventListener('change', showStep);
   reset();
   panel.hidden = false;
+  document.getElementById('export-link').hidden = false;
   document.querySelector('a[href="#planner"]').hidden = false;
 }
 
@@ -316,7 +412,21 @@ async function enableCatalog() {
   if (catalog.schema !== 1 || !Array.isArray(catalog.clients) || !catalog.clients.length) return;
   const clients = document.getElementById('clients');
   const rows = document.createDocumentFragment();
+  const targets = document.createDocumentFragment();
+  const guides = new Map([
+    ['acarshub', '#hub-guide'], ['acars-router', '#router-guide'],
+    ['hfdl-observer', '#observer-guide'], ['acars-bridge', '#bridge-guide']
+  ]);
   for (const client of catalog.clients) {
+    // These IDs can end up in a copied shell command. A malformed catalog
+    // must leave both the static client list and default xng task intact.
+    if (typeof client.id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(client.id)) return;
+    if (client.id !== 'xng') {
+      const option = document.createElement('option');
+      option.value = client.id;
+      option.textContent = client.name;
+      targets.append(option);
+    }
     const row = document.createElement('div');
     row.className = 'entry';
     row.dataset.role = 'client';
@@ -329,6 +439,12 @@ async function enableCatalog() {
     if (client.id !== client.name) label.append(slug);
     const description = document.createElement('span');
     description.textContent = client.description;
+    if (guides.has(client.id)) {
+      const link = document.createElement('a');
+      link.href = guides.get(client.id);
+      link.textContent = 'Setup example';
+      description.append(' ', link);
+    }
     const availability = document.createElement('span');
     availability.textContent = client.methods.map(method => method === 'docker' ? 'Docker' : method).join(' / ');
     const version = document.createElement('code');
@@ -339,12 +455,15 @@ async function enableCatalog() {
     rows.append(row);
   }
   clients.replaceChildren(clients.querySelector('h3'), rows);
+  managed.append(targets);
+  changeTask();
   const entries = Array.from(document.querySelectorAll('#results .entry'));
   const filter = document.getElementById('filter');
   const search = document.getElementById('search');
   const more = document.getElementById('more');
   function refresh() {
-    const words = search.value.trim().toLowerCase().split(/\s+/);
+    // Match spellings such as ACARS Hub / acars-hub and HFDLObserver.
+    const words = search.value.trim().toLowerCase().split(/[\s._-]+/);
     const collapsed = filter.value === 'all' && !search.value.trim();
     let clientCount = 0;
     let feedCount = 0;
@@ -352,7 +471,8 @@ async function enableCatalog() {
       const { role, methods = '', group = '' } = row.dataset;
       const text = [group, ...Array.from(row.children, child => child.textContent)].join(' ').toLowerCase();
       const type = ['all', role, ...methods.split(' ')].includes(filter.value);
-      const match = type && words.every(word => text.includes(word));
+      const compact = text.replace(/[\s._-]+/g, '');
+      const match = type && words.every(word => text.includes(word) || compact.includes(word));
       if (match && role === 'client') clientCount++;
       if (match && role === 'feed') feedCount++;
       row.hidden = !match || (collapsed && role === 'client' && clientCount > 5);

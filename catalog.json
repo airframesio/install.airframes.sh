@@ -148,6 +148,26 @@
       ]
     },
     {
+      "id": "hfdl-observer",
+      "name": "HFDL Observer",
+      "description": "View HFDL traffic from xng or dumphfdl on a local heatmap, or manage a Web-888 receiver. Requires Docker on AMD64 or ARM64.",
+      "version": "0.1.4-b644e2cdd7b3",
+      "group": "Datalink",
+      "methods": [
+        "docker"
+      ]
+    },
+    {
+      "id": "acars-bridge",
+      "name": "ACARS Bridge",
+      "description": "Monitor decoder messages on a TCP or ZeroMQ stream. Optionally relay them to ACARS Hub, ACARS Router or HFDL Observer.",
+      "version": "0.3.1-a08f02de9c0f",
+      "group": "Datalink",
+      "methods": [
+        "docker"
+      ]
+    },
+    {
       "id": "ais-catcher",
       "name": "AIS-Catcher",
       "description": "AIS receiver and decoder. Captures Automatic Identification System signals from ships and maritime vessels on 161.975 and 162.025 MHz.",

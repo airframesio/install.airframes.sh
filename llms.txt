@@ -6,17 +6,28 @@
 
 - [Interactive installer](https://install.airframes.sh/#interactive) — Run `curl -sSL https://install.airframes.sh/installer | bash` in a terminal. Choose xng, assign compatible modes and channels to each radio and review your settings. Scan the sign-in code to link your account.
 - [Requirements](https://install.airframes.sh/#requirements) — Connect an SDR and antenna. Use curl and Bash 4 or newer on Linux, Raspberry Pi OS, macOS with Homebrew or Windows via WSL.
-- [Setup options](https://install.airframes.sh/#automation) — Use plain questions or configure unattended setup and assign jobs by radio index or serial number.
+- [Keyboard guide](https://install.airframes.sh/#setup) — Enter opens one client. Use Space to select multiple clients or modes and Tab to enter channels. Press End to review and P to preview.
+- [Plain questions](https://install.airframes.sh/#plain) — Use `--plain` for numbered terminal prompts.
+- [Scripts](https://install.airframes.sh/#automation) — With Bash 4+ and Python 3, use `bash installer schema --json` to discover commands and options. Use `bash installer detect --json` for hardware. Store a JSON array of argument strings in station.json. Preview with `bash installer plan --config station.json --non-interactive --json`. Check the exit code and JSON result before applying the same command without `plan`. Use `--config -` to read the array from standard input.
+- [CLI schema](https://install.airframes.sh/schema.json) — Machine-readable commands, options, clients and exit codes for the published release.
 - [Manage a station](https://install.airframes.sh/#manage) — Use status, sign-in, catalog check, update, reconfigure or fix on the receiver.
 - [Install reports](https://install.airframes.sh/#reports) — Anonymous installation reports are opt-in.
 
 ## Station planning and updates
 
-- [Station planner](https://install.airframes.sh/#planner) — Build a command locally and preview it on the receiver with `plan xng` before installing. Use `detect` to find radio serials.
+- [Station planner](https://install.airframes.sh/#planner) — Build a command locally and preview it on the receiver with `plan xng` before installing. Use `detect` to find radio serials. Choose For scripts to export station.json.
 - [Sharing a radio](https://install.airframes.sh/#channels) — Join channels with + and shared modes with a colon, for example `--modes '0=acars@131.55+131.725:vdl2@136.975'` on an Airspy R2. Check tuning span, USB throughput and CPU load. ADS-B and UAT need dedicated radios.
 - [Station identity](https://install.airframes.sh/#station-uuid) — Pass a registered xng station UUID with `--station-uuid`. Keep its name in `--station-id`. Legacy ident-only configurations remain supported.
 - [Feed selection](https://install.airframes.sh/#destinations) — List networks with `feeds`. Include airframes for xng or classic clients when specifying `--feeds`. QUIC is available for xng. Automatic transport permits TLS and direct fallback. AIS-Catcher supports MarineTraffic, VesselFinder and AISHub with assigned UDP endpoints.
 - [Clients and feeds](https://install.airframes.sh/#catalog) — Search clients and installation methods. The [machine-readable catalog](https://install.airframes.sh/catalog.json) lists client versions and modes. Run `catalog check` on the receiver to check updates.
+
+## Datalink tools
+
+- [ACARS Hub](https://install.airframes.sh/#hub-guide) — Preview `installer plan xng acarshub --app-method docker --modes 0=acars` for a browser viewer on port 8900. ACARS, VDL2 and HFDL need xng 0.36 or newer for this workflow.
+- [ACARS Router](https://install.airframes.sh/#router-guide) — Select `acars-router` alongside xng and acarshub to route local traffic through ACARS Router.
+- [HFDL Observer](https://install.airframes.sh/#observer-guide) — Use `installer plan xng hfdl-observer --app-method docker --modes 0=hfdl` with xng 0.38+ and an HF receiver. The service receives local HFDL JSON on UDP 5542 and displays activity on the receiver at http://127.0.0.1:8765/.
+- [Web-888](https://install.airframes.sh/#web888-guide) — Run HFDL Observer against a network receiver with your hostname and station name.
+- [ACARS Bridge](https://install.airframes.sh/#bridge-guide) — Use `acars-bridge` with an existing decoder stream to monitor traffic without a second SDR.
 
 ## Signals and decoders
 
@@ -37,5 +48,5 @@
 
 - [Airframes feeding guide](https://docs.airframes.io/docs/feeding/how/) — Station setup and feeding documentation.
 - [Installer source](https://github.com/airframesio/install.airframes.sh/blob/main/installer) — Inspect the Bash script and supported flags before running it.
-- [Community app catalog](https://github.com/airframesio/install.airframes.sh#community-apps-native-or-docker) — Native and Docker availability for each app.
+- [Community app catalog](https://github.com/airframesio/install.airframes.sh#community-apps-on-linux) — Native and Docker availability for each app.
 - [xng supported modes](https://github.com/airframesio/xng#supported-modes) — Decoder capabilities, hardware and examples.

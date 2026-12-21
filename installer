@@ -86,8 +86,8 @@ fi
 
 info()    { echo -e "${CYAN}[airframes]${RESET} $*"; }
 ok()      { echo -e "${GREEN}[airframes]${RESET} $*"; }
-warn()    { echo -e "${YELLOW}[airframes]${RESET} $*"; }
-err()     { echo -e "${RED}[airframes]${RESET} $*" >&2; }
+warn()    { if [ "$JSON_OUTPUT" = true ]; then printf '%s\n' "$*" >> "$BUILD_DIR/warnings"; fi; echo -e "${YELLOW}[airframes]${RESET} $*"; }
+err()     { if [ "$JSON_OUTPUT" = true ]; then printf '%s\n' "$*" >> "$BUILD_DIR/errors"; fi; echo -e "${RED}[airframes]${RESET} $*" >&2; }
 step()    { echo -e "\n${BOLD}==> $*${RESET}"; }
 substep() { echo -e "  ${DIM}-> $*${RESET}"; }
 
@@ -571,8 +571,8 @@ ui_confirm() {
   local yn
   if [ "$default" = "yes" ]; then
     echo -ne "  ${prompt} [Y/n] " >&2
-    read -r yn || yn=""
-    [[ ! "$yn" =~ ^[Nn] ]]
+    read -r yn || return 1
+    [[ -z "$yn" || "$yn" =~ ^[Yy] ]]
   else
     echo -ne "  ${prompt} [y/N] " >&2
     read -r yn || yn=""
@@ -2729,6 +2729,9 @@ render_station_toml() {
   echo
   echo "[outputs]"
   echo "feed-airframes = true"
+  if observer_passive && xng_has_job hfdl; then
+    echo 'hfdl-output = ["udp://127.0.0.1:5542"]'
+  fi
   echo "http = \"0.0.0.0:${XNG_HTTP_PORT}\""
   echo "metrics = \"0.0.0.0:${XNG_METRICS_PORT}\""
   if xng_has_job adsb; then
@@ -2746,6 +2749,7 @@ render_station_toml() {
       ports) echo 'transport = "ports"' ;;
     esac
   fi
+  render_xng_datalink || return 1
   if xng_has_job airband && [ -n "$AF_USERNAME" ]; then
     echo
     echo "[outputs.airband.atc]"
@@ -3686,42 +3690,130 @@ render_migrated_settings() {
   return 0
 }
 
-# Stop the old decoders, without removing them, and write down how to
-# start them again.
+# Keep the pre-run state separate from the durable switch-back log. A unit
+# migrated earlier can be disabled today even if originally enabled.
+declare -a MIGRATION_ROWS=()
+MIGRATION_PRIOR=""
+MIGRATION_LOG=""
+
+decoder_state() {
+  local kind="$1" name="$2" enabled="" active=no policy="" state limit
+  case "$kind" in
+    systemd)
+      state=$(systemctl is-enabled "$name" 2>/dev/null) || true
+      case "$state" in
+        enabled) enabled=yes ;;
+        enabled-runtime) enabled=runtime ;;
+        disabled|static|masked|masked-runtime|indirect) enabled=no ;;
+        *) return 1 ;;
+      esac
+      state=$(systemctl is-active "$name" 2>/dev/null) || true
+      case "$state" in active|activating|reloading) active=yes ;; inactive|failed) ;; *) return 1 ;; esac ;;
+    docker)
+      policy=$(sudo docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$name") || return 1
+      case "$policy" in
+        on-failure)
+          limit=$(sudo docker inspect -f '{{.HostConfig.RestartPolicy.MaximumRetryCount}}' "$name") || return 1
+          [[ "$limit" =~ ^[0-9]+$ ]] || return 1
+          [ "$limit" = 0 ] || policy+=":$limit" ;;
+        always|unless-stopped|no) ;;
+        *) return 1 ;;
+      esac
+      state=$(sudo docker inspect -f '{{.State.Running}}' "$name") || return 1
+      case "$state" in true) active=yes ;; false) ;; *) return 1 ;; esac ;;
+    *) return 1 ;;
+  esac
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$kind" "$name" "$enabled" "$active" "$policy" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+}
+
+restore_decoder_state() {
+  local kind name enabled active policy
+  kind=$(old_field "$1" 0); name=$(old_field "$1" 1)
+  enabled=$(old_field "$1" 2); active=$(old_field "$1" 3); policy=$(old_field "$1" 4)
+  [[ -n "$name" && "$name" != -* ]] || return 1
+  case "$kind" in
+    systemd)
+      case "$enabled" in
+        yes) sudo systemctl enable "$name" >/dev/null || return 1 ;;
+        runtime) sudo systemctl enable --runtime "$name" >/dev/null || return 1 ;;
+      esac
+      if [ "$active" = yes ]; then sudo systemctl start "$name" || return 1; fi ;;
+    docker)
+      sudo docker update --restart="${policy:-no}" "$name" >/dev/null || return 1
+      if [ "$active" = yes ]; then sudo docker start "$name" >/dev/null || return 1; fi ;;
+    *) return 1 ;;
+  esac
+  if [ "$active" = yes ]; then substep "Started $name"; else substep "$name was stopped before. Left stopped."; fi
+}
+
+# Called after rollback_station, so the replacement has released the radios.
+rollback_migration() {
+  [ -n "$MIGRATION_LOG" ] || return 0
+  local row failed=0
+  warn "Restoring the previous decoder settings and running services."
+  for row in "${MIGRATION_ROWS[@]}"; do
+    restore_decoder_state "$row" || { err "Could not restore $(old_field "$row" 1)."; failed=1; }
+  done
+  # Never overwrite a log edited by another process during the install.
+  if [ "$failed" = 0 ] && sudo cmp -s "$MIGRATION_LOG" "$OLD_DECODERS_FILE"; then
+    if [ -n "$MIGRATION_PRIOR" ]; then
+      sudo cp -p "$MIGRATION_PRIOR" "$OLD_DECODERS_FILE" || failed=1
+    else
+      sudo rm -f "$OLD_DECODERS_FILE" || failed=1
+    fi
+  else
+    failed=1
+  fi
+  MIGRATION_LOG=""
+  if [ "$failed" != 0 ]; then
+    KEEP_BUILD_DIR=true
+    err "Check $OLD_DECODERS_FILE before retrying. The pre-migration state is in $BUILD_DIR/decoder-states.tsv."
+    return 1
+  fi
+}
+
+# Record all state before changing any service. Keep the original records
+# when switching again and undo only changes from this invocation on failure.
 stop_old_decoders() {
   [ ${#OLD_UNITS[@]} -gt 0 ] || return 0
-  local u kind name enabled active policy
-  sudo mkdir -p "$CONFIG_DIR"
-  if [ ! -f "$OLD_DECODERS_FILE" ]; then
-    printf '# Decoders the Airframes installer stopped when it switched this machine to xng.\n# Start them again with: curl -sSL https://install.airframes.sh/installer | bash -s -- restore-decoders\n# kind\tname\twas-enabled\twas-active\trestart-policy\tstopped-at\n' |
-      sudo tee "$OLD_DECODERS_FILE" >/dev/null
+  local u kind name row next log="$BUILD_DIR/decoders.next" states="$BUILD_DIR/decoder-states.tsv"
+  MIGRATION_ROWS=(); MIGRATION_PRIOR=""
+  sudo mkdir -p "$CONFIG_DIR" || return 1
+  if [ -f "$OLD_DECODERS_FILE" ]; then
+    MIGRATION_PRIOR="$BUILD_DIR/decoders.prior"
+    sudo cp -p "$OLD_DECODERS_FILE" "$MIGRATION_PRIOR" || return 1
+    sudo cat "$MIGRATION_PRIOR" > "$log" || return 1
+  else
+    printf '# Decoders the Airframes installer stopped when it switched this machine to xng.\n# Restore with installer restore-decoders\n# kind\tname\twas-enabled\twas-active\trestart-policy\tstopped-at\n' > "$log" || return 1
   fi
+  : > "$states" || return 1
   for u in "${OLD_UNITS[@]}"; do
     kind="${u%%$'\t'*}"; name="${u#*$'\t'}"
+    row=$(decoder_state "$kind" "$name") || { err "Cannot read $name. No decoders stopped."; return 1; }
+    printf '%s\n' "$row" >> "$states" || return 1
+    if ! awk -F '\t' -v k="$kind" -v n="$name" '$1 == k && $2 == n { found = 1 } END { exit !found }' "$log"; then
+      printf '%s\n' "$row" >> "$log" || return 1
+    fi
+  done
+  next=$(sudo mktemp "$CONFIG_DIR/.decoders.XXXXXX") || return 1
+  sudo install -m 644 "$log" "$next" && sudo mv -f "$next" "$OLD_DECODERS_FILE" || return 1
+  MIGRATION_LOG="$log"
+  while IFS= read -r row; do
+    kind=$(old_field "$row" 0); name=$(old_field "$row" 1)
+    MIGRATION_ROWS+=("$row")
     case "$kind" in
       systemd)
-        enabled=no; active=no
-        systemctl is-enabled --quiet "$name" 2>/dev/null && enabled=yes
-        systemctl is-active --quiet "$name" 2>/dev/null && active=yes
-        policy=""
-        sudo systemctl disable --now "$name" >/dev/null 2>&1 || true
-        ;;
+        case "$(old_field "$row" 2)" in
+          yes) sudo systemctl disable --now "$name" >/dev/null || return 1 ;;
+          runtime) sudo systemctl disable --runtime --now "$name" >/dev/null || return 1 ;;
+          no) if [ "$(old_field "$row" 3)" = yes ]; then sudo systemctl stop "$name" || return 1; fi ;;
+        esac ;;
       docker)
-        enabled=""; policy=$(docker_ro inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$name" || echo no)
-        active=no
-        [ "$(docker_ro inspect -f '{{.State.Running}}' "$name" || true)" = true ] && active=yes
-        # So it doesn't come back when Docker or the machine restarts
-        sudo docker update --restart=no "$name" >/dev/null 2>&1 || true
-        sudo docker stop "$name" >/dev/null 2>&1 || true
-        ;;
+        sudo docker update --restart=no "$name" >/dev/null || return 1
+        if [ "$(old_field "$row" 3)" = yes ]; then sudo docker stop "$name" >/dev/null || return 1; fi ;;
     esac
-    # Set up again after an earlier switch: keep the first record
-    if ! grep -q "^${kind}"$'\t'"${name}"$'\t' "$OLD_DECODERS_FILE" 2>/dev/null; then
-      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$kind" "$name" "${enabled:-}" "$active" "${policy:-}" \
-        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | sudo tee -a "$OLD_DECODERS_FILE" >/dev/null
-    fi
     substep "Stopped ${name} (not removed)"
-  done
+  done < "$states"
   return 0
 }
 
@@ -3758,44 +3850,28 @@ cmd_restore_decoders() {
     disable_auto_update
     substep "Turned off xng's automatic updates"
   fi
-  if [ -f /etc/systemd/system/xng-station.service ]; then
-    sudo systemctl disable --now xng-station >/dev/null 2>&1 || true
+  if [ -f "$XNG_UNIT" ]; then
+    sudo systemctl disable --now xng-station >/dev/null || { err "Could not stop xng-station. Keeping $OLD_DECODERS_FILE for retry."; return 1; }
     substep "Stopped xng-station (still installed)"
   fi
   if command -v docker >/dev/null 2>&1 && sudo docker inspect xng-station >/dev/null 2>&1; then
-    sudo docker update --restart=no xng-station >/dev/null 2>&1 || true
-    sudo docker stop xng-station >/dev/null 2>&1 || true
+    sudo docker update --restart=no xng-station >/dev/null && sudo docker stop xng-station >/dev/null ||
+      { err "Could not stop the xng-station container. Keeping $OLD_DECODERS_FILE for retry."; return 1; }
     substep "Stopped the xng-station container (still there)"
+  elif [ -f "$CONFIG_DIR/xng/docker-compose.yml" ]; then
+    err "Could not check the xng-station container. Keeping $OLD_DECODERS_FILE for retry."
+    return 1
   fi
-  local kind name enabled active policy failed=0
+  local failed=0
   for r in "${rows[@]}"; do
-    kind=$(old_field "$r" 0); name=$(old_field "$r" 1)
-    enabled=$(old_field "$r" 2); active=$(old_field "$r" 3); policy=$(old_field "$r" 4)
-    case "$kind" in
-      systemd)
-        [ "$enabled" = yes ] && { sudo systemctl enable "$name" >/dev/null 2>&1 || true; }
-        if [ "$active" = yes ] || [ "$enabled" = yes ]; then
-          if sudo systemctl start "$name" >/dev/null 2>&1; then substep "Started ${name}"
-          else warn "Couldn't start ${name}; see: journalctl -u ${name}"; failed=1; fi
-        else
-          substep "${name} was stopped before; left stopped"
-        fi
-        ;;
-      docker)
-        sudo docker update --restart="${policy:-unless-stopped}" "$name" >/dev/null 2>&1 || true
-        if [ "$active" = no ] && [ "$policy" = no ]; then
-          substep "${name} was stopped before; left stopped"
-        elif sudo docker start "$name" >/dev/null 2>&1; then substep "Started ${name}"
-        else warn "Couldn't start ${name}; see: docker logs ${name}"; failed=1; fi
-        ;;
-    esac
+    restore_decoder_state "$r" || { err "Could not restore $(old_field "$r" 1)."; failed=1; }
   done
-  sudo mv "$OLD_DECODERS_FILE" "${OLD_DECODERS_FILE%.tsv}.restored-$(date -u +%Y%m%d%H%M%S).tsv"
-  if [ "$failed" = 0 ]; then
-    ok "Your old decoders are back. xng is stopped but still installed."
-  else
-    warn "Some decoders didn't start (see above). xng is stopped but still installed."
+  if [ "$failed" != 0 ]; then
+    err "Keeping $OLD_DECODERS_FILE to retry."
+    return 1
   fi
+  sudo mv "$OLD_DECODERS_FILE" "${OLD_DECODERS_FILE%.tsv}.restored-$(date -u +%Y%m%d%H%M%S)-$$.tsv" || return 1
+  ok "Your old decoders are back. xng is stopped but still installed."
   info "Switch to xng again: curl -sSL https://install.airframes.sh/installer | bash -s -- xng"
   info "Or remove xng:       curl -sSL https://install.airframes.sh/installer | bash -s -- uninstall"
   return 0
@@ -3812,11 +3888,12 @@ setup_xng_station() {
   fi
   [ -n "$ver" ] || ver=$(xng_latest_version)
   validate_xng_identity_version "$ver" || return 1
+  check_xng_datalink "$ver" || return 1
+  check_xng_observer "$ver" || return 1
   register_station || return 1
   if [ -n "$where" ]; then
     prepare_station_config "$config" || return 1
     xng_has_job adsb && XNG_SERVES_BEAST=true
-    stop_old_decoders || return 1
     activate_station "$where" "${XNG_METHOD:-$where}" "$ver" "$config" || return 1
     XNG_HTTP_PORT=$(xng_http_addr); XNG_HTTP_PORT="${XNG_HTTP_PORT##*:}"
     return 0
@@ -3832,7 +3909,11 @@ setup_xng_station() {
   fi
   [ "$XNG_HTTP_PORT" = 8080 ] || substep "Port 8080 is taken; the xng dashboard uses ${XNG_HTTP_PORT}"
   prepare_station_config "$config" || return 1
-  stop_old_decoders || return 1
+  if [ ${#OLD_UNITS[@]} -gt 0 ]; then
+    xng_has_job adsb && XNG_SERVES_BEAST=true
+    activate_station "" "${XNG_METHOD:-auto}" "$ver" "$config"
+    return $?
+  fi
   install_station_config "$config" || return 1
   blacklist_dvb
 
@@ -4026,8 +4107,27 @@ if action == "merge":
         session, name, ch = table
         prior, previous = old.get(table, ([], {}))
         replace = set(owned.get(name, ()))
+        if name.startswith("[outputs.airframes.") and "targets" in values:
+            if "host" in previous or "port" in previous or previous.get("enabled") is False:
+                stop("custom destination or disabled feed in " + name)
+            if "targets" in previous and previous["targets"] != values["targets"]:
+                # Permit switching Hub <-> Router for our two standard targets.
+                remote, local = values["targets"]
+                port = int(local.rsplit(":", 1)[1]) % 10000
+                if previous["targets"] not in ([remote, "udp://127.0.0.1:" + str(p)] for p in (port, 20000 + port)):
+                    stop("review custom targets in " + name + " before adding a local mirror")
+                replace.add("targets")
         if name == "[[session]]" and session[1] in ("drone-rf", "rid-bt"):
             replace.update(("center", "sample-rate"))
+        if name == "[outputs]" and "hfdl-output" in values and "hfdl-output" in previous:
+            targets = previous["hfdl-output"]
+            if not isinstance(targets, list) or not all(isinstance(t, str) for t in targets):
+                stop("review custom hfdl-output before adding HFDL Observer")
+            observer = "udp://127.0.0.1:5542"
+            if not {observer, "127.0.0.1:5542", "decoded:json:udp:address=127.0.0.1,port=5542"}.intersection(targets):
+                replace.add("hfdl-output")
+                rows = [(k, "hfdl-output = " + json.dumps(targets + [observer]) if k == "hfdl-output" else line)
+                        for k, line in rows]
         if name == "[outputs]" and "beast" not in values:
             for k, v in [("beast", "0.0.0.0:30005"), ("sbs", "0.0.0.0:30003")]:
                 if previous.get(k) == v:
@@ -4068,8 +4168,8 @@ for (session, name, ch), (_, values) in old.items():
         modes[i][-1][1].append(ch)
 
 if missing:
-    if action == "restore" and not overrides:
-        stop("a previously assigned SDR is missing or ambiguous. Reconnect it or specify --modes")
+    if action == "restore":
+        stop("a previously assigned SDR is missing or ambiguous. Reconnect it before editing, or use a fresh setup to replace the station")
     print("hardware_note=A saved SDR is missing or ambiguous. Check the radio assignments.")
 if re.fullmatch(r"-?\d+(\.\d+)?,-?\d+(\.\d+)?", position):
     print("lat=" + position.split(",")[0])
@@ -4178,9 +4278,11 @@ plan_xng_station() {
     tui_assign_jobs
   fi
   plan_channels
+  check_xng_datalink "$XNG_VERSION" || exit 1
+  check_xng_observer "$XNG_VERSION" || exit 1
   # An xng ADS-B session feeds the partners through its Beast output. Without
   # anyone to ask, only when the antenna position was given.
-  if [ -z "$FEEDS_ARG" ] && xng_has_job adsb && [ "$WANT_ADSB" = false ]; then
+  if [ "$CLI_STRICT" = false ] && [ -z "$FEEDS_ARG" ] && xng_has_job adsb && [ "$WANT_ADSB" = false ]; then
     if [ "$IS_TTY" = true ] && [ "$AUTO_YES" = false ]; then
       WANT_ADSB=true
     elif [ -n "$ADSB_LAT" ] && [ -n "$ADSB_LON" ] && [ -n "$ADSB_ALT" ]; then
@@ -4269,7 +4371,7 @@ app_port_planned() {
     if [ "${APP_HOW[$a]:-}" = native ]; then
       for p in ${APP_NATIVE_PORTS[$a]:-}; do [ "$p" = "$1" ] && return 0; done
     else
-      for p in ${APP_PORTS[$a]:-}; do [ "${p%%:*}" = "$1" ] && return 0; done
+      for p in ${APP_PORTS[$a]:-}; do p="${p#127.0.0.1:}"; [ "${p%%:*}" = "$1" ] && return 0; done
     fi
   done
   return 1
@@ -4608,11 +4710,21 @@ snapshot_station() {
   local dir="$BUILD_DIR/previous" file
   mkdir -p "$dir" || return 1
   XNG_PREVIOUS="$1"; XNG_NEXT="$2"
-  for file in "$XNG_UNIT" "$CONFIG_DIR/xng/docker-compose.yml" "$XNG_CONFIG_DIR/station.toml"; do
+  for file in "$XNG_UNIT" "$CONFIG_DIR/xng/docker-compose.yml" "$XNG_CONFIG_DIR/station.toml" "$CONFIG_DIR/station.toml.previous"; do
     if [ -f "$file" ]; then sudo cp -p "$file" "$dir/" || return 1; fi
   done
   if [ "$XNG_NEXT" = native ] && [ -n "$XNG_STAGED" ] && [ -f "$XNG_LOCAL_BIN" ]; then
     sudo cp -p "$XNG_LOCAL_BIN" "$dir/binary" || return 1
+  fi
+  # restore-decoders leaves xng installed but stopped. A failed second
+  # migration must not start it alongside the restored legacy services.
+  XNG_RESUME=true
+  XNG_RESUME_ENABLED=true
+  if [ -n "$MIGRATION_LOG" ] && [ -n "$XNG_PREVIOUS" ]; then
+    [ "$(xng_service_state)" = active ] || XNG_RESUME=false
+    if [ "$XNG_PREVIOUS" = native ]; then
+      systemctl is-enabled --quiet xng-station || XNG_RESUME_ENABLED=false
+    fi
   fi
   XNG_ROLLBACK="$dir"
 }
@@ -4627,9 +4739,11 @@ rollback_station() {
     if [ "$XNG_PREVIOUS" != docker ]; then sudo docker rm xng-station >/dev/null 2>&1 || true; fi
   elif have_systemd; then
     sudo systemctl stop xng-station 2>/dev/null || true
-    if [ "$XNG_PREVIOUS" != native ]; then sudo systemctl disable xng-station 2>/dev/null || true; fi
+    if [ "$XNG_PREVIOUS" != native ] || [ "$XNG_RESUME_ENABLED" = false ]; then
+      sudo systemctl disable xng-station 2>/dev/null || true
+    fi
   fi
-  for file in "$XNG_UNIT" "$CONFIG_DIR/xng/docker-compose.yml" "$XNG_CONFIG_DIR/station.toml"; do
+  for file in "$XNG_UNIT" "$CONFIG_DIR/xng/docker-compose.yml" "$XNG_CONFIG_DIR/station.toml" "$CONFIG_DIR/station.toml.previous"; do
     if [ -f "$dir/${file##*/}" ]; then
       sudo cp -p "$dir/${file##*/}" "$file" || rc=1
     elif [ -f "$file" ]; then sudo rm -f "$file" || rc=1; fi
@@ -4639,9 +4753,13 @@ rollback_station() {
   elif [ -n "$XNG_STAGED" ]; then sudo rm -f "$XNG_LOCAL_BIN" || rc=1; fi
   if have_systemd; then sudo systemctl daemon-reload || rc=1; fi
   if [ "$XNG_PREVIOUS" = native ]; then
-    if have_systemd; then sudo systemctl start xng-station || rc=1; fi
-  else
-    (cd "$CONFIG_DIR/xng" && sudo docker compose up -d) || rc=1
+    if [ "$XNG_RESUME" = true ] && have_systemd; then sudo systemctl start xng-station || rc=1; fi
+  elif [ "$XNG_PREVIOUS" = docker ]; then
+    if [ "$XNG_RESUME" = true ]; then
+      (cd "$CONFIG_DIR/xng" && sudo docker compose up -d) || rc=1
+    else
+      (cd "$CONFIG_DIR/xng" && sudo docker compose create && sudo docker update --restart=no xng-station >/dev/null) || rc=1
+    fi
   fi
   if [ "$rc" != 0 ]; then
     err "Could not fully restore xng. Recovery files are in $dir."
@@ -4653,21 +4771,38 @@ rollback_station() {
 activate_station() {
   local from="$1" to="$2" ver="$3" config="${4:-}" cur
   cur=$(xng_installed_version || true)
-  if [ "$to" = native ]; then
+  # Stage a verified tarball or pull the Docker image before stopping any
+  # service. Installing a package in place could change a running station.
+  if [ "$to" != docker ]; then
+    report_step xng-install-native
     if [ "$from" = native ] && [ "$cur" = "$ver" ]; then
       XNG_BIN=$(xng_service_bin)
+    elif { [ -n "$from" ] || have_systemd; } && install_xng_native "$ver" stage; then
+      to=native
+    elif [ "$to" = auto ]; then
+      XNG_STAGED=""; to=docker
+      info "No usable native service. Checking Docker before stopping any decoders."
     else
-      # Use a verified tarball for upgrades. A package manager transaction
-      # could change the live package before we can test the new binary.
-      install_xng_native "$ver" stage || { err "No usable xng $ver build. The running station was left alone."; return 1; }
+      err "No usable xng $ver build. Existing services left alone."
+      return 1
     fi
-  elif [ "$from" != docker ] || [ "$cur" != "$ver" ]; then
+  fi
+  if [ "$to" = docker ] && { [ "$from" != docker ] || [ "$cur" != "$ver" ]; }; then
+    report_step xng-install-docker
     ensure_docker && sudo docker pull -q "$XNG_IMAGE_REPO:$ver" >/dev/null || return 1
+    if [ "$from" != docker ] && sudo docker inspect xng-station >/dev/null 2>&1; then
+      err "A container named xng-station already exists."
+      return 1
+    fi
+  fi
+  if [ -z "$from" ]; then blacklist_dvb || return 1; fi
+  if [ -n "$config" ]; then
+    stop_old_decoders || { err "Could not safely stop the old decoders."; return 1; }
   fi
   snapshot_station "$from" "$to" || return 1
   if [ "$from" = native ]; then
     if have_systemd; then sudo systemctl stop xng-station || return 1; fi
-  else
+  elif [ "$from" = docker ]; then
     sudo docker stop xng-station >/dev/null || return 1
   fi
   if [ -n "$config" ]; then install_station_config "$config" || return 1; fi
@@ -4684,7 +4819,11 @@ activate_station() {
   # deployment specifically, before retiring the previous one.
   verify_xng_station || return 1
   if [ "$XNG_HEALTH" = failed ]; then return 1; fi
-  if [ "$from" != "$to" ]; then
+  if [ -n "$MIGRATION_LOG" ] && [ -z "$XNG_HEALTH" ]; then
+    err "Could not verify xng is running."
+    return 1
+  fi
+  if [ -n "$from" ] && [ "$from" != "$to" ]; then
     if [ "$from" = native ]; then
       sudo systemctl disable xng-station >/dev/null 2>&1 || return 1
       sudo rm -f "$XNG_UNIT" && sudo systemctl daemon-reload || return 1
@@ -4693,7 +4832,8 @@ activate_station() {
       sudo rm -f "$CONFIG_DIR/xng/docker-compose.yml" || return 1
     fi
   fi
-  XNG_ROLLBACK=""
+  XNG_ROLLBACK="" MIGRATION_LOG=""
+  MIGRATION_ROWS=()
   XNG_READY=true
 }
 
@@ -4934,7 +5074,7 @@ setup_auto_update() {
   report_step auto-update
   case "$AUTO_UPDATE" in
     yes) enable_auto_update ;;
-    no)  return 0 ;;
+    no)  disable_auto_update ;;
     *)
       auto_update_enabled && return 0
       if [ "$AUTO_YES" != true ] && [ "$IS_TTY" = true ]; then
@@ -5386,7 +5526,7 @@ cmd_fix() {
 
 # catalog:begin
 # Generated by tools/gen-catalog.py from the Airwaves OS catalog. Do not edit.
-CATALOG_APPS=(ultrafeeder readsb dump978 tar1090 plane-watch airplanes-live acarshub acars-router ais-catcher shipfeeder rtl-airband rtl-433 radiosonde-auto-rx satdump jaero iridium-sniffer iridium-toolkit aero-cli sdrreceiver gr-iridium inmarsat-sniffer hfdl-autopilot)
+CATALOG_APPS=(ultrafeeder readsb dump978 tar1090 plane-watch airplanes-live acarshub acars-router hfdl-observer acars-bridge ais-catcher shipfeeder rtl-airband rtl-433 radiosonde-auto-rx satdump jaero iridium-sniffer iridium-toolkit aero-cli sdrreceiver gr-iridium inmarsat-sniffer hfdl-autopilot)
 declare -A APP_NAME=() APP_GROUP=() APP_DESC=() APP_IMAGE=() APP_NEEDS_SDR=() APP_SDR_TYPES=()
 declare -A APP_PORTS=() APP_WEB_PORT=() APP_ENV=() APP_FIELDS=() APP_CMD=() APP_TMPFS=() APP_NOTES=()
 declare -A APP_VOLUMES=() APP_NETWORK=() APP_REVISION=()
@@ -5545,7 +5685,7 @@ ENABLE_ACARS=true
 ACARS_CONNECTIONS=udp://0.0.0.0:5550
 ENABLE_VDLM=true
 VDLM_CONNECTIONS=udp://0.0.0.0:5555
-ENABLE_HFDL=false
+ENABLE_HFDL=true
 HFDL_CONNECTIONS=udp://0.0.0.0:5556
 ENABLE_IMSL=false
 IMSL_CONNECTIONS=udp://0.0.0.0:5557
@@ -5558,13 +5698,13 @@ ADSB_LON=0
 DB_SAVEALL=true
 DB_SAVE_DAYS=7
 DB_ALERT_SAVE_DAYS=120
-ALLOW_REMOTE_UPDATES=True
+ALLOW_REMOTE_UPDATES=False
 MIN_LOG_LEVEL=3'
 APP_FIELDS[acarshub]='ENABLE_ACARS|select|0|true|true,false|Enable ACARS
 ACARS_CONNECTIONS|text|0|udp://0.0.0.0:5550||ACARS connections
 ENABLE_VDLM|select|0|true|true,false|Enable VDLM2
 VDLM_CONNECTIONS|text|0|udp://0.0.0.0:5555||VDLM2 connections
-ENABLE_HFDL|select|0|false|true,false|Enable HFDL
+ENABLE_HFDL|select|0|true|true,false|Enable HFDL
 HFDL_CONNECTIONS|text|0|udp://0.0.0.0:5556||HFDL connections
 ENABLE_ADSB|select|0|false|true,false|Show ADS-B aircraft
 ADSB_URL|text|0|http://airframes-readsb/tar1090/data/aircraft.json||ADS-B aircraft.json URL
@@ -5575,24 +5715,82 @@ DB_SAVEALL|select|0|true|true,false|Save blank messages
 MIN_LOG_LEVEL|select|0|3|3,4,5|Log level'
 APP_CMD[acarshub]=''
 APP_TMPFS[acarshub]=''
-APP_NOTES[acarshub]='ACARS Hub receives decoded data; assign SDRs on source decoder apps such as acarsdec, dumpvdl2, and dumphfdl.'
+APP_NOTES[acarshub]='Select xng, dumpvdl2 or dumphfdl together with ACARS Hub to send it a local copy.
+For external decoders, send ACARS, VDL2 and HFDL JSON to UDP 5550, 5555 and 5556 respectively.'
+APP_VOLUMES[acarshub]='{{DIR}}/data:/run/acars'
 APP_NAME[acars-router]='ACARS Router'
 APP_GROUP[acars-router]=Datalink
 APP_DESC[acars-router]='Message router for ACARS, VDL2, and HFDL data. Receives decoded messages from multiple decoders and routes them to ACARS Hub, aggregators, and other outputs.'
 APP_IMAGE[acars-router]=ghcr.io/sdr-enthusiasts/acars_router:latest-build-603
 APP_NEEDS_SDR[acars-router]=false
 APP_SDR_TYPES[acars-router]=''
-APP_PORTS[acars-router]='15550:15550/tcp 15555:15555/tcp'
+APP_PORTS[acars-router]='15550:15550/tcp 15555:15555/tcp 15556:15556/tcp 25550:5550/udp 25555:5555/udp 25556:5556/udp'
 APP_WEB_PORT[acars-router]=''
 APP_ENV[acars-router]='AR_SEND_UDP_ACARS=
 AR_SEND_UDP_VDLM2=
 AR_RECV_ZMQ_VDLM2=
-TZ=UTC'
+TZ=UTC
+AR_SEND_UDP_HFDL='
 APP_FIELDS[acars-router]='AR_SEND_UDP_ACARS|text|0|||Send ACARS to (UDP host:port)
-AR_SEND_UDP_VDLM2|text|0|||Send VDLM2 to (UDP host:port)'
+AR_SEND_UDP_VDLM2|text|0|||Send VDLM2 to (UDP host:port)
+AR_SEND_UDP_HFDL|text|0|||Send HFDL to (UDP host:port)
+AR_RECV_ZMQ_VDLM2|text|0|||Receive VDLM2 from (ZMQ host:port)'
 APP_CMD[acars-router]=''
 APP_TMPFS[acars-router]=''
-APP_NOTES[acars-router]='Install this after at least one ACARS, VDL2, or HFDL decoder.'
+APP_NOTES[acars-router]='Local UDP inputs are 25550 for ACARS, 25555 for VDL2 and 25556 for HFDL.
+Use TCP 15550, 15555 or 15556 to subscribe to the corresponding stream.'
+APP_NAME[hfdl-observer]='HFDL Observer'
+APP_GROUP[hfdl-observer]=Datalink
+APP_DESC[hfdl-observer]='View HFDL traffic from xng or dumphfdl on a local heatmap, or manage a Web-888 receiver. Requires Docker on AMD64 or ARM64.'
+APP_IMAGE[hfdl-observer]=ghcr.io/sdr-enthusiasts/docker-hfdlobserver@sha256:419f7eb17ec7b77ebf20771198832c2b0d98d748528bc149d94102cd95cb1ab9
+APP_NEEDS_SDR[hfdl-observer]=false
+APP_SDR_TYPES[hfdl-observer]=''
+APP_PORTS[hfdl-observer]='127.0.0.1:5542:5542/udp 127.0.0.1:8765:8765/tcp'
+APP_WEB_PORT[hfdl-observer]=8765
+APP_ENV[hfdl-observer]='SOURCE=passive
+HOST=
+PORT=8073
+RECEIVERS=1
+RANKED=
+AIRFRAMES=false
+STATION=
+HUB=false'
+APP_FIELDS[hfdl-observer]='SOURCE|select|0|passive|passive,web888|HFDL source
+HOST|text|0|||Web-888 address
+PORT|number|0|8073||Web-888 port
+RECEIVERS|number|0|1||Web-888 receiver slots
+RANKED|text|0|||Preferred ground stations
+AIRFRAMES|select|0|false|false,true|Send Web-888 data to Airframes
+STATION|text|0|||Web-888 station ident
+HUB|select|0|false|false,true|Send Web-888 data to ACARS Hub'
+APP_CMD[hfdl-observer]=''
+APP_TMPFS[hfdl-observer]=''
+APP_NOTES[hfdl-observer]='Open http://127.0.0.1:8765/ on the station for the heatmap. Read /display.json for scripts.'
+APP_NAME[acars-bridge]='ACARS Bridge'
+APP_GROUP[acars-bridge]=Datalink
+APP_DESC[acars-bridge]='Monitor decoder messages on a TCP or ZeroMQ stream. Optionally relay them to ACARS Hub, ACARS Router or HFDL Observer.'
+APP_IMAGE[acars-bridge]=airframes-local/acars-bridge:a08f02de9c0f
+APP_NEEDS_SDR[acars-bridge]=false
+APP_SDR_TYPES[acars-bridge]=''
+APP_PORTS[acars-bridge]=''
+APP_WEB_PORT[acars-bridge]=''
+APP_ENV[acars-bridge]='AB_SOURCE=
+AB_SOURCE_PORT=
+AB_SOURCE_PROTOCOL=tcp
+AB_DESTINATION=
+AB_DESTINATION_PORT=
+AB_DESTINATION_PROTOCOL=udp
+AB_STAT_INTERVAL=5'
+APP_FIELDS[acars-bridge]='AB_SOURCE|text|1|||Decoder host
+AB_SOURCE_PORT|number|1|||Decoder port
+AB_SOURCE_PROTOCOL|select|0|tcp|tcp,zmq|Decoder protocol
+AB_DESTINATION|text|0|||Receiver host
+AB_DESTINATION_PORT|number|0|||Receiver port
+AB_DESTINATION_PROTOCOL|select|0|udp|udp,tcp|Receiver protocol
+AB_STAT_INTERVAL|number|0|5||Log interval (minutes)'
+APP_CMD[acars-bridge]=''
+APP_TMPFS[acars-bridge]=''
+APP_NOTES[acars-bridge]='See docker logs -f airframes-acars-bridge for receive statistics.'
 APP_NAME[ais-catcher]=AIS-Catcher
 APP_GROUP[ais-catcher]=Maritime
 APP_DESC[ais-catcher]='AIS receiver and decoder. Captures Automatic Identification System signals from ships and maritime vessels on 161.975 and 162.025 MHz.'
@@ -5965,6 +6163,11 @@ plan_feeds() {
   fi
   if [ "$WANT_XNG" = true ] || [ ${#SELECTED_DECODERS[@]} -gt 0 ]; then
     feed_selected airframes || { err "xng and classic decoders send supported data to Airframes. Include airframes in --feeds."; exit 1; }
+  elif feed_selected airframes && app_selected hfdl-observer && [ "${APP_SET[hfdl-observer.SOURCE]:-}" = web888 ]; then
+    if [ "${APP_SET[hfdl-observer.AIRFRAMES]:-true}" != true ]; then
+      err "Remove airframes from --feeds or enable hfdl-observer.AIRFRAMES."; exit 1
+    fi
+    APP_SET[hfdl-observer.AIRFRAMES]=true
   elif feed_selected airframes; then
     err "The airframes feed needs xng or a classic decoder. For AIS choose xng with --modes SERIAL=ais."; exit 1
   fi
@@ -6023,7 +6226,9 @@ plan_feeds() {
 # After resolving SDRs, check the *actual* source. Presence of a decoder
 # package by itself does not establish a usable local Beast stream.
 validate_feed_sources() {
-  [ -n "$FEEDS_ARG" ] || return 0
+  if app_selected ultrafeeder && app_selected readsb; then
+    err "Ultrafeeder already includes readsb. Choose one ADS-B source for port 30005."; exit 1
+  fi
   local a host port lat lon alt enabled
   if [ "$WANT_XNG" = true ] && xng_has_job adsb && { app_selected readsb || app_selected ultrafeeder; }; then
     err "xng ADS-B, readsb and Ultrafeeder need port 30005. Choose one ADS-B source."; exit 1
@@ -6342,15 +6547,316 @@ satellite_serial() {
 
 # Settle every selected app's settings before anything is installed: SDRs
 # first (so xng's plan can leave them alone), then what must be asked.
+# Router and Hub share the installer Docker network. Decoders retain their
+# Airframes output and publish a separate local copy of each supported mode.
+# Router's published UDP inputs are offset to avoid colliding with Hub.
+DATALINK_DEST=""
+datalink_port() {
+  local n
+  case "$1" in
+    acars|acarsdec) n=5550 ;;
+    vdl2|dumpvdl2) n=5555 ;;
+    hfdl|dumphfdl) n=5556 ;;
+    *) return 1 ;;
+  esac
+  if [ "$DATALINK_DEST" = acars-router ] && [ "${2:-host}" = host ]; then n=$((n+20000)); fi
+  echo "$n"
+}
+
+router_add_target() {
+  local key="acars-router.AR_SEND_UDP_$1" dest="$2" current
+  current="${APP_VALUES[$key]:-}"
+  if [[ ";$current;" != *";$dest;"* ]]; then APP_VALUES[$key]="${current:+$current;}$dest"; fi
+}
+
+native_acars_relay() {
+  local profile="$CONFIG_DIR/acarsdec.json"
+  [ -r "$profile" ] && grep -Eq '"localDatalink": *"acars-router"' "$profile" &&
+    ! grep -Eq '"installMethod": *"docker"' "$profile"
+}
+
+plan_datalink_apps() {
+  local mode key field enabled conns target port setting name
+  local -a targets=()
+  if app_selected acarshub; then DATALINK_DEST=acarshub; fi
+  if app_selected acars-router; then
+    DATALINK_DEST=acars-router
+    for key in AR_SEND_UDP_ACARS AR_SEND_UDP_VDLM2 AR_SEND_UDP_HFDL AR_RECV_ZMQ_VDLM2; do
+      setting="${APP_VALUES[acars-router.$key]:-}"
+      [ -n "$setting" ] || continue
+      IFS=';' read -ra targets <<< "$setting"
+      for target in "${targets[@]}"; do
+        name="${target%:*}"
+        if [[ "$setting" == *';' || "$target" != *:* ]] || ! valid_feed_host "$name" ||
+           ! valid_feed_port "${target##*:}"; then
+          err "Use host:port for acars-router.$key, separated by semicolons."; return 1
+        fi
+        if [[ "$key" == AR_SEND_* && "${name,,}" =~ ^(airframes-acars-router|localhost|127\..*|0\.0\.0\.0)$ ]]; then
+          err "Choose a destination outside ACARS Router to avoid a forwarding loop."; return 1
+        fi
+      done
+    done
+  fi
+  [ -n "$DATALINK_DEST" ] || return 0
+  for mode in "${SELECTED_DECODERS[@]}"; do
+    case "$mode" in
+      acarsdec)
+        if [ "$SELECTED_METHOD" != docker ]; then
+          if ! app_selected acars-router; then
+            err "Native acarsdec has one network output. Include acars-router to feed both Airframes and ACARS Hub, or use xng."; return 1
+          fi
+          router_add_target ACARS "$AIRFRAMES_FEED_HOST:5550"
+        fi ;;
+      vdlm2dec)
+        err "Use dumpvdl2 or xng for automatic VDL2 delivery to both Airframes and ACARS Hub."; return 1 ;;
+    esac
+  done
+  if app_selected acars-router && native_acars_relay &&
+     [[ ";${APP_VALUES[acars-router.AR_SEND_UDP_ACARS]:-};" != *";$AIRFRAMES_FEED_HOST:5550;"* ]]; then
+    err "Native acarsdec depends on Router for Airframes. Keep its ACARS target $AIRFRAMES_FEED_HOST:5550 or set up acarsdec directly first."
+    return 1
+  fi
+  if app_selected acarshub; then
+    for mode in acars vdl2 hfdl; do
+      case "$mode" in
+        acars) field=ACARS; key=ACARS ;;
+        vdl2) field=VDLM; key=VDLM2 ;;
+        hfdl) field=HFDL; key=HFDL ;;
+      esac
+      port=$(datalink_port "$mode" bridge)
+      enabled="${APP_VALUES[acarshub.ENABLE_$field]:-true}"
+      conns="${APP_VALUES[acarshub.${field}_CONNECTIONS]:-udp://0.0.0.0:$port}"
+      case "$enabled" in true|false) ;; *) err "Choose true or false for acarshub.ENABLE_$field."; return 1 ;; esac
+      # Permit external TCP and ZMQ subscriptions alongside the UDP receiver.
+      case ",$conns," in
+        *,udp,*|*",udp://0.0.0.0:$port,"*|*",udp://*:$port,"*) ;;
+        *) enabled=false ;;
+      esac
+      if [ "$enabled" = true ]; then
+        if app_selected acars-router; then router_add_target "$key" "airframes-acarshub:$port"; fi
+      elif [[ " ${SELECTED_DECODERS[*]} " == *" ${mode}dec "* || " ${SELECTED_DECODERS[*]} " == *" dump${mode} "* ]]; then
+        err "Enable $field and its default UDP input in ACARS Hub to receive $mode."; return 1
+      fi
+      DATALINK_HUB[$mode]="$enabled"
+    done
+  fi
+  return 0
+}
+declare -A DATALINK_HUB=()
+
+check_xng_datalink() {
+  [ -n "$DATALINK_DEST" ] || return 0
+  local job any=false
+  for job in acars vdl2 hfdl; do
+    xng_has_job "$job" || continue
+    any=true
+    if [ "${DATALINK_HUB[$job]:-true}" = false ]; then
+      err "Enable the default UDP input for $job in ACARS Hub or configure your own receiver separately."; return 1
+    fi
+  done
+  if [ "$any" = false ]; then
+    warn "ACARS Hub and Router need ACARS, VDL2 or HFDL. Supply an external decoder or select a datalink mode in xng."
+  elif [ -n "${1:-}" ] && version_before "$1" 0.36.0; then
+    err "Local datalink copies require xng 0.36.0 or newer. Run installer update xng first."; return 1
+  fi
+  return 0
+}
+
+render_xng_datalink() {
+  [ -n "$DATALINK_DEST" ] || return 0
+  local job remote
+  for job in acars vdl2 hfdl; do
+    xng_has_job "$job" || continue
+    case "$job" in
+      acars) remote="udp://feed.airframes.io:5550" ;;
+      vdl2) remote="udp://feed.airframes.io:5552" ;;
+      hfdl) remote="tcp://feed.airframes.io:5556" ;;
+    esac
+    printf '\n[outputs.airframes.%s]\ntargets = ["%s", "udp://127.0.0.1:%s"]\n' \
+      "$job" "$remote" "$(datalink_port "$job")"
+  done
+  return 0
+}
+
+# Observer's own dumphfdl instances open Web-888 network slots. In passive
+# mode the receiver list MUST be empty, or Observer starts 13 slots.
+observer_passive() {
+  app_selected hfdl-observer && [ "${APP_VALUES[hfdl-observer.SOURCE]:-passive}" = passive ]
+}
+
+# An update to dumphfdl alone also needs to preserve the existing local copy.
+CLASSIC_OBSERVER=false
+classic_observer() {
+  [ "${CLASSIC_OBSERVER:-false}" = true ] || observer_passive
+}
+
+check_xng_observer() {
+  observer_passive && xng_has_job hfdl || return 0
+  if [ -n "${1:-}" ] && version_before "$1" 0.38.0; then
+    err "HFDL Observer needs xng 0.38.0 or newer for a local copy. Run installer update xng first."; return 1
+  fi
+}
+
+plan_observer() {
+  case "$ARCH" in arm64|amd64) ;; *) err "HFDL Observer needs Docker on ARM64 or AMD64."; return 1 ;; esac
+  local source="${APP_VALUES[hfdl-observer.SOURCE]:-passive}" host="${APP_VALUES[hfdl-observer.HOST]:-}"
+  local station="${APP_VALUES[hfdl-observer.STATION]:-}" feed="${APP_VALUES[hfdl-observer.AIRFRAMES]:-false}"
+  local slots="${APP_VALUES[hfdl-observer.RECEIVERS]:-1}" hub="${APP_VALUES[hfdl-observer.HUB]:-false}"
+  local ranked="${APP_VALUES[hfdl-observer.RANKED]:-}" sid seen=,
+  local -a ids
+  if [[ ! "$feed" =~ ^(true|false)$ || ! "$hub" =~ ^(true|false)$ ]]; then
+    err "Use true or false for HFDL Observer outputs."; return 1
+  fi
+  case "$source" in
+    passive)
+      if [ "$feed$hub" != falsefalse ] || [ -n "$host$ranked$station" ] || [ "$slots" != 1 ]; then
+        err "Use hfdl-observer.SOURCE=web888 for Web-888 settings. Passive mode receives a local copy only."; return 1
+      fi
+      return 0 ;;
+    web888) ;;
+    *) err "Choose passive or web888 for hfdl-observer.SOURCE."; return 1 ;;
+  esac
+  if ! valid_feed_host "$host" || [[ "${host,,}" =~ ^(localhost|127\..*|0\.0\.0\.0)$ ]]; then
+    err "Set hfdl-observer.HOST to your Web-888 address reachable from Docker."; return 1
+  fi
+  valid_feed_port "${APP_VALUES[hfdl-observer.PORT]:-8073}" || { err "Use a Web-888 port from 1 to 65535."; return 1; }
+  [[ "$slots" =~ ^([1-9]|1[0-3])$ ]] || { err "Set hfdl-observer.RECEIVERS to 1 through 13 free Web-888 slots."; return 1; }
+  if [ -n "$ranked" ]; then
+    [[ "$ranked" =~ ^[0-9]+(,[0-9]+)*$ ]] || { err "Use comma-separated HFDL ground station IDs for RANKED."; return 1; }
+    IFS=, read -ra ids <<< "$ranked"
+    for sid in "${ids[@]}"; do
+      if [[ ! "$sid" =~ ^([1-9]|1[0134567])$ || "$seen" == *",$sid,"* ]]; then
+        err "Use each HFDL ground station ID once (1–11 or 13–17)."; return 1
+      fi
+      seen+="$sid,"
+    done
+  fi
+  if [ "$feed" = true ]; then
+    station="${station:-$STATION_IDENT}"
+    [ -n "$station" ] || { err "Provide hfdl-observer.STATION for the Web-888 Airframes feed."; return 1; }
+    APP_VALUES[hfdl-observer.STATION]="$station"
+  fi
+  if [ -n "$station" ] && ! [[ "$station" =~ ^[A-Za-z0-9_-]{2,40}$ ]]; then
+    err "Use 2–40 letters, digits, underscores or hyphens in the Web-888 station ident."; return 1
+  fi
+  if [ "$hub" = true ]; then
+    if app_selected acarshub; then
+      [ "${DATALINK_HUB[hfdl]:-false}" = true ] || { err "Enable ACARS Hub's default HFDL UDP input."; return 1; }
+    elif [ "$(app_state acarshub)" != running ]; then
+      err "Include acarshub or start the managed Hub with HFDL enabled for hfdl-observer.HUB=true."; return 1
+    fi
+  fi
+}
+
+plan_bridge() {
+  case "$ARCH" in arm64|amd64|armv7) ;; *) err "ACARS Bridge needs Docker on ARM64, ARMv7 or AMD64."; return 1 ;; esac
+  local src="${APP_VALUES[acars-bridge.AB_SOURCE]:-}" dst="${APP_VALUES[acars-bridge.AB_DESTINATION]:-}"
+  local sp="${APP_VALUES[acars-bridge.AB_SOURCE_PORT]:-}" dp="${APP_VALUES[acars-bridge.AB_DESTINATION_PORT]:-}"
+  local every="${APP_VALUES[acars-bridge.AB_STAT_INTERVAL]:-5}" host
+  for host in "$src" "$dst"; do
+    [ -n "$host" ] || continue
+    if ! valid_feed_host "$host" || [[ "${host,,}" =~ ^(airframes-acars-bridge|localhost|127\..*|0\.0\.0\.0)$ ]]; then
+      err "Use a host reachable from Docker. For a stream on this host, use host.docker.internal."; return 1
+    fi
+  done
+  if [ -z "$src" ] || ! valid_feed_port "$sp"; then
+    err "Provide acars-bridge.AB_SOURCE and AB_SOURCE_PORT (1–65535)."; return 1
+  fi
+  if [ -n "$dst$dp" ] && { [ -z "$dst" ] || ! valid_feed_port "$dp"; }; then
+    err "Set both AB_DESTINATION and AB_DESTINATION_PORT, or leave both blank for statistics."; return 1
+  fi
+  if [ "${src,,}:$sp" = "${dst,,}:$dp" ]; then err "Choose different source and destination endpoints."; return 1; fi
+  case "${APP_VALUES[acars-bridge.AB_SOURCE_PROTOCOL]:-tcp}" in tcp|zmq) ;; *) err "Use tcp or zmq for the decoder stream."; return 1 ;; esac
+  case "${APP_VALUES[acars-bridge.AB_DESTINATION_PROTOCOL]:-udp}" in tcp|udp) ;; *) err "Use tcp or udp for the destination."; return 1 ;; esac
+  if ! [[ "$every" =~ ^[1-9][0-9]{0,3}$ ]] || [ "$every" -gt 1440 ]; then
+    err "Use 1 through 1440 minutes for acars-bridge.AB_STAT_INTERVAL."; return 1
+  fi
+}
+
+observer_plan_lines() {
+  if observer_passive; then
+    if [ "$WANT_XNG" = true ] && xng_has_job hfdl; then
+      echo "  Observer:    xng HFDL → local heatmap (UDP 5542). Airframes stays enabled."
+    elif [[ " ${SELECTED_DECODERS[*]} " == *" dumphfdl "* ]]; then
+      echo "  Observer:    dumphfdl → local heatmap (UDP 5542). Airframes stays enabled."
+    else
+      echo "  Observer:    Send newline-delimited dumphfdl JSON to 127.0.0.1:5542/udp on this machine."
+    fi
+  elif app_selected hfdl-observer; then
+    printf '  Observer:    Web-888 × %s slots, Airframes %s, ACARS Hub %s\n' \
+      "${APP_VALUES[hfdl-observer.RECEIVERS]:-1}" "${APP_VALUES[hfdl-observer.AIRFRAMES]:-false}" "${APP_VALUES[hfdl-observer.HUB]:-false}"
+  fi
+  if app_selected acars-bridge; then
+    if [ -n "${APP_VALUES[acars-bridge.AB_DESTINATION]:-}" ]; then
+      echo "  Bridge:      Forward decoder messages to the configured receiver and count them."
+    else
+      echo "  Bridge:      Count decoder messages in the log. No forwarding."
+    fi
+  fi
+}
+
+# JSON is a subset of YAML. Encode the whole tree with a serializer and
+# never let a user-supplied value insert another receiver or destination.
+observer_settings() {
+  app_resolve hfdl-observer
+  python3 - "${APP_R[SOURCE]}" "${APP_R[HOST]}" "${APP_R[PORT]}" "${APP_R[RECEIVERS]}" \
+    "${APP_R[AIRFRAMES]}" "${APP_R[STATION]}" "${APP_R[HUB]}" "${APP_R[RANKED]}" <<'PY'
+import json, sys
+source, host, port, count, feed, station, hub, preferred = sys.argv[1:]
+local = []
+priority = [int(n) for n in preferred.split(",") if n]
+priority.extend(n for n in range(1, 18) if n != 12 and n not in priority)
+observer = dict(local_receivers=local, conductor=dict(ranked_stations=priority),
+                hfdl_listener=dict(address="0.0.0.0", advertised_address="127.0.0.1", port=5542),
+                messaging=dict(host="127.0.0.1"))
+web = dict(type="web", address="0.0.0.0", port=8765, refresh=16,
+           aircraft=dict(horizon=3600, max_tracked=256))
+config = dict(observer=observer, cui=dict(secondary_displays=[web]))
+if source == "web888":
+    config["receivers"] = dict(web888=dict(client=dict(address=host, port=int(port))))
+    local.extend(dict(name=f"web888-{i:02d}", receiver="web888") for i in range(1, int(count)+1))
+    decoder = dict(airframes_enabled=feed == "true", output=[])
+    if station:
+        decoder["station_id"] = station
+    if hub == "true":
+        decoder["output"].append(dict(format="json", protocol="udp", address="airframes-acarshub", port=5556))
+    config["dumphfdl"] = dict(default=decoder)
+print(json.dumps(config, indent=2))
+PY
+}
+
+# The upstream bridge artifact is a single dynamic executable in a scratch
+# image. Supply its runtime and verify that the executable loads on this CPU.
+bridge_context() {
+  cat > "$1/Dockerfile" <<'DOCKER'
+FROM ghcr.io/sdr-enthusiasts/acars-bridge@sha256:dd9b526deeb072b1045d8cc7ebfc20db51fdf2b95db3bb87871b959a5fd15202 AS upstream
+FROM debian:trixie-slim
+RUN apt-get update -qq && apt-get install -y --no-install-recommends libzmq5 && rm -rf /var/lib/apt/lists/*
+COPY --from=upstream /acars-bridge /usr/local/bin/acars-bridge
+USER 65534:65534
+RUN ["/usr/local/bin/acars-bridge", "--help"]
+ENTRYPOINT ["/usr/local/bin/acars-bridge"]
+DOCKER
+}
+
 plan_apps() {
-  [ ${#SELECTED_APPS[@]} -gt 0 ] || return 0
+  if [ ${#SELECTED_APPS[@]} -eq 0 ]; then
+    if [ ${#APP_SET[@]} -gt 0 ]; then err "--set needs a selected app."; exit 2; fi
+    return 0
+  fi
   report_step apps-plan
   local a key
   for key in "${!APP_SET[@]}"; do
     a="${key%%.*}"
     is_catalog_app "$a" || { err "--set ${key}: no app called '${a}'"; exit 1; }
+    app_selected "$a" || { err "Select $a before supplying its settings."; exit 2; }
     case $'\n'"${APP_ENV[$a]}" in
-      *$'\n'"${key#*.}="*) ;;
+      *$'\n'"${key#*.}="*)
+        # Some runtime variables have no corresponding form field.
+        case $'\n'"${APP_FIELDS[$a]}" in
+          *$'\n'"${key#*.}|"*) ;;
+          *) APP_VALUES[$key]="${APP_SET[$key]}" ;;
+        esac ;;
       *) err "--set ${key}: ${APP_NAME[$a]} has no setting '${key#*.}'"; exit 1 ;;
     esac
   done
@@ -6405,6 +6911,9 @@ plan_apps() {
     while IFS='|' read -r key kind required default options label; do
       [ -n "$key" ] || continue
       v="${APP_SET[$a.$key]:-}"
+      if [ "$kind" = select ] && [ -n "$v" ] && [ -n "$options" ] && [[ ",$options," != *",$v,"* ]]; then
+        err "Choose one of $options for $a.$key."; exit 2
+      fi
       if [ "$key" = SDR ] && [ -n "${APP_REVISION[$a]:-}" ]; then
         [ "${APP_SET[$a.RUN]:-manual}" != manual ] || continue
         if [ -n "$v" ]; then idx=$(app_find_sdr "$v"); else idx=$(app_pick_sdr "$a"); fi
@@ -6443,12 +6952,26 @@ plan_apps() {
       [ -n "$v" ] && APP_VALUES[$a.$key]="$v"
     done <<< "${APP_FIELDS[$a]}"
   done
+  plan_datalink_apps || exit 1
+  if app_selected hfdl-observer; then plan_observer || exit 1; fi
+  if app_selected acars-bridge; then plan_bridge || exit 1; fi
   return 0
 }
 
 apps_plan_lines() {
   [ ${#SELECTED_APPS[@]} -gt 0 ] || return 0
   local a names=()
+  observer_plan_lines
+  if [ -n "$DATALINK_DEST" ]; then
+    if [ "$WANT_XNG" = true ] || [ "${#SELECTED_DECODERS[@]}" -gt 0 ]; then
+      printf '  Datalink:    Airframes + %s' "${APP_NAME[$DATALINK_DEST]}"
+      if [ "$DATALINK_DEST" = acars-router ] && app_selected acarshub; then printf ' → ACARS Hub'; fi
+      echo
+    fi
+    if [[ " ${SELECTED_DECODERS[*]} " == *" acarsdec "* && "$SELECTED_METHOD" != docker ]]; then
+      echo "  ACARS:       Router forwards its ACARS input to Airframes."
+    fi
+  fi
   for a in "${SELECTED_APPS[@]}"; do names+=("${APP_NAME[$a]} (${APP_HOW[$a]:-docker})"); done
   echo -e "  ${BOLD}Apps:${RESET}        $(join_by ', ' "${names[@]}")"
   if [ "$WANT_XNG" = false ]; then
@@ -6756,7 +7279,7 @@ install_app() {
 
   local p hp
   for p in ${APP_PORTS[$a]}; do
-    hp="${p%%:*}"
+    hp="${p#127.0.0.1:}"; hp="${hp%%:*}"
     case "$p" in */udp) continue ;; esac
     if app_port_taken "$a" "$hp"; then
       warn "Port ${hp} is in use by another program, and ${APP_NAME[$a]} needs it."
@@ -6774,6 +7297,12 @@ install_app() {
     key="${line%%=*}"
     v=$(app_env_value "$a" "$key" "${line#*=}")
     resolved[$key]="$v"
+    # Observer uses its own settings file. An empty optional destination
+    # is invalid for Bridge's typed environment parser, so omit it.
+    if [ "$a" = hfdl-observer ]; then continue; fi
+    if [[ "$a" == acars-bridge && "$key" == AB_DESTINATION* && -z "${APP_VALUES[acars-bridge.AB_DESTINATION]:-}" ]]; then continue; fi
+    # The Router parses an empty host:port as an invalid destination.
+    if [ "$a" = acars-router ] && [ -z "$v" ]; then continue; fi
     # Docker's --env-file takes the rest of the line as the value
     printf '%s=%s\n' "$key" "${v//$'\n'/ }" >> "$envfile"
   done <<< "${APP_ENV[$a]}"
@@ -6791,13 +7320,25 @@ install_app() {
   local -a run=(run -d --name "$name" --restart unless-stopped
                 --label managed-by=airframes-installer --label "airframes-app-id=${a}"
                 --env-file "$envfile")
+  if [ "$a" = hfdl-observer ]; then
+    local config="$BUILD_DIR/observer-settings" digest
+    ensure_python3 && observer_settings > "$config" || return 1
+    digest=$(python3 -c 'import hashlib,sys;print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' < "$config") || return 1
+    # Keep the previous container's read-only settings for rollback.
+    sudo install -m 600 "$config" "$dir/settings-$digest.yaml" || return 1
+    run+=(-v "$dir/settings-$digest.yaml:/run/hfdlobserver/settings.yaml:ro")
+  fi
   if [ "${APP_NETWORK[$a]:-}" = host ]; then
     # As its own project runs it: on the host's network, so its UDP output
     # and a broker on this machine are reachable as they would be natively
     run+=(--network host)
   else
     run+=(--network "$APPS_NETWORK" --add-host host.docker.internal:host-gateway)
-    for p in ${APP_PORTS[$a]}; do run+=(-p "$p"); done
+    for p in ${APP_PORTS[$a]}; do
+      # Router input can include forwarding to third parties. Keep it local.
+      if [[ "$a" == acars-router && "$p" == */udp ]]; then p="127.0.0.1:$p"; fi
+      run+=(-p "$p")
+    done
   fi
   while IFS= read -r line; do
     if [ -n "$line" ]; then run+=(-v "${line//\{\{DIR\}\}/$dir}"); fi
@@ -6819,17 +7360,21 @@ install_app() {
     for dest in "${AIS_DESTINATIONS[@]}"; do run+=(-u "${dest%:*}" "${dest##*:}"); done
   fi
 
-  substep "Pulling ${image}"
-  if [ "${APP_PULLED[$a]:-}" != "$image" ] && ! "${DOCKER[@]}" pull -q "$image" >/dev/null; then
+  substep "Preparing ${image}"
+  if [ "${APP_PULLED[$a]:-}" != "$image" ] && ! prepare_app_image "$a" "$image"; then
     rm -f "$envfile"
-    warn "Couldn't download ${image}. Check the network and run this again."
+    if [ "$a" = acars-bridge ]; then
+      warn "Couldn't build ACARS Bridge. Check Docker BuildKit and access to the image registry and Debian packages."
+    else
+      warn "Couldn't download ${image}. Check the network and run this again."
+    fi
     return 1
   fi
   "${DOCKER[@]}" network inspect "$APPS_NETWORK" >/dev/null 2>&1 ||
     "${DOCKER[@]}" network create "$APPS_NETWORK" >/dev/null
   # Only replace our own container. Keep the original, including its
   # environment and image ID, until the replacement stays running.
-  local prior="" running=false owner="" ready=false
+  local prior="" running=false owner="" ready=false migrated=false
   local labels='{{index .Config.Labels "managed-by"}}:{{index .Config.Labels "airframes-app-id"}}'
   if owner=$("${DOCKER[@]}" inspect -f "$labels" "$name" 2>/dev/null); then
     if [ "$owner" != "airframes-installer:$a" ]; then
@@ -6842,6 +7387,20 @@ install_app() {
       "${DOCKER[@]}" rename "$prior" "$name" || err "Recover the old container named $prior."
       return 1
     fi
+  fi
+  # Migrate an old container's SQLite data only while it is stopped. A
+  # failed copy must never replace the user's existing database with an
+  # empty directory and a seemingly working dashboard.
+  if [ "$a" = acarshub ] && [ -n "$prior" ] && [ ! -d "$dir/data" ]; then
+    local recovered="$BUILD_DIR/old-acarshub"
+    if ! "${DOCKER[@]}" cp "$prior:/run/acars" "$recovered" ||
+       [ ! -d "$recovered" ] || [ -L "$recovered" ] || ! sudo mv "$recovered" "$dir/data"; then
+      "${DOCKER[@]}" rename "$prior" "$name" || { err "Recover the old container named $prior."; return 1; }
+      if [ "$running" = true ]; then "${DOCKER[@]}" start "$name" >/dev/null || return 1; fi
+      err "Could not preserve the ACARS Hub database. Kept the previous installation."
+      return 1
+    fi
+    migrated=true
   fi
   if "${DOCKER[@]}" "${run[@]}" >/dev/null; then
     sleep "${AIRFRAMES_APP_SETTLE:-4}"
@@ -6861,13 +7420,16 @@ install_app() {
       fi
       "${DOCKER[@]}" rename "$prior" "$name" || { err "Recover the old container named $prior."; return 1; }
       if [ "$running" = true ]; then "${DOCKER[@]}" start "$name" >/dev/null || return 1; fi
+      # The old container will keep accepting messages into its own DB.
+      # Don't accidentally reuse a stale migration on the next attempt.
+      if [ "$migrated" = true ]; then sudo mv "$dir/data" "$BUILD_DIR/failed-acarshub" || return 1; fi
       warn "Restored previous $name container."
     fi
     return 1
   fi
   if [ -n "$prior" ]; then "${DOCKER[@]}" rm "$prior" >/dev/null || warn "Old container retained as $prior."; fi
   if [ -n "${APP_WEB_PORT[$a]}" ]; then
-    ok "${APP_NAME[$a]} is running: ${BOLD}http://$(host_address):${APP_WEB_PORT[$a]}${RESET}"
+    ok "${APP_NAME[$a]} is running: ${BOLD}$(app_url "$a")${RESET}"
   else
     ok "${APP_NAME[$a]} is running (logs: docker logs ${name})"
   fi
@@ -7525,6 +8087,12 @@ DOCKER
 
 prepare_app_image() {
   local a="$1" image="$2" context
+  if [ "$a" = acars-bridge ]; then
+    context=$(mktemp -d "$BUILD_DIR/bridge.XXXXXX") || return 1
+    bridge_context "$context" || return 1
+    "${DOCKER[@]}" build --load -t "$image" "$context"
+    return $?
+  fi
   if [ -z "${APP_REVISION[$a]:-}" ]; then
     "${DOCKER[@]}" pull -q "$image" >/dev/null
     return $?
@@ -7835,6 +8403,7 @@ install_app_native() {
 # The page of an installed app, or nothing
 app_url() {
   local a="$1" web
+  if [ "$a" = hfdl-observer ]; then echo "http://127.0.0.1:8765"; return 0; fi
   if [ "$(app_how "$a")" = native ]; then
     web="${APP_NATIVE_WEB[$a]:-}"
     [ -n "$web" ] || return 0
@@ -7923,6 +8492,7 @@ install_apps() {
   echo
   local a prev image docker_ok=""
   for a in "${SELECTED_APPS[@]}"; do
+    if [[ " ${APPS_DONE[*]} " == *" $a "* ]]; then continue; fi
     # Changing how an app runs: the old one goes first
     prev=$(app_installed_how "$a")
     if [ -n "$prev" ] && [ "$prev" != "${APP_HOW[$a]}" ]; then
@@ -8013,6 +8583,10 @@ cmd_apps() {
 # installer uninstall <app> ...
 cmd_remove_apps() {
   local a how failed=0
+  if app_selected acars-router && native_acars_relay; then
+    err "Set up acarsdec without ACARS Router before removing the router it uses for Airframes."
+    return 1
+  fi
   for a in "${SELECTED_APPS[@]}"; do
     how=$(app_installed_how "$a")
     if [ -z "$how" ] && [ ! -d "${APPS_DIR}/${a}" ]; then
@@ -8194,9 +8768,14 @@ save_app_profile() {
 
 load_app_profile() {
   local a="$1" line key val providers="" prior="$BUILD_DIR/$1.prior" how
+  local source="${APP_SET[hfdl-observer.SOURCE]:-}"
   how=$(app_installed_how "$a")
   [ -n "$how" ] && sudo cat "$APPS_DIR/$a/profile" > "$prior" 2>/dev/null || {
-    err "No saved installer profile for $a. Run setup with its settings once to enable upgrades."
+    if [ -n "$how" ] && [ -f "$APPS_DIR/$a/profile" ]; then
+      err "Administrator access is needed to read the saved $a profile."
+    else
+      err "No saved installer profile for $a. Run setup with its settings once to enable upgrades."
+    fi
     return 1
   }
   if [ -n "$APP_METHOD" ] && [ "$APP_METHOD" != "$how" ]; then
@@ -8212,6 +8791,9 @@ load_app_profile() {
       *) err "Review changed $a setting $key before upgrading."; return 1 ;;
     esac
     if [ "$a.$key" = airplanes-live.ULTRAFEEDER_CONFIG ]; then continue; fi
+    # Switching back to passive must also stop the Web-888 receivers and
+    # any forwarding they previously had enabled.
+    if [ "$a" = hfdl-observer ] && [ "$source" = passive ]; then continue; fi
     case "$key" in
       LAT|ADSB_LAT|READSB_LAT) if [ -n "$ADSB_LAT" ]; then continue; fi ;;
       LONG|ADSB_LON|READSB_LON) if [ -n "$ADSB_LON" ]; then continue; fi ;;
@@ -8233,7 +8815,7 @@ load_app_profile() {
 
 load_decoder_profile() {
   [ "${#SELECTED_DECODERS[@]}" = 1 ] || { err "Name one installed decoder per upgrade."; return 1; }
-  local d="${SELECTED_DECODERS[0]}" key val
+  local d="${SELECTED_DECODERS[0]}" key val changed_region=false
   if [ ! -r "$CONFIG_DIR/$d.json" ]; then err "No saved configuration for $d. Run setup first."; return 1; fi
   # Read structured fields only. Never evaluate stored runCommand.
   python3 - "$CONFIG_DIR/$d.json" "$d" <<'PY' > "$BUILD_DIR/decoder" || return 1
@@ -8243,11 +8825,12 @@ try:
     fields = dict(region=r"[a-z_]+", sdrType=r"rtlsdr|sdrplay|airspy",
                   installMethod=r"source|binary|package|docker", stationIdent=r"[^\x00-\x1f\x7f]*",
                   feedPort=r"[0-9]{1,5}", feedHost=r"[a-zA-Z0-9.-]+",
-                  frequencies=r"[0-9. ]+", device=r"[a-zA-Z0-9_.-]*", service=r"yes|no")
+                  frequencies=r"[0-9. ]+", device=r"[a-zA-Z0-9_.-]*", service=r"yes|no",
+                  localDatalink=r"acarshub|acars-router|", hfdlObserver=r"true|false")
     if saved["decoder"] != sys.argv[2] or not 1 <= int(saved["feedPort"]) <= 65535:
         raise ValueError
     for k, pattern in fields.items():
-        if k not in saved and k in ("device", "service"):
+        if k not in saved and k in ("device", "service", "localDatalink", "hfdlObserver"):
             continue
         val = str(saved[k])
         if not re.fullmatch(pattern, val):
@@ -8258,15 +8841,19 @@ except (OSError, ValueError, TypeError, KeyError):
 PY
   while IFS='=' read -r key val; do
     case "$key" in
-      region) SELECTED_REGION="${SELECTED_REGION:-$val}" ;;
+      region)
+        if [ -n "$SELECTED_REGION" ] && [ "$SELECTED_REGION" != "$val" ]; then changed_region=true; fi
+        SELECTED_REGION="${SELECTED_REGION:-$val}" ;;
       sdrType) if [ "$SDR_TYPE_SPECIFIED" = false ]; then SELECTED_SDR="$val"; fi ;;
       installMethod) if [ "$METHOD_SPECIFIED" = false ]; then SELECTED_METHOD="$val"; fi ;;
       stationIdent) STATION_IDENT="${STATION_IDENT:-$val}" ;;
       feedHost) FEED_HOST="$val" ;;
       feedPort) FEED_PORT="$val" ;;
-      frequencies) FREQUENCIES="${FREQUENCIES:-$val}" ;;
-      device) if [ -n "$val" ] && [ "$SDR_DEVICE_SET_BY_USER" = false ]; then SDR_DEVICE="$val"; SDR_DEVICE_SET_BY_USER=true; fi ;;
+      frequencies) if [ "$changed_region" = false ]; then FREQUENCIES="${FREQUENCIES:-$val}"; fi ;;
+      device) if [ "$SELECTED_SDR" = rtlsdr ] && [ -n "$val" ] && [ "$SDR_DEVICE_SET_BY_USER" = false ]; then SDR_DEVICE="$val"; SDR_DEVICE_SET_BY_USER=true; fi ;;
       service) if [ "$val" = no ]; then NO_SERVICE=true; fi ;;
+      localDatalink) DATALINK_DEST="$val" ;;
+      hfdlObserver) if [ "$d" = dumphfdl ]; then CLASSIC_OBSERVER="$val"; fi ;;
     esac
   done < "$BUILD_DIR/decoder"
   if [ -z "$SDR_DEVICE" ] && [ "$SELECTED_SDR" = rtlsdr ] && [ "$NO_SERVICE" = false ]; then
@@ -8294,9 +8881,15 @@ prepare_client_command() {
   fi
 }
 
+bundled_schema() {
+  cat <<'SCHEMA_JSON'
+{"schema":1,"installer":"5.0.0","commands":{"help":{"description":"Show usage or settings for a client. With --json return the CLI manifest.","aliases":[],"mutates":false,"json":true,"output":"schema","targets":["client"]},"schema":{"description":"Read this CLI manifest offline.","aliases":[],"mutates":false,"json":true,"output":"schema"},"catalog":{"description":"List the bundled clients or compare with the published catalog.","aliases":[],"mutates":false,"json":true,"output":"catalog","choices":["list","check"],"default":"list","outputs":{"list":"catalog","check":"catalog_check"}},"detect":{"description":"Discover attached radios, running services and saved station settings.","aliases":[],"mutates":false,"json":true,"output":"envelope"},"apps":{"description":"List community apps and their installation state.","aliases":["list-apps"],"mutates":false,"json":true,"output":"envelope"},"feeds":{"description":"List available sharing networks and requirements.","aliases":[],"mutates":false,"json":true,"output":"envelope"},"status":{"description":"Check the station, versions and reception.","aliases":["doctor"],"mutates":false,"json":true,"output":"envelope"},"plan":{"description":"Validate setup or reconfiguration without applying it.","aliases":[],"mutates":false,"json":true,"output":"envelope","targets":["client","shortcut"],"accepts":["reconfigure"]},"setup":{"description":"Install clients. The command name can be omitted before a client.","aliases":[],"mutates":true,"json":true,"output":"envelope","targets":["client","shortcut"],"implicit":true},"reconfigure":{"description":"Edit an existing configuration.","aliases":[],"mutates":true,"json":true,"output":"envelope","targets":["client"],"default":"xng"},"update":{"description":"Update one client using its saved profile.","aliases":["upgrade"],"mutates":true,"json":true,"output":"envelope","targets":["client"],"default":"xng","max_targets":1},"uninstall":{"description":"Remove xng or named community apps.","aliases":["remove"],"mutates":true,"json":true,"output":"envelope","targets":["xng","app"],"default":"xng"},"sign-in":{"description":"Associate this station with an account using the device code.","aliases":["signin","login"],"mutates":true,"json":false,"output":null,"options":["--station-id"]},"auto-update":{"description":"Manage the weekly xng systemd timer.","aliases":["autoupdate"],"mutates":true,"json":true,"output":"envelope","choices":["on","off"],"value_aliases":{"yes":"on","no":"off"}},"fix":{"description":"Check for problems and apply selected repairs.","aliases":["repair"],"mutates":true,"json":true,"output":"envelope"},"restore-decoders":{"description":"Stop xng and restore previously migrated services.","aliases":["switch-back"],"mutates":true,"json":true,"output":"envelope"}},"options":{"--help":{"type":"flag","takes_value":false,"description":"Show usage. With --json return the CLI manifest.","aliases":["-h"],"required":false,"sensitive":false,"output":"schema"},"--version":{"type":"flag","takes_value":false,"description":"Show the installer version.","aliases":["-v"],"required":false,"sensitive":false,"output":"envelope"},"--json":{"type":"flag","takes_value":false,"description":"Write a single JSON document to stdout. Changes require --yes or --non-interactive.","aliases":[],"required":false,"sensitive":false},"--no-color":{"type":"flag","takes_value":false,"description":"Disable terminal colors.","aliases":[],"required":false,"sensitive":false},"--yes":{"type":"flag","takes_value":false,"description":"Accept confirmations. Explicit device-code sign-in still needs interaction.","aliases":["-y"],"required":false,"sensitive":false},"--non-interactive":{"type":"flag","takes_value":false,"description":"Accept confirmations and never prompt for login or sudo.","aliases":[],"required":false,"sensitive":false,"implies":["--yes"],"conflicts":["--sign-in"]},"--config":{"type":"path","takes_value":true,"value":"FILE","description":"Insert an ordered JSON argument array here. Use - for standard input.","aliases":[],"required":false,"sensitive":false,"repeatable":false,"format":"argv"},"--dry-run":{"type":"flag","takes_value":false,"description":"Preview setup or reconfiguration without applying changes.","aliases":[],"required":false,"sensitive":false,"command":"plan"},"--plain":{"type":"flag","takes_value":false,"description":"Ask setup questions one at a time.","aliases":["--no-tui"],"required":false,"sensitive":false},"--no-intro":{"type":"flag","takes_value":false,"description":"Skip the full-screen introduction.","aliases":[],"required":false,"sensitive":false},"--token":{"type":"string","takes_value":true,"value":"TOKEN","description":"Use the web wizard station token.","aliases":[],"required":false,"sensitive":true,"repeatable":false,"conflicts":["--feeds","--dry-run"]},"--station-id":{"type":"string","takes_value":true,"value":"IDENT","description":"Station name or classic feed ident.","aliases":[],"required":false,"sensitive":true,"repeatable":false},"--station-uuid":{"type":"string","takes_value":true,"value":"UUID","description":"Use a registered xng UUID, or legacy for per-mode names.","aliases":[],"required":false,"sensitive":true,"repeatable":false,"format":"uuid","literals":["legacy"]},"--transport":{"type":"string","takes_value":true,"value":"MODE","description":"Select the xng Airframes transport. QUIC skips TLS retry but allows direct fallback.","aliases":[],"required":false,"sensitive":false,"repeatable":false,"choices":["auto","quic","ports"],"value_aliases":{"udp":"ports"},"default":"auto"},"--sign-in":{"type":"flag","takes_value":false,"description":"Authenticate with a device code.","aliases":[],"required":false,"sensitive":false,"conflicts":["--no-sign-in","--non-interactive"]},"--no-sign-in":{"type":"flag","takes_value":false,"description":"Skip device-code sign-in.","aliases":[],"required":false,"sensitive":false,"conflicts":["--sign-in"]},"--modes":{"type":"string","takes_value":true,"value":"ASSIGNMENTS","description":"Assign modes per receiver. Use off alone to reserve a radio for other tools.","aliases":[],"required":false,"sensitive":false,"repeatable":true,"format":"receiver=mode[@MHz[+MHz...]][:mode...][,receiver=...]","example":"RX1=acars@131.55+131.725:vdl2@136.975,RX2=off","implies_client":"xng"},"--airband":{"type":"string","takes_value":true,"value":"CHANNELS","description":"Use nearest or comma-separated MHz from the ATC directory.","aliases":[],"required":false,"sensitive":false,"repeatable":false,"default":"nearest","implies_client":"xng"},"--xng-method":{"type":"string","takes_value":true,"value":"METHOD","description":"Select how xng runs.","aliases":[],"required":false,"sensitive":false,"repeatable":false,"choices":["native","docker"],"implies_client":"xng"},"--xng-version":{"type":"string","takes_value":true,"value":"VERSION","description":"Pin an xng release such as 0.43.2.","aliases":[],"required":false,"sensitive":false,"repeatable":false,"format":"release","implies_client":"xng"},"--keep-old-decoders":{"type":"flag","takes_value":false,"description":"Keep existing decoders on their radios.","aliases":[],"required":false,"sensitive":false,"implies_client":"xng"},"--auto-update":{"type":"flag","takes_value":false,"description":"Enable weekly xng updates.","aliases":[],"required":false,"sensitive":false,"conflicts":["--no-auto-update"]},"--no-auto-update":{"type":"flag","takes_value":false,"description":"Disable automatic xng updates.","aliases":[],"required":false,"sensitive":false,"conflicts":["--auto-update"]},"--method":{"type":"string","takes_value":true,"value":"METHOD","description":"Choose a classic decoder install method.","aliases":[],"required":false,"sensitive":false,"repeatable":false,"default":"binary","choices":["binary","source","docker"],"value_aliases":{"package":"source"}},"--region":{"type":"string","takes_value":true,"value":"REGION","description":"Select the classic decoder frequency plan.","aliases":[],"required":false,"sensitive":false,"repeatable":false,"choices":["north_america","europe","asia_pacific","global"]},"--sdr":{"type":"string","takes_value":true,"value":"TYPE","description":"Choose a classic decoder radio type.","aliases":[],"required":false,"sensitive":false,"repeatable":false,"choices":["rtlsdr","airspy","sdrplay"],"default":"rtlsdr"},"--device":{"type":"string","takes_value":true,"value":"ID","description":"Choose an RTL-SDR serial, index or comma-separated client=serial pairs.","aliases":[],"required":false,"sensitive":true,"repeatable":false,"example":"acarsdec=RX1,dumpvdl2=RX2"},"--freq":{"type":"string","takes_value":true,"value":"FREQUENCIES","description":"Provide space-separated classic frequencies in one argument.","aliases":[],"required":false,"sensitive":false,"repeatable":false,"example":"136.65 136.975"},"--no-service":{"type":"flag","takes_value":false,"description":"Install classic clients for manual startup.","aliases":[],"required":false,"sensitive":false},"--app-method":{"type":"string","takes_value":true,"value":"METHOD","description":"Choose native, Docker or native where available with Docker fallback.","aliases":["--apps-method"],"required":false,"sensitive":false,"repeatable":false,"choices":["native","docker","auto"],"default":"native"},"--set":{"type":"string","takes_value":true,"value":"APP.KEY=VALUE","description":"Set a client setting. The last value for a key wins.","aliases":[],"required":false,"sensitive":true,"repeatable":true,"example":"tar1090.BEASTHOST=receiver.local"},"--feeds":{"type":"string","takes_value":true,"value":"IDS","description":"Enable comma-separated network IDs. Include airframes with xng or classic clients.","aliases":[],"required":false,"sensitive":false,"repeatable":false,"separator":",","conflicts":["--token"],"unique":true,"literals":["none"],"clear_clients":["ais-catcher","ultrafeeder"]},"--lat":{"type":"number","takes_value":true,"value":"DEGREES","description":"Antenna latitude.","aliases":[],"required":false,"sensitive":true,"repeatable":false,"minimum":-90,"maximum":90,"requires":["--lon"]},"--lon":{"type":"number","takes_value":true,"value":"DEGREES","description":"Antenna longitude.","aliases":[],"required":false,"sensitive":true,"repeatable":false,"minimum":-180,"maximum":180,"requires":["--lat"]},"--alt":{"type":"string","takes_value":true,"value":"HEIGHT","description":"Antenna height above sea level. Use m or ft.","aliases":[],"required":false,"sensitive":true,"repeatable":false,"example":"120m"},"--mlat-name":{"type":"string","takes_value":true,"value":"NAME","description":"Name shown on the MLAT map.","aliases":[],"required":false,"sensitive":true,"repeatable":false},"--planewatch-key":{"type":"string","takes_value":true,"value":"KEY","description":"Use the Plane.Watch feeder UUID.","aliases":[],"required":false,"sensitive":true,"repeatable":false,"format":"uuid"},"--adsb-device":{"type":"string","takes_value":true,"value":"ID","description":"Select a radio for a new ADS-B decoder.","aliases":[],"required":false,"sensitive":true,"repeatable":false},"--report":{"type":"flag","takes_value":false,"description":"Send an anonymous installation report.","aliases":[],"required":false,"sensitive":false,"conflicts":["--no-report"]},"--no-report":{"type":"flag","takes_value":false,"description":"Skip the installation report.","aliases":[],"required":false,"sensitive":false,"conflicts":["--report"]},"--purge":{"type":"flag","takes_value":false,"description":"Remove xng configuration and sign-in on uninstall.","aliases":[],"required":false,"sensitive":false,"commands":["uninstall"]}},"clients":{"xng":{"name":"xng","methods":["native","docker"],"aliases":["station","migrate"],"settings":{},"kind":"xng","conflicts":["acarsdec","dumpvdl2","dumphfdl","vdlm2dec"],"needs_sdr":true,"options":["--modes","--airband","--xng-method","--xng-version","--keep-old-decoders","--auto-update","--no-auto-update","--station-id","--station-uuid","--sign-in","--no-sign-in","--transport","--feeds","--lat","--lon"],"dedicated_modes":["adsb","uat","drone-rf","drone-link","analog-video","fpv","rid-bt"],"requires_frequency":["aero-l","aero-c","dme","vor","ils"]},"acarsdec":{"name":"acarsdec","methods":["binary","source","docker"],"aliases":[],"settings":{},"kind":"classic","needs_sdr":true,"conflicts":["xng"],"options":["--method","--device","--sdr","--freq","--region","--no-service","--station-id","--feeds"]},"dumpvdl2":{"name":"dumpvdl2","methods":["binary","source","docker"],"aliases":[],"settings":{},"kind":"classic","needs_sdr":true,"conflicts":["xng"],"options":["--method","--device","--sdr","--freq","--region","--no-service","--station-id","--feeds"]},"dumphfdl":{"name":"dumphfdl","methods":["binary","source","docker"],"aliases":[],"settings":{},"kind":"classic","needs_sdr":true,"conflicts":["xng"],"options":["--method","--device","--sdr","--freq","--region","--no-service","--station-id","--feeds"]},"vdlm2dec":{"name":"vdlm2dec","methods":["binary","source","docker"],"aliases":[],"settings":{},"kind":"classic","needs_sdr":true,"conflicts":["xng"],"options":["--method","--device","--sdr","--freq","--region","--no-service","--station-id","--feeds"]},"ultrafeeder":{"name":"ADS-B Ultrafeeder","methods":["native","docker"],"aliases":[],"settings":{"READSB_DEVICE_TYPE":{"type":"string","default":"rtlsdr","required":false,"sensitive":false},"READSB_GAIN":{"type":"string","default":"autogain","required":false,"sensitive":false,"label":"Gain","description":"Receiver gain, or 'autogain'."},"READSB_LAT":{"type":"string","default":"","required":false,"sensitive":true,"label":"Latitude","description":"Antenna latitude (decimal degrees). Leave blank to use the location in Settings."},"READSB_LON":{"type":"string","default":"","required":false,"sensitive":true,"label":"Longitude","description":"Antenna longitude (decimal degrees). Leave blank to use the location in Settings."},"TZ":{"type":"string","default":"UTC","required":false,"sensitive":false},"READSB_NET_ENABLE":{"type":"string","default":"true","required":false,"sensitive":false},"READSB_RTLSDR_DEVICE":{"type":"sdr","default":"","required":true,"sensitive":true,"label":"SDR device","description":"Serial of the RTL-SDR to use. Leave blank to auto-select the first one.","auto_assign":true}},"kind":"app","needs_sdr":true,"sdr_types":["rtlsdr"],"options":["--app-method","--set","--feeds","--lat","--lon"],"ports":["8080:80/tcp","30003:30003/tcp","30005:30005/tcp"]},"readsb":{"name":"readsb","methods":["native","docker"],"aliases":[],"settings":{"READSB_DEVICE_TYPE":{"type":"string","default":"rtlsdr","required":false,"sensitive":false},"READSB_GAIN":{"type":"string","default":"autogain","required":false,"sensitive":false,"label":"Gain","description":"Receiver gain, or 'autogain'."},"READSB_LAT":{"type":"string","default":"","required":false,"sensitive":true,"label":"Latitude","description":"Antenna latitude (decimal degrees). Leave blank to use the location in Settings."},"READSB_LON":{"type":"string","default":"","required":false,"sensitive":true,"label":"Longitude","description":"Antenna longitude (decimal degrees). Leave blank to use the location in Settings."},"TZ":{"type":"string","default":"UTC","required":false,"sensitive":false},"READSB_RTLSDR_DEVICE":{"type":"sdr","default":"","required":true,"sensitive":true,"label":"SDR device","description":"Serial of the RTL-SDR to use. Leave blank to auto-select the first one.","auto_assign":true},"READSB_NET_ENABLE":{"type":"string","default":"true","required":false,"sensitive":false}},"kind":"app","needs_sdr":true,"sdr_types":["rtlsdr"],"options":["--app-method","--set","--lat","--lon"],"ports":["8078:8080/tcp","30003:30003/tcp","30005:30005/tcp"]},"dump978":{"name":"dump978","methods":["native","docker"],"aliases":[],"settings":{"TZ":{"type":"string","default":"UTC","required":false,"sensitive":false},"DUMP978_DEVICE_TYPE":{"type":"string","default":"rtlsdr","required":false,"sensitive":false},"DUMP978_RTLSDR_DEVICE":{"type":"sdr","default":"","required":true,"sensitive":true,"label":"SDR device","description":"Serial of the RTL-SDR to use for 978 MHz UAT. Leave blank to auto-select.","auto_assign":true}},"kind":"app","needs_sdr":true,"sdr_types":["rtlsdr"],"options":["--app-method","--set"],"ports":["30978:30978/tcp"]},"tar1090":{"name":"tar1090","methods":["native","docker"],"aliases":[],"settings":{"TZ":{"type":"string","default":"UTC","required":false,"sensitive":false},"BEASTHOST":{"type":"string","default":"airframes-readsb","required":false,"sensitive":true,"label":"Beast source host","description":"Container providing Beast data (e.g. airframes-readsb or airframes-ultrafeeder)."},"LAT":{"type":"string","default":"","required":false,"sensitive":true,"label":"Latitude","description":"Leave blank to use the location in Settings."},"LONG":{"type":"string","default":"","required":false,"sensitive":true,"label":"Longitude","description":"Leave blank to use the location in Settings."}},"kind":"app","needs_sdr":false,"sdr_types":[],"options":["--app-method","--set","--lat","--lon"],"ports":["8082:80/tcp"]},"plane-watch":{"name":"Plane.Watch Feeder","methods":["native","docker"],"aliases":[],"settings":{"API_KEY":{"type":"string","default":"","required":true,"sensitive":true,"label":"Plane.Watch API key","description":"Sign in at https://atc.plane.watch, open Feeders, choose New Feeder and copy the API key it shows (it looks like 0a1b2c3d-1234-5678-9abc-0123456789ab).","alternative":"--planewatch-key","format":"uuid"},"BEASTHOST":{"type":"string","default":"","required":false,"sensitive":true,"label":"ADS-B source","description":"Where the Beast data comes from: airframes-xng, airframes-readsb, airframes-ultrafeeder, or the address of a receiver on your network. Set by the Plane.Watch setup."},"BEASTPORT":{"type":"number","default":"30005","required":false,"sensitive":false,"label":"ADS-B source port","description":"30005 for apps on this device."},"LAT":{"type":"string","default":"","required":false,"sensitive":true,"label":"Latitude","description":"Antenna latitude in decimal degrees. Required for MLAT. Leave blank to use the location in Settings."},"LONG":{"type":"string","default":"","required":false,"sensitive":true,"label":"Longitude","description":"Antenna longitude in decimal degrees. Required for MLAT. Leave blank to use the location in Settings."},"ALT":{"type":"string","default":"","required":false,"sensitive":true,"label":"Antenna altitude","description":"Altitude with unit suffix, e.g. 100ft or 30m. Required for MLAT. Leave blank to use the location in Settings."},"ENABLE_MLAT":{"type":"string","default":"true","required":false,"sensitive":true,"choices":["true","false"],"label":"Enable MLAT","description":"Multilateration: contributes receiver timing so Plane.Watch can position aircraft that do not broadcast ADS-B locations. Needs accurate latitude, longitude, and altitude."},"TZ":{"type":"string","default":"UTC","required":false,"sensitive":false}},"kind":"app","needs_sdr":false,"sdr_types":[],"options":["--app-method","--set","--feeds","--lat","--lon","--alt","--planewatch-key"]},"airplanes-live":{"name":"Airplanes.Live Feeder","methods":["native","docker"],"aliases":[],"settings":{"BEASTHOST":{"type":"string","default":"","required":false,"sensitive":true,"label":"ADS-B source"},"BEASTPORT":{"type":"number","default":"30005","required":false,"sensitive":false,"label":"ADS-B source port"},"LAT":{"type":"string","default":"","required":false,"sensitive":true,"label":"Latitude"},"LONG":{"type":"string","default":"","required":false,"sensitive":true,"label":"Longitude"},"ALT":{"type":"string","default":"","required":false,"sensitive":true,"label":"Antenna altitude","description":"Above sea level, with m or ft, for example 120m."},"MLAT_USER":{"type":"string","default":"","required":false,"sensitive":true,"label":"Name on the MLAT map"},"ENABLE_MLAT":{"type":"string","default":"true","required":false,"sensitive":true,"choices":["true","false"],"label":"Enable MLAT","description":"Needs the antenna position."},"UUID":{"type":"string","default":"","required":false,"sensitive":true},"ULTRAFEEDER_CONFIG":{"type":"string","default":"","required":false,"sensitive":false},"TAR1090_DISABLE":{"type":"string","default":"true","required":false,"sensitive":false},"GRAPHS1090_DISABLE":{"type":"string","default":"true","required":false,"sensitive":false},"TZ":{"type":"string","default":"UTC","required":false,"sensitive":false}},"kind":"app","needs_sdr":false,"sdr_types":[],"options":["--app-method","--set","--feeds","--lat","--lon","--alt","--mlat-name"]},"acarshub":{"name":"ACARS Hub","methods":["docker"],"aliases":["acars-hub"],"settings":{"TZ":{"type":"string","default":"UTC","required":false,"sensitive":false},"ENABLE_ACARS":{"type":"string","default":"true","required":false,"sensitive":false,"choices":["true","false"],"label":"Enable ACARS","description":"Receive classic VHF ACARS JSON. Local acarsdec defaults to airframes-acarshub:5550."},"ACARS_CONNECTIONS":{"type":"string","default":"udp://0.0.0.0:5550","required":false,"sensitive":false,"label":"ACARS connections","description":"Comma-separated descriptors. Use udp://0.0.0.0:5550 for direct decoder input or zmq://airframes-acars-router:45550 when using acars_router."},"ENABLE_VDLM":{"type":"string","default":"true","required":false,"sensitive":false,"choices":["true","false"],"label":"Enable VDLM2","description":"Receive VDL Mode 2 decoded JSON."},"VDLM_CONNECTIONS":{"type":"string","default":"udp://0.0.0.0:5555","required":false,"sensitive":false,"label":"VDLM2 connections","description":"Comma-separated descriptors. The local VDL2 decoder is read from zmq://airframes-dumpvdl2:5555; use udp://0.0.0.0:5555 for decoders that push JSON over UDP."},"ENABLE_HFDL":{"type":"string","default":"true","required":false,"sensitive":false,"choices":["true","false"],"label":"Enable HFDL","description":"Receive HF datalink messages from dumphfdl or acars_router."},"HFDL_CONNECTIONS":{"type":"string","default":"udp://0.0.0.0:5556","required":false,"sensitive":false,"label":"HFDL connections"},"ENABLE_IMSL":{"type":"string","default":"false","required":false,"sensitive":false},"IMSL_CONNECTIONS":{"type":"string","default":"udp://0.0.0.0:5557","required":false,"sensitive":false},"ENABLE_IRDM":{"type":"string","default":"false","required":false,"sensitive":false},"IRDM_CONNECTIONS":{"type":"string","default":"udp://0.0.0.0:5558","required":false,"sensitive":false},"ENABLE_ADSB":{"type":"string","default":"false","required":false,"sensitive":false,"choices":["true","false"],"label":"Show ADS-B aircraft","description":"Overlay aircraft from readsb/tar1090 inside ACARS Hub."},"ADSB_URL":{"type":"string","default":"http://airframes-readsb/tar1090/data/aircraft.json","required":false,"sensitive":true,"label":"ADS-B aircraft.json URL","description":"Use a readsb/tar1090 aircraft.json endpoint when ADS-B overlay is enabled."},"ADSB_LAT":{"type":"string","default":"0","required":false,"sensitive":true,"label":"ADS-B site latitude","description":"Leave blank to use the location in Settings."},"ADSB_LON":{"type":"string","default":"0","required":false,"sensitive":true,"label":"ADS-B site longitude","description":"Leave blank to use the location in Settings."},"DB_SAVEALL":{"type":"string","default":"true","required":false,"sensitive":false,"choices":["true","false"],"label":"Save blank messages"},"DB_SAVE_DAYS":{"type":"number","default":"7","required":false,"sensitive":false,"label":"Message retention days"},"DB_ALERT_SAVE_DAYS":{"type":"string","default":"120","required":false,"sensitive":false},"ALLOW_REMOTE_UPDATES":{"type":"string","default":"False","required":false,"sensitive":false},"MIN_LOG_LEVEL":{"type":"string","default":"3","required":false,"sensitive":false,"choices":["3","4","5"],"label":"Log level","description":"3 is warnings/errors, 4 adds informational logs, 5 includes debug logs."}},"kind":"app","needs_sdr":false,"sdr_types":[],"options":["--app-method","--set","--lat","--lon"],"ports":["8900:80/tcp","5550:5550/udp","5555:5555/udp","5556:5556/udp","5557:5557/udp","5558:5558/udp"]},"acars-router":{"name":"ACARS Router","methods":["docker"],"aliases":["acars_router"],"settings":{"AR_SEND_UDP_ACARS":{"type":"string","default":"","required":false,"sensitive":false,"label":"Send ACARS to (UDP host:port)","description":"Optional. Select ACARS Hub to connect it automatically. Separate other host:port targets with a semicolon."},"AR_SEND_UDP_VDLM2":{"type":"string","default":"","required":false,"sensitive":false,"label":"Send VDLM2 to (UDP host:port)","description":"Optional. Select ACARS Hub to connect it automatically. Separate other host:port targets with a semicolon."},"AR_RECV_ZMQ_VDLM2":{"type":"string","default":"","required":false,"sensitive":false,"label":"Receive VDLM2 from (ZMQ host:port)"},"TZ":{"type":"string","default":"UTC","required":false,"sensitive":false},"AR_SEND_UDP_HFDL":{"type":"string","default":"","required":false,"sensitive":false,"label":"Send HFDL to (UDP host:port)","description":"Optional. Select ACARS Hub to connect it automatically. Separate other host:port targets with a semicolon."}},"kind":"app","needs_sdr":false,"sdr_types":[],"options":["--app-method","--set"],"ports":["15550:15550/tcp","15555:15555/tcp","15556:15556/tcp","25550:5550/udp","25555:5555/udp","25556:5556/udp"]},"hfdl-observer":{"name":"HFDL Observer","methods":["docker"],"aliases":["hfdlobserver"],"settings":{"SOURCE":{"type":"string","default":"passive","required":false,"sensitive":false,"choices":["passive","web888"],"label":"HFDL source","description":"Passive listens for local JSON. Select xng HFDL to connect it automatically. Web-888 manages your network receiver."},"HOST":{"type":"string","default":"","required":false,"sensitive":true,"label":"Web-888 address","description":"IP address or DNS name reachable from Docker. Required for Web-888.","required_when":{"SOURCE":["web888"]},"applicable_when":{"SOURCE":["web888"]}},"PORT":{"type":"number","default":"8073","required":false,"sensitive":false,"label":"Web-888 port","minimum":1,"maximum":65535,"applicable_when":{"SOURCE":["web888"]}},"RECEIVERS":{"type":"number","default":"1","required":false,"sensitive":false,"label":"Web-888 receiver slots","description":"Reserve 1 to 13 free slots on this Web-888.","minimum":1,"maximum":13,"applicable_when":{"SOURCE":["web888"]}},"RANKED":{"type":"string","default":"","required":false,"sensitive":false,"label":"Preferred ground stations","description":"Web-888 only. List HFDL ground station IDs in priority order, e.g. 1,2,9. Remaining stations follow.","separator":",","unique":true,"item_choices":[1,2,3,4,5,6,7,8,9,10,11,13,14,15,16,17],"applicable_when":{"SOURCE":["web888"]}},"AIRFRAMES":{"type":"string","default":"false","required":false,"sensitive":false,"choices":["false","true"],"label":"Send Web-888 data to Airframes","description":"Uses the dumphfdl TCP feed. Avoid enabling if another tool already forwards this data.","applicable_when":{"SOURCE":["web888"]}},"STATION":{"type":"string","default":"","required":false,"sensitive":true,"label":"Web-888 station ident","description":"Required for an Airframes feed from Web-888.","required_when":{"AIRFRAMES":["true"]},"alternative":"--station-id","pattern":"^[a-zA-Z0-9_-]{2,40}$","applicable_when":{"SOURCE":["web888"]}},"HUB":{"type":"string","default":"false","required":false,"sensitive":false,"choices":["false","true"],"label":"Send Web-888 data to ACARS Hub","description":"Select ACARS Hub too or use an existing managed Hub with its HFDL input enabled.","applicable_when":{"SOURCE":["web888"]}}},"kind":"app","needs_sdr":false,"sdr_types":[],"options":["--app-method","--set","--station-id"],"ports":["127.0.0.1:5542:5542/udp","127.0.0.1:8765:8765/tcp"],"architectures":["amd64","arm64"]},"acars-bridge":{"name":"ACARS Bridge","methods":["docker"],"aliases":[],"settings":{"AB_SOURCE":{"type":"string","default":"","required":true,"sensitive":true,"label":"Decoder host","description":"A decoder serving a TCP stream or a ZeroMQ publisher reachable from Docker.","format":"host"},"AB_SOURCE_PORT":{"type":"number","default":"","required":true,"sensitive":false,"label":"Decoder port","minimum":1,"maximum":65535},"AB_SOURCE_PROTOCOL":{"type":"string","default":"tcp","required":false,"sensitive":false,"choices":["tcp","zmq"],"label":"Decoder protocol"},"AB_DESTINATION":{"type":"string","default":"","required":false,"sensitive":true,"label":"Receiver host","description":"Blank counts messages in the log. Enter the receiving host to also forward them.","format":"host","requires":["AB_DESTINATION_PORT"]},"AB_DESTINATION_PORT":{"type":"number","default":"","required":false,"sensitive":false,"label":"Receiver port","description":"Required with a receiver host. For HFDL Observer use airframes-hfdl-observer and UDP 5542.","minimum":1,"maximum":65535,"requires":["AB_DESTINATION"]},"AB_DESTINATION_PROTOCOL":{"type":"string","default":"udp","required":false,"sensitive":false,"choices":["udp","tcp"],"label":"Receiver protocol"},"AB_STAT_INTERVAL":{"type":"number","default":"5","required":false,"sensitive":false,"label":"Log interval (minutes)","description":"Print message counts every 1 to 1440 minutes.","minimum":1,"maximum":1440}},"kind":"app","needs_sdr":false,"sdr_types":[],"options":["--app-method","--set"],"architectures":["amd64","arm64","armv7"]},"ais-catcher":{"name":"AIS-Catcher","methods":["native","docker"],"aliases":[],"settings":{"TZ":{"type":"string","default":"UTC","required":false,"sensitive":false},"AIS_SERIAL":{"type":"sdr","default":"","required":true,"sensitive":true,"label":"SDR device","description":"Serial of the RTL-SDR to use for AIS reception.","auto_assign":true},"MARINETRAFFIC":{"type":"string","default":"","required":false,"sensitive":true,"format":"host:port","network":"marinetraffic","label":"MarineTraffic UDP endpoint"},"VESSELFINDER":{"type":"string","default":"","required":false,"sensitive":true,"format":"host:port","network":"vesselfinder","label":"VesselFinder UDP endpoint"},"AISHUB":{"type":"string","default":"","required":false,"sensitive":true,"format":"host:port","network":"aishub","label":"AISHub UDP endpoint"}},"kind":"app","needs_sdr":true,"sdr_types":["rtlsdr","airspy"],"options":["--app-method","--set","--feeds"],"ports":["8100:8100/tcp"]},"shipfeeder":{"name":"Ship Feeder","methods":["docker"],"aliases":[],"settings":{"TZ":{"type":"string","default":"UTC","required":false,"sensitive":false},"AISCATCHER_UDP_INPUTS":{"type":"string","default":"","required":false,"sensitive":false,"label":"AIS-Catcher UDP inputs","description":"UDP feed inputs, e.g. airframes-ais-catcher:4002."}},"kind":"app","needs_sdr":false,"sdr_types":[],"options":["--app-method","--set"]},"rtl-airband":{"name":"rtl_airband","methods":["native","docker"],"aliases":[],"settings":{"TZ":{"type":"string","default":"UTC","required":false,"sensitive":false},"RTLSDRAIRBAND_SERIAL":{"type":"sdr","default":"","required":true,"sensitive":true,"label":"SDR device","description":"Serial of the RTL-SDR to use. Leave blank if only one is connected.","auto_assign":true},"RTLSDRAIRBAND_GAIN":{"type":"string","default":"25","required":false,"sensitive":false,"label":"Gain","description":"Dongle gain (dB)."}},"kind":"app","needs_sdr":true,"sdr_types":["rtlsdr"],"options":["--app-method","--set"],"ports":["8000:8000/tcp"]},"rtl-433":{"name":"rtl_433","methods":["native","docker"],"aliases":[],"settings":{"RTL_433_SERIAL":{"type":"sdr","default":"","required":true,"sensitive":true,"label":"SDR device","description":"Serial of the RTL-SDR to use (rtl_433 selects the device by serial).","auto_assign":true}},"kind":"app","needs_sdr":true,"sdr_types":["rtlsdr"],"options":["--app-method","--set"]},"radiosonde-auto-rx":{"name":"radiosonde_auto_rx","methods":["native","docker"],"aliases":[],"settings":{"SONDE_SERIAL":{"type":"sdr","default":"","required":true,"sensitive":true,"label":"SDR device","auto_assign":true},"SONDE_CALLSIGN":{"type":"string","default":"","required":false,"sensitive":true,"label":"Station ident (callsign)","description":"Credits your reception on Airframes and SondeHub, for example XX-KSEA-SONDE."},"AIRFRAMES":{"type":"string","default":"true","required":false,"sensitive":false,"choices":["true","false"],"label":"Feed Airframes","description":"Over MQTT (mqtt.airframes.io, TLS), which carries every frame in full, and the UDP summary to feed.airframes.io."},"AIRFRAMES_API_KEY":{"type":"string","default":"","required":false,"sensitive":true,"label":"Airframes API key (optional)","description":"Publishes for your own stations. Blank feeds anonymously."},"LAT":{"type":"string","default":"","required":false,"sensitive":true,"label":"Latitude"},"LONG":{"type":"string","default":"","required":false,"sensitive":true,"label":"Longitude"},"ALT":{"type":"string","default":"","required":false,"sensitive":true,"label":"Antenna altitude"},"SONDEHUB":{"type":"string","default":"true","required":false,"sensitive":false,"choices":["true","false"],"label":"Upload to SondeHub"},"MQTT_HOST":{"type":"string","default":"","required":false,"sensitive":true,"label":"Own MQTT broker (instead of Airframes')","description":"Every decoded frame is published in full to sonde/<serial> on this broker. The UDP summary carries only part of it. Blank for no MQTT; off turns it off again."},"MQTT_PORT":{"type":"number","default":"1883","required":false,"sensitive":false,"label":"MQTT port"},"MQTT_USER":{"type":"string","default":"","required":false,"sensitive":true,"label":"MQTT user"},"MQTT_PASSWORD":{"type":"string","default":"","required":false,"sensitive":true,"label":"MQTT password"},"MQTT_TLS":{"type":"string","default":"false","required":false,"sensitive":false,"choices":["false","true"],"label":"MQTT over TLS"},"MQTT_TOPIC":{"type":"string","default":"sonde/","required":false,"sensitive":false,"label":"MQTT topic prefix"},"UDP_HOST":{"type":"string","default":"","required":false,"sensitive":true,"label":"UDP summary to (blank: automatic)"},"UDP_PORT":{"type":"number","default":"55673","required":false,"sensitive":false,"label":"UDP summary port"}},"kind":"app","needs_sdr":true,"sdr_types":["rtlsdr"],"options":["--app-method","--set","--lat","--lon","--alt","--station-id"],"ports":["5000:5000/tcp"]},"satdump":{"name":"SatDump","methods":["native","docker"],"aliases":[],"settings":{"TZ":{"type":"string","default":"UTC","required":false,"sensitive":false},"SOAPYSDRDRIVER":{"type":"sdr","default":"driver=rtlsdr","required":true,"sensitive":true,"label":"SDR device","description":"Select which connected SDR this app should use.","auto_assign":true}},"kind":"app","needs_sdr":true,"sdr_types":["rtlsdr","airspy","hackrf"],"options":["--app-method","--set"],"ports":["8081:8081/tcp"]},"jaero":{"name":"JAERO","methods":["native","docker"],"aliases":[],"settings":{},"kind":"app","needs_sdr":false,"sdr_types":[],"options":["--app-method"]},"iridium-sniffer":{"name":"iridium-sniffer","methods":["native","docker"],"aliases":[],"settings":{"RUN":{"type":"string","default":"manual","required":false,"sensitive":false,"choices":["manual","local","feed"],"label":"Startup","description":"Manual installs the tools. Local starts reception at boot. Feed also sends decoded ACARS to Airframes."},"SDR":{"type":"sdr","default":"","required":false,"sensitive":true,"label":"Radio for startup","description":"Choose an RTL-SDR or HackRF, or leave blank to assign a free one.","auto_assign":true},"STATION":{"type":"string","default":"","required":false,"sensitive":true,"label":"Station ID for feeding","description":"Required for feed unless a station ID was provided.","required_when":{"RUN":["feed"]},"alternative":"--station-id"}},"kind":"app","needs_sdr":false,"sdr_types":["rtlsdr","hackrf"],"options":["--app-method","--set","--station-id"]},"iridium-toolkit":{"name":"iridium-toolkit","methods":["native","docker"],"aliases":[],"settings":{},"kind":"app","needs_sdr":false,"sdr_types":[],"options":["--app-method"]},"aero-cli":{"name":"aero-cli","methods":["native","docker"],"aliases":[],"settings":{"RUN":{"type":"string","default":"manual","required":false,"sensitive":false,"choices":["manual","local","feed"],"label":"Startup","description":"Manual installs the tools. Local starts reception at boot. Feed also sends decoded ACARS to Airframes."},"SDR":{"type":"sdr","default":"","required":false,"sensitive":true,"label":"Radio for startup","description":"Leave blank to assign a free RTL-SDR when starting automatically.","auto_assign":true},"STATION":{"type":"string","default":"","required":false,"sensitive":true,"label":"Station ID for feeding","description":"Required for feed unless a station ID was provided.","required_when":{"RUN":["feed"]},"alternative":"--station-id"},"BAND":{"type":"string","default":"L","required":false,"sensitive":false,"choices":["L","C"],"label":"Inmarsat band"},"MHZ":{"type":"string","default":"","required":false,"sensitive":false,"label":"Receiver MHz","description":"For automatic startup. Use the downconverted frequency for C-band.","required_when":{"RUN":["local","feed"]}},"RATE":{"type":"string","default":"1200","required":false,"sensitive":false,"choices":["600","1200","10500"],"label":"Bit rate"}},"kind":"app","needs_sdr":false,"sdr_types":["rtlsdr"],"options":["--app-method","--set","--station-id"]},"sdrreceiver":{"name":"SDRReceiver","methods":["native","docker"],"aliases":[],"settings":{},"kind":"app","needs_sdr":false,"sdr_types":[],"options":["--app-method"]},"gr-iridium":{"name":"gr-iridium","methods":["native","docker"],"aliases":[],"settings":{"RUN":{"type":"string","default":"manual","required":false,"sensitive":false,"choices":["manual","local","feed"],"label":"Startup","description":"Manual installs the tools. Local starts reception at boot. Feed also sends decoded ACARS to Airframes."},"SDR":{"type":"sdr","default":"","required":false,"sensitive":true,"label":"Radio for startup","description":"Leave blank to assign a free RTL-SDR when starting automatically.","auto_assign":true},"STATION":{"type":"string","default":"","required":false,"sensitive":true,"label":"Station ID for feeding","description":"Required for feed unless a station ID was provided.","required_when":{"RUN":["feed"]},"alternative":"--station-id"}},"kind":"app","needs_sdr":false,"sdr_types":["rtlsdr"],"options":["--app-method","--set","--station-id"]},"inmarsat-sniffer":{"name":"inmarsat-sniffer","methods":["native","docker"],"aliases":[],"settings":{"RUN":{"type":"string","default":"manual","required":false,"sensitive":false,"choices":["manual","local","feed"],"label":"Startup","description":"Manual installs the tools. Local starts reception at boot. Feed also sends decoded ACARS to Airframes."},"SDR":{"type":"sdr","default":"","required":false,"sensitive":true,"label":"Radio for startup","description":"Choose an RTL-SDR or HackRF, or leave blank to assign a free one.","auto_assign":true},"STATION":{"type":"string","default":"","required":false,"sensitive":true,"label":"Station ID for feeding","description":"Required for feed unless a station ID was provided.","required_when":{"RUN":["feed"]},"alternative":"--station-id"},"SAT":{"type":"string","default":"choose","required":false,"sensitive":false,"choices":["choose","4F3","3F5","AF1","F1"],"label":"Inmarsat satellite","description":"Match the antenna pointing. 4F3 at 98W, 3F5 at 54W, AF1 at 25E, F1 at 83.5E.","required_when":{"RUN":["local","feed"]}},"MODE":{"type":"string","default":"aero","required":false,"sensitive":false,"choices":["aero","stdc","full"],"label":"Signals","description":"Aero supports feeding. Experimental STD-C is local only. Full receives both on a HackRF. F1 is Aero only."}},"kind":"app","needs_sdr":false,"sdr_types":["rtlsdr","hackrf"],"options":["--app-method","--set","--station-id"]},"hfdl-autopilot":{"name":"hfdl-autopilot","methods":["native"],"aliases":[],"settings":{},"kind":"app","needs_sdr":false,"sdr_types":[],"options":["--app-method"],"architectures":["arm64","armhf"],"requires":["dumphfdl"]}},"networks":{"airframes":{"name":"Airframes","clients":["xng","acarsdec","dumpvdl2","dumphfdl","vdlm2dec"],"description":"Supported xng and classic feeds, including AIS via xng. ADS-B goes to partners."},"airplanes-live":{"name":"Airplanes.Live","clients":["airplanes-live"],"source_clients":["xng","readsb","ultrafeeder"],"source_setting":"airplanes-live.BEASTHOST","mlat_options":["--lat","--lon","--alt"],"mlat_methods":["native","docker"],"description":"ADS-B from a Beast receiver, with optional MLAT using the antenna position."},"plane-watch":{"name":"Plane.Watch","clients":["plane-watch"],"source_clients":["xng","readsb","ultrafeeder"],"source_setting":"plane-watch.BEASTHOST","mlat_options":["--lat","--lon","--alt"],"mlat_methods":["docker"],"description":"ADS-B from a Beast receiver, with optional MLAT using the antenna position.","required_one_of":["--planewatch-key","plane-watch.API_KEY"]},"adsb-fi":{"name":"adsb.fi","clients":["ultrafeeder"],"methods":["docker"],"description":"1090 MHz ADS-B via Docker Ultrafeeder."},"adsb-lol":{"name":"ADSB.lol","clients":["ultrafeeder"],"methods":["docker"],"description":"1090 MHz ADS-B via Docker Ultrafeeder. Data is published under CC0."},"theairtraffic":{"name":"TheAirTraffic","clients":["ultrafeeder"],"methods":["docker"],"description":"1090 MHz ADS-B via Docker Ultrafeeder."},"marinetraffic":{"name":"MarineTraffic","clients":["ais-catcher"],"required_settings":["ais-catcher.MARINETRAFFIC"],"description":"AIS to a station-specific UDP destination assigned by the network."},"vesselfinder":{"name":"VesselFinder","clients":["ais-catcher"],"required_settings":["ais-catcher.VESSELFINDER"],"description":"AIS to a station-specific UDP destination assigned by the network."},"aishub":{"name":"AISHub","clients":["ais-catcher"],"required_settings":["ais-catcher.AISHUB"],"description":"AIS to a station-specific UDP destination assigned by the network."}},"modes":["acars","vdl2","hfdl","airband","ais","adsb","uat","sonde","iridium","std-c","ads-l","vdes","dsc","navtex","sarsat","aprs","meshtastic","meshcore","fanet","pocsag","flex","eot","atcs","itc","time","rid-wifi","dji-droneid","drone-link","fpv","analog-video","ble","ble5","bt-classic","rid-bt","drone-rf","aero-l","aero-c","dme","vor","ils","ft8","ft4","wspr"],"shortcuts":{"all":{"clients":["acarsdec","dumpvdl2","dumphfdl","vdlm2dec"]},"adsb":{"aliases":["ads-b","ADSB"],"options":["--lat","--lon","--alt","--mlat-name","--planewatch-key","--adsb-device"],"conflicts":["--feeds"]}},"syntax":{"case_sensitive_clients":false,"value_forms":["--name VALUE","--name=VALUE"],"repeat_policy":"last","settings":"--set APP.KEY=VALUE","client_arguments":"positional","omitted_command":"setup","setting_defaults":"Recipe defaults before discovery and saved settings."},"config":{"type":"array","items":{"type":"string"},"stdin":"-","nested":false,"expansion":"in-place","min_items":1,"max_items":4096,"max_bytes":262144,"max_item_bytes":32768,"advice":"Supply credentials through --config - or a private file to keep them out of process arguments."},"output":{"envelope":["schema","installer","command","ok","exit_code","data","error","warnings"],"error":["code","message","step"],"mutation_requires_one_of":["--yes","--non-interactive"],"excludes":["sign-in"],"forbidden_options_except_plan":["--sign-in"]},"exit_codes":{"0":"Success","1":"Operation failed","2":"Invalid arguments","3":"Additional input required","4":"Activation unhealthy"},"examples":[["detect","--json"],["plan","xng","--modes","0=ais:vdes","--json"],["catalog","check","--json"],["update","xng","--non-interactive","--json"]]}
+SCHEMA_JSON
+}
+
 bundled_catalog() {
   cat <<'CATALOG_JSON'
-{"schema":1,"installer":"5.0.0","clients":[{"id":"xng","name":"xng","group":"Airframes","version":"0.43.2","methods":["native","docker"],"description":"Run multiple compatible modes and channels on each radio. Feed Airframes and serve a local dashboard."},{"id":"acarsdec","name":"acarsdec","group":"Classic","version":"3.7","methods":["binary","source","docker"],"description":"ACARS on VHF"},{"id":"dumpvdl2","name":"dumpvdl2","group":"Classic","version":"2.3.0","methods":["binary","source","docker"],"description":"VDL Mode 2"},{"id":"dumphfdl","name":"dumphfdl","group":"Classic","version":"1.4.1","methods":["binary","source","docker"],"description":"HF Data Link"},{"id":"vdlm2dec","name":"vdlm2dec","group":"Classic","version":"2.3","methods":["binary","source","docker"],"description":"Alternative VDL Mode 2 decoder"},{"id":"ultrafeeder","name":"ADS-B Ultrafeeder","description":"All-in-one ADS-B solution: readsb decoder, tar1090 map, graphs1090 stats, autogain, multi-feeder, and MLAT hub in a single container.","version":"latest-build-845","group":"ADS-B","methods":["native","docker"]},{"id":"readsb","name":"readsb","description":"ADS-B Mode S/Mode AC decoder and feed server. Receives 1090 MHz signals from aircraft transponders. Use Ultrafeeder instead for an all-in-one solution.","version":"latest-build-763","group":"ADS-B","methods":["native","docker"]},{"id":"dump978","name":"dump978","description":"UAT 978 MHz decoder for US ADS-B. Receives traffic from aircraft using the Universal Access Transceiver system (US only, below 18,000 ft).","version":"latest-build-816","group":"ADS-B","methods":["native","docker"]},{"id":"tar1090","name":"tar1090","description":"Web-based aircraft tracking map. Displays real-time aircraft positions from ADS-B data on an interactive map with history trails and range rings.","version":"latest-build-820","group":"ADS-B","methods":["native","docker"]},{"id":"plane-watch","name":"Plane.Watch Feeder","description":"Feeds ADS-B aircraft data to the Plane.Watch network from an ADS-B source on this device (xng, readsb or Ultrafeeder), with optional MLAT.","version":"v0.0.11","group":"ADS-B","methods":["native","docker"]},{"id":"airplanes-live","name":"Airplanes.Live Feeder","description":"Feeds ADS-B aircraft data to Airplanes.Live, an Airframes partner, from an ADS-B source on this device (xng, readsb or Ultrafeeder), with MLAT when the antenna position is set.","version":"latest","group":"ADS-B","methods":["native","docker"]},{"id":"acarshub","name":"ACARS Hub","description":"Web-based ACARS message viewer and aggregator. Displays decoded ACARS, VDL2, and HFDL messages in a searchable web interface with statistics and maps.","version":"latest-build-1532","group":"Datalink","methods":["docker"]},{"id":"acars-router","name":"ACARS Router","description":"Message router for ACARS, VDL2, and HFDL data. Receives decoded messages from multiple decoders and routes them to ACARS Hub, aggregators, and other outputs.","version":"latest-build-603","group":"Datalink","methods":["docker"]},{"id":"ais-catcher","name":"AIS-Catcher","description":"AIS receiver and decoder. Captures Automatic Identification System signals from ships and maritime vessels on 161.975 and 162.025 MHz.","version":"v0.71","group":"Maritime","methods":["native","docker"]},{"id":"shipfeeder","name":"Ship Feeder","description":"AIS data feeder based on AIS-Catcher. Feeds ship tracking data to multiple aggregators including MarineTraffic, VesselFinder, and others.","version":"latest-build-62644","group":"Maritime","methods":["docker"]},{"id":"rtl-airband","name":"rtl_airband","description":"Multi-channel AM/FM demodulator for airband frequencies. Streams live audio from aviation voice channels (Tower, Ground, Approach) via Icecast.","version":"latest-build-772","group":"Voice and sensors","methods":["native","docker"]},{"id":"rtl-433","name":"rtl_433","description":"Generic data receiver for ISM band devices. Decodes weather stations, tire pressure sensors, doorbells, and hundreds of other 433/868/915 MHz devices.","version":"25.12","group":"Voice and sensors","methods":["native","docker"]},{"id":"radiosonde-auto-rx","name":"radiosonde_auto_rx","description":"Finds and decodes weather balloons (radiosondes) on 400-406 MHz by itself, shows them on its own web page and feeds SondeHub, an MQTT broker and other trackers.","version":"1.9.0","group":"Voice and sensors","methods":["native","docker"]},{"id":"satdump","name":"SatDump","description":"Satellite data processing suite. Decodes weather satellite imagery and data from NOAA, Meteor-M, GOES, Himawari, and other satellites.","version":"24-108fe5cf0feb3e792fc5c3e951144a422851265a","group":"Satellites","methods":["native","docker"]},{"id":"jaero","name":"JAERO","description":"Inmarsat Aero ACARS decoder for the Linux desktop.","version":"1d4e515921244aec1d85a03f5f38b4e7818fdbe6","group":"Satellites","methods":["native","docker"]},{"id":"iridium-sniffer","name":"iridium-sniffer","description":"Iridium L-band receiver and ACARS decoder for SDRs or IQ recordings.","version":"404c8ce76cfb54aaa46bc098bbfe32a1849a199d","group":"Satellites","methods":["native","docker"]},{"id":"iridium-toolkit","name":"iridium-toolkit","description":"Iridium frame parser and ACARS reassembler for demodulated data.","version":"f32730ffb1efcf0f1a543602dafd38246d356016","group":"Satellites","methods":["native","docker"]},{"id":"aero-cli","name":"aero-cli","description":"Headless Inmarsat Aero L-band and C-band receiver and ACARS decoder.","version":"ec3d4a3a38d40f7a7c75dbd49175095462e97a04","group":"Satellites","methods":["native","docker"]},{"id":"sdrreceiver","name":"SDRReceiver","description":"Multichannel RTL-SDR desktop receiver for JAERO.","version":"9697d369ddaa5601435f5794e7ee67149d959729","group":"Satellites","methods":["native","docker"]},{"id":"gr-iridium","name":"gr-iridium","description":"GNU Radio Iridium demodulator with an ACARS pipeline using iridium-toolkit.","version":"a09b2546194a644bc756c6f25589ba8869c45433","group":"Satellites","methods":["native","docker"]},{"id":"inmarsat-sniffer","name":"inmarsat-sniffer","description":"Multichannel Inmarsat L-band Aero and experimental STD-C/EGC receiver.","version":"38b642286d9031ae6d38244ea9f00b1ab20d88e8","group":"Satellites","methods":["native","docker"]},{"id":"hfdl-autopilot","name":"hfdl-autopilot","description":"Archived ARM-only frequency scheduler for dumphfdl. Requires a separate dumphfdl installation.","version":"0.2.0","group":"Optional tools","methods":["native"]}],"modes":["acars","vdl2","hfdl","airband","ais","adsb","uat","sonde","iridium","std-c","ads-l","vdes","dsc","navtex","sarsat","aprs","meshtastic","meshcore","fanet","pocsag","flex","eot","atcs","itc","time","rid-wifi","dji-droneid","drone-link","fpv","analog-video","ble","ble5","bt-classic","rid-bt","drone-rf","aero-l","aero-c","dme","vor","ils","ft8","ft4","wspr"]}
+{"schema":1,"installer":"5.0.0","clients":[{"id":"xng","name":"xng","group":"Airframes","version":"0.43.2","methods":["native","docker"],"description":"Run multiple compatible modes and channels on each radio. Feed Airframes and serve a local dashboard."},{"id":"acarsdec","name":"acarsdec","group":"Classic","version":"3.7","methods":["binary","source","docker"],"description":"ACARS on VHF"},{"id":"dumpvdl2","name":"dumpvdl2","group":"Classic","version":"2.3.0","methods":["binary","source","docker"],"description":"VDL Mode 2"},{"id":"dumphfdl","name":"dumphfdl","group":"Classic","version":"1.4.1","methods":["binary","source","docker"],"description":"HF Data Link"},{"id":"vdlm2dec","name":"vdlm2dec","group":"Classic","version":"2.3","methods":["binary","source","docker"],"description":"Alternative VDL Mode 2 decoder"},{"id":"ultrafeeder","name":"ADS-B Ultrafeeder","description":"All-in-one ADS-B solution: readsb decoder, tar1090 map, graphs1090 stats, autogain, multi-feeder, and MLAT hub in a single container.","version":"latest-build-845","group":"ADS-B","methods":["native","docker"]},{"id":"readsb","name":"readsb","description":"ADS-B Mode S/Mode AC decoder and feed server. Receives 1090 MHz signals from aircraft transponders. Use Ultrafeeder instead for an all-in-one solution.","version":"latest-build-763","group":"ADS-B","methods":["native","docker"]},{"id":"dump978","name":"dump978","description":"UAT 978 MHz decoder for US ADS-B. Receives traffic from aircraft using the Universal Access Transceiver system (US only, below 18,000 ft).","version":"latest-build-816","group":"ADS-B","methods":["native","docker"]},{"id":"tar1090","name":"tar1090","description":"Web-based aircraft tracking map. Displays real-time aircraft positions from ADS-B data on an interactive map with history trails and range rings.","version":"latest-build-820","group":"ADS-B","methods":["native","docker"]},{"id":"plane-watch","name":"Plane.Watch Feeder","description":"Feeds ADS-B aircraft data to the Plane.Watch network from an ADS-B source on this device (xng, readsb or Ultrafeeder), with optional MLAT.","version":"v0.0.11","group":"ADS-B","methods":["native","docker"]},{"id":"airplanes-live","name":"Airplanes.Live Feeder","description":"Feeds ADS-B aircraft data to Airplanes.Live, an Airframes partner, from an ADS-B source on this device (xng, readsb or Ultrafeeder), with MLAT when the antenna position is set.","version":"latest","group":"ADS-B","methods":["native","docker"]},{"id":"acarshub","name":"ACARS Hub","description":"Web-based ACARS message viewer and aggregator. Displays decoded ACARS, VDL2, and HFDL messages in a searchable web interface with statistics and maps.","version":"latest-build-1532","group":"Datalink","methods":["docker"]},{"id":"acars-router","name":"ACARS Router","description":"Message router for ACARS, VDL2, and HFDL data. Receives decoded messages from multiple decoders and routes them to ACARS Hub, aggregators, and other outputs.","version":"latest-build-603","group":"Datalink","methods":["docker"]},{"id":"hfdl-observer","name":"HFDL Observer","description":"View HFDL traffic from xng or dumphfdl on a local heatmap, or manage a Web-888 receiver. Requires Docker on AMD64 or ARM64.","version":"0.1.4-b644e2cdd7b3","group":"Datalink","methods":["docker"]},{"id":"acars-bridge","name":"ACARS Bridge","description":"Monitor decoder messages on a TCP or ZeroMQ stream. Optionally relay them to ACARS Hub, ACARS Router or HFDL Observer.","version":"0.3.1-a08f02de9c0f","group":"Datalink","methods":["docker"]},{"id":"ais-catcher","name":"AIS-Catcher","description":"AIS receiver and decoder. Captures Automatic Identification System signals from ships and maritime vessels on 161.975 and 162.025 MHz.","version":"v0.71","group":"Maritime","methods":["native","docker"]},{"id":"shipfeeder","name":"Ship Feeder","description":"AIS data feeder based on AIS-Catcher. Feeds ship tracking data to multiple aggregators including MarineTraffic, VesselFinder, and others.","version":"latest-build-62644","group":"Maritime","methods":["docker"]},{"id":"rtl-airband","name":"rtl_airband","description":"Multi-channel AM/FM demodulator for airband frequencies. Streams live audio from aviation voice channels (Tower, Ground, Approach) via Icecast.","version":"latest-build-772","group":"Voice and sensors","methods":["native","docker"]},{"id":"rtl-433","name":"rtl_433","description":"Generic data receiver for ISM band devices. Decodes weather stations, tire pressure sensors, doorbells, and hundreds of other 433/868/915 MHz devices.","version":"25.12","group":"Voice and sensors","methods":["native","docker"]},{"id":"radiosonde-auto-rx","name":"radiosonde_auto_rx","description":"Finds and decodes weather balloons (radiosondes) on 400-406 MHz by itself, shows them on its own web page and feeds SondeHub, an MQTT broker and other trackers.","version":"1.9.0","group":"Voice and sensors","methods":["native","docker"]},{"id":"satdump","name":"SatDump","description":"Satellite data processing suite. Decodes weather satellite imagery and data from NOAA, Meteor-M, GOES, Himawari, and other satellites.","version":"24-108fe5cf0feb3e792fc5c3e951144a422851265a","group":"Satellites","methods":["native","docker"]},{"id":"jaero","name":"JAERO","description":"Inmarsat Aero ACARS decoder for the Linux desktop.","version":"1d4e515921244aec1d85a03f5f38b4e7818fdbe6","group":"Satellites","methods":["native","docker"]},{"id":"iridium-sniffer","name":"iridium-sniffer","description":"Iridium L-band receiver and ACARS decoder for SDRs or IQ recordings.","version":"404c8ce76cfb54aaa46bc098bbfe32a1849a199d","group":"Satellites","methods":["native","docker"]},{"id":"iridium-toolkit","name":"iridium-toolkit","description":"Iridium frame parser and ACARS reassembler for demodulated data.","version":"f32730ffb1efcf0f1a543602dafd38246d356016","group":"Satellites","methods":["native","docker"]},{"id":"aero-cli","name":"aero-cli","description":"Headless Inmarsat Aero L-band and C-band receiver and ACARS decoder.","version":"ec3d4a3a38d40f7a7c75dbd49175095462e97a04","group":"Satellites","methods":["native","docker"]},{"id":"sdrreceiver","name":"SDRReceiver","description":"Multichannel RTL-SDR desktop receiver for JAERO.","version":"9697d369ddaa5601435f5794e7ee67149d959729","group":"Satellites","methods":["native","docker"]},{"id":"gr-iridium","name":"gr-iridium","description":"GNU Radio Iridium demodulator with an ACARS pipeline using iridium-toolkit.","version":"a09b2546194a644bc756c6f25589ba8869c45433","group":"Satellites","methods":["native","docker"]},{"id":"inmarsat-sniffer","name":"inmarsat-sniffer","description":"Multichannel Inmarsat L-band Aero and experimental STD-C/EGC receiver.","version":"38b642286d9031ae6d38244ea9f00b1ab20d88e8","group":"Satellites","methods":["native","docker"]},{"id":"hfdl-autopilot","name":"hfdl-autopilot","description":"Archived ARM-only frequency scheduler for dumphfdl. Requires a separate dumphfdl installation.","version":"0.2.0","group":"Optional tools","methods":["native"]}],"modes":["acars","vdl2","hfdl","airband","ais","adsb","uat","sonde","iridium","std-c","ads-l","vdes","dsc","navtex","sarsat","aprs","meshtastic","meshcore","fanet","pocsag","flex","eot","atcs","itc","time","rid-wifi","dji-droneid","drone-link","fpv","analog-video","ble","ble5","bt-classic","rid-bt","drone-rf","aero-l","aero-c","dme","vor","ils","ft8","ft4","wspr"]}
 CATALOG_JSON
 }
 
@@ -8837,8 +9430,84 @@ platform_env_setup() {
   fi
 }
 
+# Native acarsdec only accepts one -j. Its router must be working before
+# touching that service. Docker decoders resolve Hub and Router by name on
+# this network instead of relying on host.docker.internal or host networking.
+prepare_datalink_receivers() {
+  local -a receivers=()
+  if [[ " ${SELECTED_DECODERS[*]} " == *" dumphfdl "* ]] && classic_observer; then
+    if observer_passive; then receivers+=(hfdl-observer)
+    elif [ "$(app_state hfdl-observer)" != running ]; then
+      err "Start HFDL Observer before updating dumphfdl, or run a fresh dumphfdl setup without it."; return 1
+    fi
+  fi
+  if app_selected acarshub; then receivers+=(acarshub); fi
+  if app_selected acars-router; then receivers+=(acars-router); fi
+  if [ "${#receivers[@]}" -gt 0 ]; then
+    local -a SELECTED_APPS=("${receivers[@]}")
+    install_apps || { err "Cannot start the local datalink receivers. Decoder settings are unchanged."; return 1; }
+  elif [ -n "$DATALINK_DEST" ] && [ "$(app_state "$DATALINK_DEST")" != running ]; then
+    err "Start $DATALINK_DEST before updating its decoder, or run a fresh decoder setup without it."; return 1
+  fi
+  if [[ " ${SELECTED_DECODERS[*]} " == *" acarsdec "* && "$SELECTED_METHOD" != docker ]]; then
+    if [ "$DATALINK_DEST" != acars-router ] ||
+       ! sudo grep -Eq '^AR_SEND_UDP_ACARS=([^;]+;)*feed\.airframes\.io:5550(;|$)' "$APPS_DIR/acars-router/env"; then
+      err "ACARS Router is missing the acarsdec route to Airframes. Review the ACARS destinations."; return 1
+    fi
+  fi
+}
+
+# Explicit argv bypasses the image-specific default bridge and sends two
+# independently configured outputs straight from the supported decoder.
+datalink_compose() {
+  local decoder="$1" host="$2" port="$3" freqs="$4" target dest dev proto=udp argv
+  local -a radio=() channels=() options=()
+  if [ -n "$DATALINK_DEST" ]; then
+    target=$(app_container "$DATALINK_DEST")
+    dest=$(datalink_port "$decoder" bridge) || return 1
+  elif [ "$decoder" = dumphfdl ] && classic_observer; then
+    target=$(app_container hfdl-observer)
+    dest=5542
+  else return 1; fi
+  dev=$(rtl_device_arg)
+  case "$SELECTED_SDR" in
+    rtlsdr) radio=(--rtlsdr "$dev") ;;
+    airspy) radio=(--airspy 0) ;;
+    sdrplay) radio=(--soapysdr driver=sdrplay) ;;
+  esac
+  case "$decoder" in
+    acarsdec)
+      options=(-i "${STATION_IDENT:-airframes}" --output "json:udp:host=$host,port=$port"
+               --output "json:udp:host=$target,port=$dest" "${radio[@]}") ;;
+    dumpvdl2|dumphfdl)
+      if [ "$decoder" = dumpvdl2 ]; then
+        freqs=$(awk '{for(i=1;i<=NF;i++)printf "%.0f ", index($i,".") ? $i*1000000 : $i}' <<< "$freqs")
+      else
+        proto=tcp
+        case "$SELECTED_SDR" in
+          rtlsdr) radio=(--soapysdr "$(soapy_rtl_arg)") ;;
+          airspy) radio=(--soapysdr driver=airspy) ;;
+        esac
+        radio+=(--sample-rate 250000)
+      fi
+      options=("${radio[@]}" --station-id "${STATION_IDENT:-airframes}"
+               --output "decoded:json:$proto:address=$host,port=$port"
+               --output "decoded:json:udp:address=$target,port=$dest") ;;
+    *) return 1 ;;
+  esac
+  if [ "$decoder" = dumphfdl ] && [ -n "$DATALINK_DEST" ] && classic_observer; then
+    options+=(--output "decoded:json:udp:address=$(app_container hfdl-observer),port=5542")
+  fi
+  read -ra channels <<< "$freqs"
+  argv=$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]).replace("$","$$"))' \
+          "${options[@]}" "${channels[@]}") || return 1
+  printf '    entrypoint: ["/usr/local/bin/%s"]\n    command: %s\n    healthcheck:\n      disable: true\n' "$decoder" "$argv"
+  printf 'networks:\n  default:\n    external: true\n    name: %s\n' "$APPS_NETWORK"
+}
+
 install_base_deps() {
   ensure_python3 || return 1
+  prepare_datalink_receivers || return 1
   [ "$SELECTED_METHOD" != docker ] || return 0
   step "Installing base build dependencies"
   pkg_update
@@ -9158,7 +9827,7 @@ install_with_docker() {
       FREQUENCIES: \"${freqs}\"
       OUTPUT_SERVER: \"${host}\"
       OUTPUT_SERVER_PORT: \"${port}\"
-      OUTPUT_SERVER_MODE: \"json\""
+      OUTPUT_SERVER_MODE: \"udp\""
       ;;
     dumpvdl2)
       local freqs_hz=""
@@ -9199,6 +9868,10 @@ install_with_docker() {
     fi
   fi
 
+  local local_output=""
+  if [ -n "$DATALINK_DEST" ] || { [ "$decoder" = dumphfdl ] && classic_observer; }; then
+    local_output=$(datalink_compose "$decoder" "$host" "$port" "$freqs") || return 1
+  fi
   sudo tee "$compose_file" >/dev/null << EOF
 version: '3.8'
 services:
@@ -9210,6 +9883,7 @@ services:
       - /dev/bus/usb:/dev/bus/usb
     environment:
 ${env_block}
+${local_output}
 EOF
 
   ok "Docker compose file created at ${compose_file}"
@@ -9389,7 +10063,17 @@ build_run_command() {
   # A caller that writes the command somewhere other than a shell passes the
   # ident as the second argument, already written for that place.
   local ident="${STATION_IDENT:-}"
-  local id_short="" id_long=""
+  local id_short="" id_long="" mirror=""
+  if [ -n "$DATALINK_DEST" ]; then
+    case "$decoder" in
+      acarsdec)
+        if [ "$SELECTED_METHOD" != docker ]; then
+          host=127.0.0.1; port=$(datalink_port "$decoder") || return 1
+        fi ;;
+      dumpvdl2|dumphfdl)
+        mirror=" --output decoded:json:udp:address=127.0.0.1,port=$(datalink_port "$decoder")" ;;
+    esac
+  fi
   if [ -n "$ident" ]; then
     if [ -n "${2:-}" ]; then
       ident="$2"
@@ -9415,20 +10099,21 @@ build_run_command() {
         fi
       done
       case "$sdr" in
-        rtlsdr)  echo "dumpvdl2 --rtlsdr ${dev}${id_long} --output decoded:json:udp:address=${host},port=${port}${freqs_hz}" ;;
-        airspy)  echo "dumpvdl2 --airspy 0${id_long} --output decoded:json:udp:address=${host},port=${port}${freqs_hz}" ;;
-        sdrplay) echo "dumpvdl2 --soapysdr driver=sdrplay${id_long} --output decoded:json:udp:address=${host},port=${port}${freqs_hz}" ;;
+        rtlsdr)  echo "dumpvdl2 --rtlsdr ${dev}${id_long} --output decoded:json:udp:address=${host},port=${port}${mirror}${freqs_hz}" ;;
+        airspy)  echo "dumpvdl2 --airspy 0${id_long} --output decoded:json:udp:address=${host},port=${port}${mirror}${freqs_hz}" ;;
+        sdrplay) echo "dumpvdl2 --soapysdr driver=sdrplay${id_long} --output decoded:json:udp:address=${host},port=${port}${mirror}${freqs_hz}" ;;
       esac
       ;;
     dumphfdl)
       local freq_args=""
+      if classic_observer; then mirror+=" --output decoded:json:udp:address=127.0.0.1,port=5542"; fi
       for f in $freqs; do
         freq_args+=" ${f}"
       done
       case "$sdr" in
-        rtlsdr)  echo "dumphfdl --soapysdr ${soapy_rtl} --sample-rate 250000${id_long} --output decoded:json:tcp:address=${host},port=${port}${freq_args}" ;;
-        airspy)  echo "dumphfdl --soapysdr driver=airspy --sample-rate 250000${id_long} --output decoded:json:tcp:address=${host},port=${port}${freq_args}" ;;
-        sdrplay) echo "dumphfdl --soapysdr driver=sdrplay --sample-rate 250000${id_long} --output decoded:json:tcp:address=${host},port=${port}${freq_args}" ;;
+        rtlsdr)  echo "dumphfdl --soapysdr ${soapy_rtl} --sample-rate 250000${id_long} --output decoded:json:tcp:address=${host},port=${port}${mirror}${freq_args}" ;;
+        airspy)  echo "dumphfdl --soapysdr driver=airspy --sample-rate 250000${id_long} --output decoded:json:tcp:address=${host},port=${port}${mirror}${freq_args}" ;;
+        sdrplay) echo "dumphfdl --soapysdr driver=sdrplay --sample-rate 250000${id_long} --output decoded:json:tcp:address=${host},port=${port}${mirror}${freq_args}" ;;
       esac
       ;;
     vdlm2dec)
@@ -9650,14 +10335,15 @@ save_config() {
   local cmd
   cmd=$(build_run_command "$decoder")
 
-  local profile="$BUILD_DIR/$decoder.json"
+  local profile="$BUILD_DIR/$decoder.json" mirror=false
+  if [ "$decoder" = dumphfdl ] && classic_observer; then mirror=true; fi
   bundled_catalog > "$BUILD_DIR/recipes.json"
   python3 - "$decoder" "$ident" "$host" "$port" "$freqs" "$region" "$sdr" \
-    "${SDR_SERIAL:-$SDR_DEVICE}" "$CLASSIC_SERVICE" "$SELECTED_METHOD" "$cmd" "$VERSION" \
-    "$BUILD_DIR/recipes.json" > "$profile" <<'PY' || return 1
+    "${SDR_SERIAL:-$SDR_DEVICE}" "$CLASSIC_SERVICE" "$SELECTED_METHOD" "$cmd" "$VERSION" "$DATALINK_DEST" \
+    "$mirror" "$BUILD_DIR/recipes.json" > "$profile" <<'PY' || return 1
 import datetime, json, sys
 keys = ("decoder", "stationIdent", "feedHost", "feedPort", "frequencies", "region",
-        "sdrType", "device", "service", "installMethod", "runCommand", "installerVersion")
+        "sdrType", "device", "service", "installMethod", "runCommand", "installerVersion", "localDatalink", "hfdlObserver")
 profile = dict(zip(keys, sys.argv[1:-1]))
 profile["feedPort"] = int(profile["feedPort"])
 profile["installedAt"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -9675,13 +10361,488 @@ PY
 # Section 19: CLI argument parser
 # ===========================================================================
 
+# A configuration is an argv vector, never shell input. Decode the file before
+# reconnecting stdin to /dev/tty or running a child that might read from it.
+declare -a CLI_ARGS=()
+CLI_STRICT=false
+CLI_ACTION=""
+CLI_TARGET=""
+CLI_SETUP=false
+CLI_HELP=false
+CLI_RAW=false
+CLI_PARSING=false
+CLI_SETUP_OPTIONS=false
+CLI_EDIT_OPTIONS=false
+CLI_PLANNED=false
+
+cli_json_start() {
+  [ "$JSON_OUTPUT" = false ] || return 0
+  JSON_OUTPUT=true
+  # Only the response writer owns stdout. Even nested builds and package
+  # managers can print arbitrary text, including credentials, on either stream.
+  exec 9>&1 >/dev/null 2>&1
+  : > "$BUILD_DIR/errors"
+  : > "$BUILD_DIR/warnings"
+}
+
+# Keep option=value and option value in sync. --config is expanded separately.
+cli_takes_value() {
+  case "$1" in
+    --token|--region|--sdr|--method|--device|--freq|--station-id|--station-uuid|--transport|--feeds|--modes|--airband|--xng-version|--xng-method|--lat|--lon|--alt|--mlat-name|--planewatch-key|--adsb-device|--app-method|--apps-method|--set) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+cli_prepare() {
+  local item arg file="" used=false name
+  local -a expanded=()
+  for arg in "$@"; do
+    if [ "$arg" = --json ]; then cli_json_start; fi
+  done
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --config) file="${2:-}"; [ "$#" -ge 2 ] || { err "--config needs a file or -."; exit 2; }; shift 2 ;;
+      --config=*) file="${1#*=}"; shift ;;
+      *) expanded+=("$1"); shift; continue ;;
+    esac
+    if [ "$used" = true ] || [ -z "$file" ] || [[ "$file" == --* ]]; then
+      err "Use one --config FILE or --config -."; exit 2
+    fi
+    used=true
+    if [ "$file" = - ] && { [ -t 0 ] || [ -z "${BASH_SOURCE[0]:-}" ]; }; then
+      err "Pipe JSON to a local installer with --config -, or use a configuration file."; exit 2
+    fi
+    command -v python3 >/dev/null || { err "--config requires Python 3."; exit 1; }
+    python3 -c '
+import json, os, sys
+try:
+    path = sys.argv[1]
+    if path != "-" and not os.path.isfile(path):
+        raise ValueError
+    src = sys.stdin.buffer if path == "-" else open(path, "rb")
+    raw = src.read(262145)
+    if len(raw) > 262144: raise ValueError
+    args = json.loads(raw.decode("utf-8"))
+    if not isinstance(args, list) or not 1 <= len(args) <= 4096:
+        raise ValueError
+    for arg in args:
+        if (not isinstance(arg, str) or not arg or len(arg.encode()) > 32768
+            or any(ord(c) < 32 or ord(c) == 127 for c in arg)
+            or arg.split("=", 1)[0] == "--config"):
+            raise ValueError
+    sys.stdout.buffer.write(b"".join(v.encode() + b"\x00" for v in args))
+except (OSError, ValueError, RecursionError):
+    sys.exit(2)
+' "$file" > "$BUILD_DIR/argv" || {
+      err "Cannot load --config. Use a readable JSON array of argument strings without control characters or nested configs."; exit 2
+    }
+    while IFS= read -r -d '' item; do expanded+=("$item"); done < "$BUILD_DIR/argv"
+    rm -f "$BUILD_DIR/argv"
+  done
+  for arg in "${expanded[@]}"; do
+    if [ "$arg" = --json ]; then cli_json_start; fi
+  done
+  for arg in "${expanded[@]}"; do
+    if [[ "$arg" =~ [[:cntrl:]] ]]; then err "Arguments must be single-line values."; exit 2; fi
+    case "$arg" in
+      --*=*)
+        name="${arg%%=*}"
+        cli_takes_value "$name" || { err "Unknown option or unexpected value. See installer --help."; exit 2; }
+        CLI_ARGS+=("$name" "${arg#*=}") ;;
+      *) CLI_ARGS+=("$arg") ;;
+    esac
+    case "$arg" in
+      --non-interactive) CLI_STRICT=true ;;
+      --no-color) NO_COLOR=1 ;;
+    esac
+  done
+  if [ "$JSON_OUTPUT" = true ] || [ -n "${NO_COLOR:-}" ]; then
+    BOLD="" DIM="" ITALIC="" CYAN="" GREEN="" YELLOW="" RED="" MAGENTA="" BLUE="" RESET=""
+  fi
+  if [ "$JSON_OUTPUT" = true ]; then
+    CLI_STRICT=true
+  fi
+}
+
+cli_select_command() {
+  if [ -n "$COMMAND" ] || [ "$CLI_SETUP" = true ]; then
+    err "Choose just one command per invocation."; exit 2
+  fi
+  COMMAND="$1"
+}
+
+cli_check_request() {
+  local apps=${#SELECTED_APPS[@]} dec=${#SELECTED_DECODERS[@]} a
+  local total=$((apps+dec))
+  [ "$WANT_XNG" = false ] || total=$((total+1))
+  [ "$WANT_ADSB" = false ] || total=$((total+1))
+  CLI_ACTION="${COMMAND:-setup}"
+  if [ "$RECONFIGURE" = true ]; then CLI_ACTION=reconfigure; fi
+  if [ "$PLAN_ONLY" = true ]; then CLI_ACTION=plan; fi
+  if [ "$CLI_HELP" = true ]; then COMMAND=help; CLI_ACTION=help; return 0; fi
+  if [ "$CLI_SETUP" = true ] && { [ -n "$COMMAND" ] || [ "$RECONFIGURE" = true ]; }; then
+    err "Use setup or one management command."; exit 2
+  fi
+  if [ -n "$TOKEN" ] && { [ -n "$COMMAND" ] || [ "$total" -gt 0 ] || [ "$RECONFIGURE" = true ] || [ "$PLAN_ONLY" = true ]; }; then
+    err "Token-based setup cannot be combined with commands or client selections."; exit 2
+  fi
+  if [ "$PURGE" = true ] && { [ "$COMMAND" != uninstall ] || [ "$apps" -gt 0 ]; }; then
+    err "--purge is only for uninstalling xng."; exit 2
+  fi
+  if [ -n "$COMMAND" ] && { [ "$PLAN_ONLY" = true ] || [ "$RECONFIGURE" = true ]; }; then
+    err "Use plan or reconfigure with setup choices only."; exit 2
+  fi
+  case "$COMMAND" in
+    uninstall)
+      if [ "$dec" -gt 0 ] || [ "$WANT_ADSB" = true ] || { [ "$apps" -gt 0 ] && [ "$WANT_XNG" = true ]; }; then
+        err "Use uninstall xng or uninstall APP... separately. Classic decoder and adsb removal are unsupported."; exit 2
+      fi
+      if [ "$apps" -gt 0 ]; then COMMAND=removeapps; fi ;;
+    update)
+      if [ "$total" -gt 1 ] || [ "$WANT_ADSB" = true ]; then err "Update one xng station, app or decoder at a time."; exit 2; fi ;;
+    "") ;;
+    status|signin|fix|autoupdate|restoredecoders)
+      if [ "$total" -gt 0 ] && { [ "$total" != 1 ] || [ "$WANT_XNG" != true ]; }; then err "This command applies to xng only."; exit 2; fi ;;
+    *)
+      if [ "$total" -gt 0 ]; then err "This command takes no client names."; exit 2; fi ;;
+  esac
+  # Sign-in may rename a station, but cannot edit its radio or feed settings.
+  if [ -n "$COMMAND" ] && [ "$COMMAND" != update ] &&
+     { [ "$CLI_SETUP_OPTIONS" = true ] || { [ -n "$STATION_IDENT" ] && [ "$COMMAND" != signin ]; }; }; then
+    err "Setup options do not apply to this command."; exit 2
+  fi
+  if [ "$COMMAND" = update ] && [ "$CLI_EDIT_OPTIONS" = true ]; then
+    err "Use reconfigure to change saved settings, or update to keep them."; exit 2
+  fi
+  if [ "$RECONFIGURE" = true ] && [ "$WANT_ADSB" = true ]; then
+    err "Reconfigure a saved station or client. The adsb shortcut is for setup."; exit 2
+  fi
+  if [ "$dec" = 0 ] && [ -z "$TOKEN" ] && { [ "$METHOD_SPECIFIED" = true ] || [ "$SDR_TYPE_SPECIFIED" = true ] ||
+      [ "$SDR_DEVICE_SET_BY_USER" = true ] || [ -n "$FREQUENCIES$SELECTED_REGION" ] || [ "$NO_SERVICE" = true ]; }; then
+    err "Select a classic decoder for --method, --device, --sdr, --region, --freq or --no-service. For xng use --modes and --xng-method."; exit 2
+  fi
+  if [ "$total" = 1 ]; then
+    if [ "$apps" = 1 ]; then CLI_TARGET="${SELECTED_APPS[0]}"
+    elif [ "$dec" = 1 ]; then CLI_TARGET="${SELECTED_DECODERS[0]}"
+    elif [ "$WANT_ADSB" = true ]; then CLI_TARGET=adsb
+    else CLI_TARGET=xng; fi
+  elif [ "$total" = 0 ]; then
+    case "$CLI_ACTION" in update|uninstall|reconfigure|fix|signin|restoredecoders|autoupdate) CLI_TARGET=xng ;; esac
+  fi
+  if [ "$CLI_STRICT" = true ]; then
+    if [ "$PLAN_ONLY" = false ] && { [ "$SIGNIN_MODE" = yes ] || [ "$COMMAND" = signin ]; }; then
+      err "Device sign-in needs a person. Run installer sign-in separately, or omit --sign-in."; exit 3
+    fi
+    if [ "$AUTO_YES" = false ] && [ "$PLAN_ONLY" = false ]; then
+      case "$COMMAND" in
+        status|catalog|apps|detect|feeds|schema|help|version) ;;
+        autoupdate) [ -z "$AUTO_UPDATE" ] || { err "Add --non-interactive to change weekly updates."; exit 3; } ;;
+        *) err "Preview with plan first. To apply changes, include --non-interactive or -y."; exit 3 ;;
+      esac
+    fi
+  fi
+  if [ "$total" = 0 ] && [ -z "$COMMAND$TOKEN$FEEDS_ARG" ] && [ "$RECONFIGURE" = false ] &&
+      { [ "$CLI_STRICT" = true ] || [ "$AUTO_YES" = true ] || [ "$CLI_SETUP" = true ] || [ "$CLI_SETUP_OPTIONS" = true ] || [ -n "$STATION_IDENT" ]; }; then
+    err "Name a client, for example installer plan xng. Use installer catalog to list clients."; exit 2
+  fi
+  if [ -n "$SELECTED_REGION" ] && [[ ! "$SELECTED_REGION" =~ ^(north_america|europe|asia_pacific|global)$ ]]; then
+    err "Choose north_america, europe, asia_pacific or global."; exit 2
+  fi
+  local -A seen=()
+  for a in "${SELECTED_DECODERS[@]}" "${SELECTED_APPS[@]}"; do
+    [ -z "${seen[$a]:-}" ] || { err "Select $a only once."; exit 2; }
+    seen[$a]=1
+  done
+}
+
+# Use the same machine inventory as the TUI. Plan records come from resolved
+# assignments, never from display text, logs or the command line.
+cli_plan_records() {
+  local i device spec a owner id routes="$FEEDS_ARG" mhz
+  if [ "$WANT_XNG" = true ]; then
+    printf 'client=xng|%s|%s\n' "${XNG_METHOD:-$(xng_runs_where)}" "$XNG_VERSION"
+    printf 'station=%s\nstation_uuid=%s\ntransport=%s\nauto_suffix=%s\n' "$STATION_IDENT" "$STATION_UUID" "$FEED_TRANSPORT" "$STATION_SUFFIX"
+    printf 'weekly_request=%s\n' "$AUTO_UPDATE"
+    for i in "${!XNG_SDRS[@]}"; do
+      spec=$(xng_job_spec "$i")
+      owner="${APP_SDR_TAKEN[$i]:-}"
+      printf 'assignment=%s|%s|%s|%s|%s\n' "$i" "${XNG_SDRS[$i]}" "$spec" "$owner" "${MIG_FROM[$i]:-}"
+    done
+    for i in "${AIRBAND_CHANNELS[@]}"; do printf 'voice=%s\n' "${i%%|*}"; done
+    for i in "${OLD_UNITS[@]}"; do printf 'stop=%s\n' "${i#*$'\t'}"; done
+    sdr_detect_lines
+  fi
+  if [ "$WANT_XNG" = true ] || [ "${#SELECTED_DECODERS[@]}" -gt 0 ]; then routes="${routes:-airframes}"; fi
+  for a in "${SELECTED_DECODERS[@]}"; do
+    i="${CLASSIC_INDEX[$a]:-}"; device="${SDR_SERIAL:-$SDR_DEVICE}"
+    if [ -n "$i" ]; then device="${RTLSDR_SERIALS[$i]:-$i}"; fi
+    mhz="${FREQUENCIES:-$(get_frequencies "$a" "${SELECTED_REGION:-north_america}")}"
+    printf 'decoder_plan=%s|%s|%s|%s|%s|%s|%s\n' "$a" "$SELECTED_METHOD" "$SELECTED_SDR" "$device" "$mhz" "$SELECTED_REGION" "$NO_SERVICE"
+  done
+  for a in "${SELECTED_APPS[@]}"; do
+    printf 'client=%s|%s||%s|%s\n' "$a" "${APP_HOW[$a]:-}" "${APP_PLANNED_SERIAL[$a]:-}" "${APP_VALUES[$a.ENABLE_MLAT]:-}"
+    case "$a" in
+      hfdl-observer)
+        printf 'observer=%s\n' "${APP_VALUES[hfdl-observer.SOURCE]:-passive}"
+        if [ "${APP_VALUES[hfdl-observer.AIRFRAMES]:-false}" = true ]; then routes+="${routes:+,}airframes"; fi ;;
+      airplanes-live|plane-watch) if ! feed_selected "$a"; then routes+="${routes:+,}$a"; fi ;;
+    esac
+  done
+  if [ "$WANT_ADSB" = true ]; then routes+="${routes:+,}airplanes-live${PLANEWATCH_KEY:+,plane-watch}"; fi
+  printf 'feeds=%s\n' "$routes"
+  printf 'edit=%s\nlocal_datalink=%s\n' "$RECONFIGURE" "$DATALINK_DEST"
+  for id in "${!APP_SET[@]}"; do printf 'setting=%s\n' "$id"; done
+  for id in "${APPS_DONE[@]}"; do printf 'completed=%s\n' "$id"; done
+  for id in "${APPS_FAILED[@]}"; do printf 'failed=%s\n' "$id"; done
+}
+
+cli_inspect() {
+  if [ "$CLI_ACTION" = feeds ]; then
+    bundled_schema > "$BUILD_DIR/discovery"
+  else
+    cmd_detect > "$BUILD_DIR/records"
+    if [ "$CLI_ACTION" = status ] && grep -qx 'xng_state=active' "$BUILD_DIR/records"; then
+      # Never relay raw dashboard data, credentials, or service logs.
+      if command -v curl >/dev/null; then
+        curl -fsS -m 3 --max-filesize 262144 "http://$(xng_http_addr)/api/airframes" > "$BUILD_DIR/gateway" || true
+        curl -fsS -m 3 --max-filesize 1048576 "http://$(xng_http_addr)/api/state" > "$BUILD_DIR/state" || true
+      fi
+    fi
+  fi
+}
+
+cli_response() {
+  local rc="$1" action="${CLI_ACTION:-arguments}"
+  if [ "$CLI_RAW" = true ] && [ -s "$BUILD_DIR/raw" ]; then
+    cat "$BUILD_DIR/raw"
+    return
+  fi
+  case "$action" in
+    plan|setup|reconfigure|update)
+      if [ "$CLI_PLANNED" = true ]; then cli_plan_records > "$BUILD_DIR/records"; fi
+      if [ "$PLAN_ONLY" = false ] && { [ "$CLI_TARGET" = xng ] || [ "$WANT_XNG" = true ]; } && [ "$CLI_PARSING" = false ]; then
+        printf 'xng=%s\nxng_version=%s\nxng_state=%s\n' "$(xng_runs_where)" "$(xng_installed_version || true)" "$(xng_service_state)" >> "$BUILD_DIR/records"
+      fi ;;
+    autoupdate)
+      if auto_update_enabled; then echo auto_update=true; else echo auto_update=false; fi > "$BUILD_DIR/records"
+      action=auto-update ;;
+    restoredecoders) action=restore-decoders ;;
+    signin) action=sign-in ;;
+  esac
+  # A secret can appear inside a diagnostic from a client. Filter known
+  # values again here, even though the actual command and logs stay private.
+  local key
+  {
+    printf '%s\n' "$TOKEN" "$PLANEWATCH_KEY" "$AF_ACCESS_TOKEN"
+    for key in "${!APP_SET[@]}"; do
+      case "$key" in *KEY*|*PASS*|*TOKEN*|*SECRET*|*UUID*|*CREDENTIAL*) printf '%s\n' "${APP_SET[$key]}" ;; esac
+    done
+  } > "$BUILD_DIR/redact"
+  python3 - "$BUILD_DIR" "$action" "$VERSION" "$rc" "$REPORT_STEP" "$CLI_TARGET" "$XNG_HEALTH" "$OS" "$ARCH" <<'PY'
+import json, os, sys
+from collections import defaultdict
+folder, action, version, rc, step, target, health, os_name, arch = sys.argv[1:]
+rc = int(rc)
+def lines(name):
+    try:
+        with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as f:
+            return f.read().splitlines()
+    except OSError:
+        return []
+def obj(name):
+    try:
+        value = json.loads("\n".join(lines(name)))
+        return value if isinstance(value, dict) else {}
+    except (ValueError, RecursionError):
+        return {}
+secrets = [val for val in lines("redact") if val]
+def scrub(value):
+    for val in secrets:
+        value = value.replace(val, "[redacted]")
+    return value[:1024]
+errors = [scrub(v) for v in lines("errors") if v]
+warnings = list(dict.fromkeys(scrub(v) for v in lines("warnings") if v))
+fields = defaultdict(list)
+for line in lines("records"):
+    k, sep, v = line.partition("=")
+    if sep: fields[k].append(v)
+def get(k):
+    return (fields.get(k) or [None])[-1] or None
+def parts(k, n):
+    for v in fields[k]:
+        row = v.split("|")
+        if len(row) == n:
+            yield row
+def sessions(spec):
+    result = []
+    for item in spec.split(":"):
+        mode, _, frequencies = item.partition("@")
+        if mode and mode != "off" and not mode.startswith("keep-"):
+            result.append(dict(mode=mode, channels_mhz=frequencies.split("+") if frequencies else []))
+    return result
+data = {}
+if target:
+    data["target"] = target
+if action == "version":
+    data["version"] = version
+if action == "feeds":
+    data["networks"] = obj("discovery").get("networks", {})
+if action == "auto-update" and get("auto_update"):
+    data["enabled"] = get("auto_update") == "true"
+if get("os") or os_name:
+    data["platform"] = dict(os=get("os") or os_name, arch=get("arch") or arch)
+if fields:
+    usb = {idx: dict(port=port, speed_mbps=float(speed) if speed else None)
+           for idx, port, speed in parts("usb", 3)}
+    if action in ("detect","apps","status"):
+        profiles = set(fields["app_profile"])
+        data["apps"] = [dict(id=k, state=state, method=how or None, native=native == "yes", saved=k in profiles)
+                        for k,state,how,native in parts("app",4)]
+        data["profiles"] = sorted(profiles)
+        if action != "apps":
+            data["platform"].update(distro=get("distro"), package_manager=get("pkg"), region=get("region"),
+                docker=get("docker") == "true", systemd=get("systemd") == "true", wsl=get("wsl") == "true")
+            data["radios"] = [dict(index=i, type=kind, serial=serial, name=name, usb=usb.get(str(i)),
+                             default=default, supported_modes=allowed.split(), reserved_by=owner or None)
+                             for i, (kind,serial,idx,name,default,allowed,owner) in enumerate(parts("sdr",7))]
+            data.update(decoders=fields["decoder"], adsb=fields["adsb"])
+    if action in ("plan","setup","reconfigure","update"):
+        data["clients"] = []
+        for v in fields["client"]:
+            k,how,ver,serial,mlat = (v.split("|")+[""]*5)[:5]
+            item = dict(id=k, method=how or "auto")
+            if ver: item["version"] = ver
+            if serial: item["serial"] = serial
+            if mlat: item["mlat"] = mlat == "true"
+            item["settings"] = sorted(s.split(".",1)[1] for s in fields["setting"] if s.startswith(k+"."))
+            data["clients"].append(item)
+        for k,how,kind,device,freqs,region,manual in parts("decoder_plan",7):
+            data["clients"].append(dict(id=k,method=how,sdr=kind,device=device or None,
+                frequencies=freqs.split(),region=region,service=manual!="true"))
+        data["radios"] = [dict(index=int(idx),type=kind,serial=serial,name=name,usb=usb.get(idx),
+                         assignment=spec, sessions=sessions(spec), reserved_by=owner or None,
+                         migration_source=old or None)
+                         for idx,kind,serial,dev,name,spec,owner,old in parts("assignment",8)]
+        data.update(stop=fields["stop"], voice_mhz=fields["voice"], completed_apps=fields["completed"],
+                    failed_apps=fields["failed"], reconfigure=get("edit")=="true")
+        if get("local_datalink"): data["local_datalink"] = get("local_datalink")
+        if get("observer"): data["observer_source"] = get("observer")
+        if action == "plan": data["applied"] = False
+    if get("feeds") or "edit" in fields:
+        data["feeds"] = list(dict.fromkeys(v for v in (get("feeds") or "").split(",") if v and v!="none"))
+    if get("station") or get("xng") or action in ("detect","status"):
+        station = dict(ident=get("station"), uuid=get("station_uuid"), transport=get("transport"),
+                       method=get("xng"),version=get("xng_version"),state=get("xng_state"))
+        if get("auto_suffix"): station["auto_suffix"] = get("auto_suffix")=="true"
+        if get("weekly_request"): station["weekly_updates_requested"] = get("weekly_request")=="yes"
+        if action in ("detect","status"):
+            station.update(signed_in=bool(get("signin")), modes=get("modes"),weekly_updates=get("auto_update")=="true")
+        if health: station["health"] = health
+        data["station"] = station
+    if action == "status":
+        g = obj("gateway")
+        state = obj("state")
+        data["gateway"] = None if "enabled" not in g else dict(enabled=g["enabled"] is True,
+            connected=g.get("connected") is True, transport={"tcp":"tls","quic":"quic"}.get(g.get("transport")) if isinstance(g.get("transport"),str) else None)
+        totals = state.get("totals")
+        data["messages"] = {k:v for k,v in totals.items() if k.isascii() and k.replace("-","").isalnum()
+                            and isinstance(v,int) and v>=0} if isinstance(totals,dict) else {}
+    warnings = list(dict.fromkeys(warnings + fields["hardware_note"]))
+error = None
+if rc:
+    code = {2:"invalid_arguments",3:"input_required",4:"unhealthy"}.get(rc,"operation_failed")
+    error = dict(code=code, step=step, message=" ".join(errors[-3:]) or "Installer failed during " + step + ".")
+print(json.dumps(dict(schema=1, installer=version, command=action, ok=not rc,
+                      exit_code=rc, data=data, warnings=warnings, error=error), separators=(",",":")))
+PY
+}
+
+cli_finish() {
+  local rc=$?
+  trap - EXIT
+  set +e
+  rollback_station || true
+  rollback_migration || true
+  if [ "$CLI_PARSING" = true ] && [ "$rc" = 1 ]; then rc=2; fi
+  if [ "$CLI_STRICT" = true ] && [ "$XNG_HEALTH" = failed ]; then rc=4; fi
+  installer_exit "$rc"
+  if [ "$JSON_OUTPUT" = true ]; then
+    if ! cli_response "$rc" > "$BUILD_DIR/response" || [ ! -s "$BUILD_DIR/response" ]; then
+      rc=1
+      printf '{"schema":1,"installer":"%s","command":"arguments","ok":false,"exit_code":1,"data":{},"warnings":[],"error":{"code":"operation_failed","step":"output","message":"Cannot encode result. Check Python 3."}}\n' "$VERSION" >&9
+    else
+      cat "$BUILD_DIR/response" >&9
+    fi
+  fi
+  if [ "${KEEP_BUILD_DIR:-false}" != true ]; then rm -rf "$BUILD_DIR"; fi
+  exit "$rc"
+}
+
+cli_help() {
+  if [ "$JSON_OUTPUT" = true ]; then CLI_RAW=true; bundled_schema > "$BUILD_DIR/raw"; return; fi
+  local subject="${SELECTED_APPS[0]:-${SELECTED_DECODERS[0]:-}}"
+  if [ "$WANT_XNG" = true ]; then subject=xng; fi
+  if [ -z "$subject" ] || ! command -v python3 >/dev/null; then usage; return; fi
+  bundled_schema | python3 -c '
+import json, sys, textwrap
+manifest = json.load(sys.stdin)
+key = sys.argv[1]
+client = manifest["clients"][key]
+print(client["name"] + "   /   " + " or ".join(client["methods"]))
+methods = client["methods"]
+suffix = " --app-method docker" if methods == ["docker"] else ""
+print("  installer plan " + key + suffix)
+print("  installer reconfigure " + key + "    (after initial setup)")
+print("  installer update " + key)
+if client.get("architectures"):
+    print("  Supported CPUs   " + ", ".join(client["architectures"]))
+print("\nOptions")
+for option in client["options"]:
+    entry = manifest["options"][option]
+    name = option + (" " + entry["value"] if entry.get("value") else "")
+    print(textwrap.fill(entry["description"], width=86, initial_indent="  " + name.ljust(28), subsequent_indent=" " * 30))
+if client["settings"]:
+    print("\nSettings    --set " + key + ".KEY=value")
+    for name, field in client["settings"].items():
+        hint = []
+        if field.get("required"): hint.append("required")
+        if field.get("sensitive"): hint.append("private")
+        if field.get("choices"): hint.append(" / ".join(field["choices"]))
+        if not field.get("sensitive") and field.get("default") not in (None, ""):
+            hint.append("default " + str(field["default"]))
+        description = field.get("description") or field.get("label") or field["type"]
+        print(textwrap.fill(description + (" (" + ", ".join(hint) + ")" if hint else ""),
+              width=86, initial_indent="  " + name.ljust(29), subsequent_indent=" " * 31))
+print("\nUse installer schema --json for the full option list and installer feeds for networks.")
+' "$subject"
+}
+
 usage() {
   cat << EOF
 Airframes Installer v${VERSION}
 
 Usage: installer [OPTIONS] [WHAT...]
 
-With no WHAT, it asks what to set up.
+Run installer with no arguments for guided setup. Scripts can start here.
+
+  installer detect --json
+  installer help acarshub
+  installer plan xng acarshub --modes 0=acars --app-method docker
+  installer plan --config station.json --json
+  installer --config station.json --non-interactive --json
+  installer status --json
+
+  schema --json            Discover clients, commands, options and settings
+  setup CLIENT...          Install clients (setup is optional)
+  plan, --dry-run          Check setup or reconfigure without applying it
+  --config FILE            Read an array of JSON argument strings in place.
+                           Use --config - for stdin with a local installer.
+  --non-interactive        Apply without questions or sudo password prompts.
+                           Use a separate sign-in session to link your account.
+  --json                   Return one JSON document. Changes need -y or
+                           --non-interactive. Requires Python 3.
+  --no-color               Suppress CLI color codes. NO_COLOR is also honored.
+  --option=value           Equivalent to --option value for value options.
 
 What to set up:
   xng         Recommended. One xng station runs every SDR here (ACARS, VDL2,
@@ -9720,7 +10881,7 @@ What to set up:
 Community apps (name one or more to install them, with or without xng).
   ultrafeeder, readsb, dump978, tar1090,
   plane-watch, airplanes-live                             ADS-B
-  acarshub*, acars-router*                                Datalink
+  acarshub*, acars-router*, hfdl-observer*, acars-bridge*  Datalink
   ais-catcher, shipfeeder*                                Maritime
   rtl-airband, rtl-433, radiosonde-auto-rx                Voice and sensors
   satdump                                                 Weather satellites
@@ -9756,7 +10917,7 @@ Options:
   -v, --version           Show version
   -y, --yes               Skip confirmation prompts (automated mode)
   --token TOKEN           Use station token from web wizard
-  --region REGION         Set region (north_america, europe, asia_pacific)
+  --region REGION         north_america, europe, asia_pacific or global
   --sdr TYPE              Set SDR type (rtlsdr, airspy, sdrplay)
   --device ID             RTL-SDR serial or index. To pin multiple classic clients:
                           --device acarsdec=SERIAL1,dumpvdl2=SERIAL2
@@ -9764,7 +10925,7 @@ Options:
   --plain                 Ask the questions one at a time on the terminal
                           instead of the full-screen TUI (--no-tui works too)
   --no-intro              Skip the TUI's opening animation
-  --no-service            Don't offer to create systemd service
+  --no-service            Prepare classic clients without starting a service
   --freq "F1 F2 ..."      Override frequencies
   --station-id IDENT      Station name, also the legacy feed identifier
   --feeds IDS             Comma-separated opt-in networks. See installer feeds.
@@ -9797,7 +10958,7 @@ xng options:
   --xng-method METHOD     native or docker (default: native, else Docker)
   --xng-version VER       xng version (default: latest release)
   --auto-update           Update xng weekly (asked when interactive)
-  --no-auto-update        Don't set up automatic updates
+  --no-auto-update        Disable the weekly update timer
   --keep-old-decoders     Leave decoders set up before running (by default
                           xng takes over their SDRs, station names, gain and
                           frequencies, and stops them without removing them)
@@ -9842,21 +11003,47 @@ EOF
 }
 
 parse_args() {
+  local option key id
+  local -A paired=()
   while [ $# -gt 0 ]; do
     case "$1" in
-      --token|--region|--sdr|--method|--device|--freq|--station-id|--station-uuid|--transport|--feeds|--modes|--airband|--xng-version|--xng-method|--lat|--lon|--alt|--mlat-name|--planewatch-key)
-        [ -n "${2:-}" ] && [[ "$2" != --* ]] || { err "$1 needs a value."; exit 2; } ;;
+      --sign-in|--no-sign-in|--auto-update|--no-auto-update|--report|--no-report)
+        key="${1#--}"; key="${key#no-}"
+        if [ -n "${paired[$key]:-}" ] && [ "${paired[$key]}" != "$1" ]; then
+          err "Choose either --$key or --no-$key."; exit 2
+        fi
+        paired[$key]="$1" ;;
     esac
+    if cli_takes_value "$1"; then
+      [ -n "${2:-}" ] && [[ "$2" != --* ]] || { err "$1 needs a value."; exit 2; }
+    fi
     case "$1" in
-      -h|--help)
-        usage
-        exit 0
+      --xng-method|--xng-version) CLI_SETUP_OPTIONS=true ;;
+      --station-id) CLI_EDIT_OPTIONS=true ;;
+      --token|--app-method|--apps-method|--set|--region|--sdr|--method|--device|--freq|--station-uuid|--transport|--feeds|--modes|--airband|--lat|--lon|--alt|--mlat-name|--planewatch-key|--adsb-device|--sign-in|--no-sign-in|--auto-update|--no-auto-update|--keep-old-decoders|--no-service)
+        CLI_SETUP_OPTIONS=true; CLI_EDIT_OPTIONS=true ;;
+    esac
+    option="$1"
+    case "$option" in
+      -*) ;;
+      *) option="${option,,}" ;;
+    esac
+    case "$option" in
+      acars-hub) option=acarshub ;;
+      acars_router) option=acars-router ;;
+      hfdlobserver) option=hfdl-observer ;;
+    esac
+    case "$option" in
+      schema) cli_select_command schema; shift ;;
+      setup) [ -z "$COMMAND" ] || { err "Use one command at a time."; exit 2; }; CLI_SETUP=true; shift ;;
+      --no-color) shift ;;
+      help|-h|--help)
+        CLI_HELP=true; shift
         ;;
       -v|--version)
-        echo "Airframes Installer v${VERSION}"
-        exit 0
+        cli_select_command version; shift
         ;;
-      -y|--yes)
+      -y|--yes|--non-interactive)
         AUTO_YES=true
         shift
         ;;
@@ -9894,24 +11081,27 @@ parse_args() {
         shift
         ;;
       --set)
-        if [[ ! "$2" =~ ^[a-z0-9-]+\.[A-Z0-9_]+= || "$2" == *$'\n'* || "$2" == *$'\r'* ]]; then
+        if [[ ! "$2" =~ ^[A-Za-z0-9_-]+\.[A-Z0-9_]+= || "$2" == *$'\n'* || "$2" == *$'\r'* ]]; then
           err "--set takes one line in the form app.SETTING=value, for example --set tar1090.BEASTHOST=192.168.1.20"; exit 1
         fi
-        APP_SET[${2%%=*}]="${2#*=}"
+        key="${2%%=*}"
+        id="${key%%.*}"; id="${id,,}"
+        case "$id" in acars-hub) id=acarshub ;; acars_router) id=acars-router ;; hfdlobserver) id=hfdl-observer ;; esac
+        APP_SET[$id.${key#*.}]="${2#*=}"
         shift 2
         ;;
-      apps|list-apps)   COMMAND=apps; shift ;;
+      apps|list-apps)   cli_select_command apps; shift ;;
       catalog)
-        COMMAND=catalog; shift
+        cli_select_command catalog; shift
         case "${1:-}" in check|list) CATALOG_ACTION="$1"; shift ;; esac ;;
-      --json) JSON_OUTPUT=true; shift ;;
-      feeds) COMMAND=feeds; shift ;;
+      --json) shift ;;
+      feeds) cli_select_command feeds; shift ;;
       --feeds) [ -z "$FEEDS_ARG" ] || { err "Use a single --feeds list."; exit 2; }; FEEDS_ARG="$2"; shift 2 ;;
       --station-uuid) STATION_UUID="$2"; shift 2 ;;
       --transport) FEED_TRANSPORT="$2"; FEED_TRANSPORT_SET=true; shift 2 ;;
       plan|--dry-run) PLAN_ONLY=true; shift ;;
       reconfigure) RECONFIGURE=true; shift ;;
-      detect)           COMMAND=detect; shift ;;
+      detect)           cli_select_command detect; shift ;;
       --no-service)
         CREATE_SERVICE=false
         NO_SERVICE=true
@@ -9927,7 +11117,7 @@ parse_args() {
         shift 2
         ;;
       acarsdec|dumpvdl2|dumphfdl|vdlm2dec)
-        SELECTED_DECODERS+=("$1")
+        SELECTED_DECODERS+=("$option")
         shift
         ;;
       all)
@@ -9939,17 +11129,17 @@ parse_args() {
         shift
         ;;
       xng|station)      WANT_XNG=true; shift ;;
-      status|doctor)    COMMAND=status; shift ;;
-      update|upgrade)   COMMAND=update; shift ;;
-      uninstall|remove) COMMAND=uninstall; shift ;;
+      status|doctor)    cli_select_command status; shift ;;
+      update|upgrade)   cli_select_command update; shift ;;
+      uninstall|remove) cli_select_command uninstall; shift ;;
       --purge)          PURGE=true; shift ;;
-      signin|sign-in|login) COMMAND=signin; shift ;;
-      fix|repair)       COMMAND=fix; shift ;;
-      restore-decoders|switch-back) COMMAND=restoredecoders; shift ;;
+      signin|sign-in|login) cli_select_command signin; shift ;;
+      fix|repair)       cli_select_command fix; shift ;;
+      restore-decoders|switch-back) cli_select_command restoredecoders; shift ;;
       migrate)          WANT_XNG=true; shift ;;
       --keep-old-decoders) KEEP_OLD_DECODERS=true; WANT_XNG=true; shift ;;
       auto-update|autoupdate)
-        COMMAND=autoupdate; shift
+        cli_select_command autoupdate; shift
         case "${1:-}" in on|yes) AUTO_UPDATE=yes; shift ;; off|no) AUTO_UPDATE=no; shift ;; esac ;;
       --auto-update)    AUTO_UPDATE=yes; shift ;;
       --no-auto-update) AUTO_UPDATE=no; shift ;;
@@ -9973,24 +11163,22 @@ parse_args() {
       --planewatch-key) PLANEWATCH_KEY="$2"; shift 2 ;;
       --adsb-device)    ADSB_SDR_DEVICE="$2"; shift 2 ;;
       *)
-        if is_catalog_app "$1"; then
-          SELECTED_APPS+=("$1")
+        if is_catalog_app "$option"; then
+          SELECTED_APPS+=("$option")
           shift
           continue
         fi
-        err "Unknown argument: $1"
-        usage
-        exit 1
+        if [ "$JSON_OUTPUT" = true ]; then err "Unknown argument. Use schema --json to list supported commands, options and clients."
+        else err "Unknown argument: $1. Run installer --help for options or installer catalog to list clients."; fi
+        exit 2
         ;;
     esac
   done
-  # "uninstall tar1090" removes the app, not the xng station
-  if [ "$COMMAND" = uninstall ] && [ ${#SELECTED_APPS[@]} -gt 0 ]; then COMMAND=removeapps; fi
   return 0
 }
 
 # ===========================================================================
-# Section 20: TUI flow (gum-based wizard)
+# Section 20: Plain terminal questions and summaries
 # ===========================================================================
 
 show_banner() {
@@ -10414,17 +11602,33 @@ closing_message() {
 # ===========================================================================
 
 main() {
-  if [ -t 0 ]; then IS_TTY=true; else IS_TTY=false; fi
-  trap 'rc=$?; rollback_station || true; installer_exit "$rc"; if [ "${KEEP_BUILD_DIR:-false}" != true ]; then rm -rf "$BUILD_DIR"; fi' EXIT
-
+  CLI_PARSING=true
   parse_args "$@"
+  cli_check_request
+  CLI_PARSING=false
+  case "$COMMAND" in
+    help) cli_help; exit 0 ;;
+    schema)
+      if [ "$JSON_OUTPUT" = true ]; then CLI_RAW=true; bundled_schema > "$BUILD_DIR/raw"; else bundled_schema; fi
+      exit 0 ;;
+    version) echo "Airframes Installer v${VERSION}"; exit 0 ;;
+  esac
+  if [ "$JSON_OUTPUT" = true ] && ! command -v python3 >/dev/null; then
+    if [ "$COMMAND" = catalog ] && [ "$CATALOG_ACTION" = list ]; then
+      CLI_RAW=true; bundled_catalog > "$BUILD_DIR/raw"; exit 0
+    fi
+    err "Machine output requires Python 3."; exit 1
+  fi
+  if [ "$CLI_STRICT" = true ] || [ "$PLAN_ONLY" = true ]; then
+    IS_TTY=false
+    export GIT_TERMINAL_PROMPT=0 DEBIAN_FRONTEND=noninteractive HOMEBREW_NO_AUTO_UPDATE=1
+    if [ "$(id -u)" != 0 ]; then sudo() { command sudo -n "$@"; }; fi
+    exec </dev/null
+  elif [ -t 0 ] && [ -z "${AIRFRAMES_NO_TTY:-}" ]; then IS_TTY=true; fi
   if [ "$PLAN_ONLY" = true ]; then
     if [ -n "$COMMAND" ] || [ -n "$TOKEN" ]; then err "Use plan with setup choices or reconfigure only."; exit 2; fi
     AUTO_YES=true; IS_TTY=false; REPORT_MODE=no
-    # A preview must never stop to request administrator credentials.
-    if [ "$(id -u)" != 0 ]; then sudo() { command sudo -n "$@"; }; fi
   fi
-  if [ "$JSON_OUTPUT" = true ] && [ "$COMMAND" != catalog ]; then err "--json is for catalog [check]."; exit 2; fi
   if [ "$RECONFIGURE" = true ]; then
     [ -z "$COMMAND" ] && [ -z "$TOKEN" ] || { err "Use reconfigure with setup choices only."; exit 2; }
     if [ ${#SELECTED_APPS[@]} -eq 0 ] && [ ${#SELECTED_DECODERS[@]} -eq 0 ]; then WANT_XNG=true; fi
@@ -10446,11 +11650,28 @@ main() {
     err "Pick xng or ${SELECTED_DECODERS[*]}, not both."
     exit 1
   fi
+  if [ "$COMMAND" = catalog ] && [ "$JSON_OUTPUT" = true ]; then
+    CLI_RAW=true
+    cmd_catalog > "$BUILD_DIR/raw"
+    exit 0
+  fi
+  if [ "$COMMAND" = feeds ] && [ "$JSON_OUTPUT" = true ]; then cli_inspect; exit 0; fi
   detect_platform
+  if [ "$JSON_OUTPUT" = true ]; then
+    case "$COMMAND" in detect|status|apps) cli_inspect; exit 0 ;; esac
+  fi
   prepare_client_command
   if [ -n "$FEEDS_ARG" ] || [ -n "${APP_SET[ais-catcher.MARINETRAFFIC]:-}${APP_SET[ais-catcher.VESSELFINDER]:-}${APP_SET[ais-catcher.AISHUB]:-}" ]; then
     [ -z "$COMMAND" ] && [ -z "$TOKEN" ] || { err "--feeds requires setup choices."; exit 2; }
     plan_feeds
+  fi
+  if [ "$RECONFIGURE" = true ] && [ "$WANT_XNG" = true ]; then
+    local existing
+    for existing in "${SELECTED_APPS[@]}"; do
+      if [ -f "$APPS_DIR/$existing/profile" ]; then
+        err "Use reconfigure $existing separately to edit this saved feeder."; exit 2
+      fi
+    done
   fi
   if [ "$PLAN_ONLY" = true ] && [ "$WANT_XNG" = false ] && [ "$WANT_ADSB" = false ] &&
      [ ${#SELECTED_DECODERS[@]} -eq 0 ] && [ ${#SELECTED_APPS[@]} -eq 0 ]; then
@@ -10554,7 +11775,7 @@ main() {
     plan_apps
     [ "$WANT_XNG" = true ] && plan_xng_station
     [ ${#SELECTED_DECODERS[@]} -gt 0 ] && check_sdr_for_decoders
-    if [ -n "$FEEDS_ARG" ]; then validate_feed_sources; fi
+    validate_feed_sources
     sdr_advisories
     if [ "$WANT_ADSB" = true ]; then
       [ -z "$ADSB_LAT" ] && ADSB_LAT="$STATION_LAT"
@@ -10567,6 +11788,7 @@ main() {
       xng_plan_lines
     fi
     apps_plan_lines
+    CLI_PLANNED=true
     if [ -n "$FEEDS_ARG" ]; then printf '  Feeds:       %s\n' "$FEEDS_ARG"; fi
     if [ "$PLAN_ONLY" = true ]; then
       if [ "$WANT_XNG" = true ]; then
@@ -10674,9 +11896,11 @@ main() {
 # there (/dev/tty opens), give main() the terminal as stdin; bash keeps
 # reading the rest of the script (only "exit" below) from the pipe.
 # AIRFRAMES_NO_TTY=1 skips this, for tests and automation.
-if [ ! -t 0 ] && [ -z "${AIRFRAMES_NO_TTY:-}" ] && { : </dev/tty; } 2>/dev/null; then
-  main "$@" </dev/tty
+trap cli_finish EXIT
+cli_prepare "$@"
+if [ "$CLI_STRICT" = false ] && [ ! -t 0 ] && [ -z "${AIRFRAMES_NO_TTY:-}" ] && { : </dev/tty; } 2>/dev/null; then
+  main "${CLI_ARGS[@]}" </dev/tty
 else
-  main "$@"
+  main "${CLI_ARGS[@]}"
 fi
 exit $?

@@ -96,6 +96,32 @@ class DiscoveryTest(unittest.TestCase):
         self.assertEqual(shown[0], "airframes")
         self.assertCountEqual(shown, [item for item in cli_ids if item != "none"])
 
+    def test_copyable_workflows(self):
+        apps = json.loads((ROOT / "tui/src/catalog.json").read_text())
+        settings = {app["id"]: app["env"] for app in apps}
+        html = (ROOT / "index.html").read_text()
+        commands = re.findall(r'<div class="command recipe"><code>(.*?)</code>', html)
+        seen = set()
+        for command in commands:
+            self.assertTrue(command.startswith("curl -fsSL " + URL + "installer | bash -s -- plan "))
+            args = command.split(" -- plan ", 1)[1].split()
+            for i, arg in enumerate(args):
+                if arg == "--set":
+                    app, option = args[i + 1].split("=", 1)[0].split(".", 1)
+                    self.assertIn(app, args)
+                    self.assertIn(option, settings[app])
+                elif arg in settings:
+                    seen.add(arg)
+        self.assertTrue({"acarshub", "acars-router", "acars-bridge", "hfdl-observer"} <= seen)
+        schema = json.loads((ROOT / "schema.json").read_text())
+        exported = json.loads(re.search(r'<div class="command json"><code>(.*?)</code>', html)[1])
+        self.assertIn(exported[0], schema["clients"])
+        for arg in exported:
+            if arg.startswith("--"):
+                self.assertIn(arg, schema["options"])
+        for cmd in ("schema", "plan", "detect", "status", "setup"):
+            self.assertTrue(schema["commands"][cmd]["json"])
+
     def test_answers_and_links(self):
         graph = {node["@type"]: node for node in self.page.graph}
         self.assertEqual(graph["SoftwareApplication"]["downloadUrl"], URL + "installer")

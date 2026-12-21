@@ -12,39 +12,84 @@ mod feeds;
 mod interaction_tests;
 mod intro;
 mod radio;
+mod settings;
 mod theme;
 
 use app::App;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
-use std::io;
+use std::io::{self, IsTerminal};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+// Only launcher flags select the UI. Everything else goes to the same CLI
+// parser as the one-line installer, even when called from a terminal.
+fn launch_options(args: &[String]) -> Option<(bool, Option<std::path::PathBuf>)> {
+    let mut intro = true;
+    let mut script = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--no-intro" => intro = false,
+            "--engine" if script.is_none() => {
+                let path = iter.next()?;
+                if path.is_empty() || path.starts_with('-') {
+                    return None;
+                }
+                script = Some(path.into());
+            }
+            _ => return None,
+        }
+    }
+    Some((intro, script))
+}
+
+fn run_cli(args: &[String]) -> io::Result<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    // Inherit the caller's three streams. In particular, --config - needs
+    // stdin and JSON errors must retain their own exit code and stdout.
+    let engine = engine::Engine::new(None)?;
+    let mut command = Command::new("bash");
+    command.arg(&engine.script).args(args).env("AIRFRAMES_ENGINE", "1");
+    if !io::stdin().is_terminal() {
+        command.env("AIRFRAMES_NO_TTY", "1");
+    }
+    let status = command.status()?;
+    Ok(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(1)))
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--check") {
-        // The installer runs this first to see that the binary works here
+    if args == ["--check"] {
         println!("ok");
         return;
     }
-    if args.iter().any(|a| a == "--version" || a == "-v") {
+    if args == ["--version"] || args == ["-v"] {
         println!("Airframes Installer TUI v{VERSION}");
         return;
     }
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("Airframes Installer TUI v{VERSION}\n\nUsage: airframes-installer-tui [--no-intro] [--engine PATH]\n\n  --no-intro      Skip the opening animation\n  --engine PATH   Use this copy of the installer script instead of the built-in one\n\nFor questions on a plain terminal, run the installer with --plain.");
+    if args == ["--help"] || args == ["-h"] {
+        println!("Airframes Installer v{VERSION}\n\n  airframes-installer-tui [--no-intro] [--engine PATH]\n  airframes-installer-tui detect --json\n  airframes-installer-tui plan --config station.json --json\n  airframes-installer-tui help [CLIENT]\n\nRun without arguments for guided setup. Use --no-intro to skip the animation or --engine PATH to drive a local installer in the TUI. All installer commands are available directly. Use schema --json for automation.");
         return;
     }
-    let engine = match engine::Engine::new(engine::engine_arg(&args)) {
+    let Some((intro, script)) = launch_options(&args)
+        .filter(|_| io::stdin().is_terminal() && io::stdout().is_terminal())
+    else {
+        let code = run_cli(&args).unwrap_or_else(|e| {
+            eprintln!("Unable to run the bundled installer with Bash: {e}");
+            1
+        });
+        std::process::exit(code);
+    };
+    let engine = match engine::Engine::new(script) {
         Ok(e) => e,
         Err(e) => {
             eprintln!("The installer couldn't be unpacked: {e}");
             std::process::exit(1);
         }
     };
-    let show_intro = !args.iter().any(|a| a == "--no-intro") && std::env::var_os("AIRFRAMES_NO_INTRO").is_none();
+    let show_intro = intro && std::env::var_os("AIRFRAMES_NO_INTRO").is_none();
     let code = match run(engine, show_intro) {
         Ok(code) => code,
         Err(e) => {

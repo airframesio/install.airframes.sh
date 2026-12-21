@@ -15,7 +15,7 @@ Airframes' partners, satellite clients and community apps.
 | --- | --- |
 | `installer` on a terminal | Search clients, assign radios, select feeds, preview the plan and watch the live install log |
 | `installer --plain` | The same choices as numbered questions, one at a time (`--no-tui` works too) |
-| `installer -y xng ...` | Run unattended with flags. See `installer --help` |
+| `installer plan --config station.json --json` | Check the plan in a script, then replace `plan` with `--non-interactive` to apply |
 
 `--no-intro` skips the opening animation. If the full-screen program can't be
 fetched for a machine, the installer says so and carries on with the plain questions.
@@ -23,17 +23,18 @@ fetched for a machine, the installer says so and carries on with the plain quest
 ## Plan a station
 
 Run the installer on the receiver. The website can prepare a command in your
-browser. Only the receiver can check USB devices and existing services. In
-the examples below, use `./installer` from this checkout or put the arguments
+browser or save the same choices to a JSON file. Only the receiver can check
+USB devices and existing services. In the examples below, use `./installer` from this checkout or put the arguments
 after `curl -sSL https://install.airframes.sh/installer | bash -s --` once released.
 
 | In the terminal | Keys |
 | --- | --- |
-| Select clients | `/` searches, `Tab` jumps to a group, `Space` selects, `Enter` continues |
+| Choose clients | `/` searches and `Tab` jumps to a group. Press `Enter` for one client, or mark several with `Space` and continue with `Enter`. |
 | Check hardware | `F5` rescans attached radios |
 | Configure a radio | `Enter` opens its modes, `Space` selects multiple modes, `Tab` edits the highlighted mode’s channels in MHz |
-| Review | `End` jumps to review, `P` previews, `Esc` returns to editing |
-| Manage a station | `S` shows status, `C` compares catalogs, `R` reconfigures xng, `U` updates the highlighted client with its saved settings |
+| Adjust settings | `F2` reveals advanced options. Use `Esc` to go back. |
+| Check the plan | `End` jumps to review, `PgUp` and `PgDn` scroll, `P` previews without installing. Return to the settings to make changes or choose Install. Press `Y` when asked to confirm changes to existing services. |
+| Manage a station | `S` shows status, `C` compares catalogs, `R` edits the highlighted managed client, `U` updates it with its saved settings |
 
 ```bash
 installer detect
@@ -41,11 +42,35 @@ installer plan xng --station-id SAC-RX --modes '0=ais:vdes,1=off'
 installer plan acarsdec dumpvdl2 --device acarsdec=RX1,dumpvdl2=RX2 --station-id SAC-RX
 ```
 
+Selecting an app on its own leaves xng out. For example, choose only ACARS Hub
+to view messages from an existing decoder, or select xng with ACARS Hub to
+set up both. When editing a saved app, leave a field blank to keep its value.
+
 Replace indices and serials with those from `detect`. `plan` (also
 `--dry-run`) checks the setup without installing, signing in, registering a
 station or restarting services. Private saved settings may need administrator
 access. Linux exposes USB topology, serials and link speeds through sysfs.
 Bus and CPU warnings are estimates. Check actual sample loss after startup.
+
+### Use the installer from another tool
+
+Start with [the automation guide](docs/automation.md) for stdin, exit codes,
+error handling and a Python example. Keep the same arguments from preview
+through setup. Use a private file for credentials.
+
+The standalone `airframes-installer-tui` executable accepts these arguments
+too. Run it without arguments in a terminal for guided setup, or substitute
+it for `./installer` below. It includes the Bash installer from the same build.
+
+```bash
+./installer schema --json
+./installer help hfdl-observer
+./installer detect --json
+./installer plan --config station.json --json
+# After reviewing the plan on the receiver
+./installer --config station.json --non-interactive --json
+./installer status --json
+```
 
 ### Station name, UUID and transport
 
@@ -85,7 +110,7 @@ installer update ais-catcher
 installer reconfigure tar1090 --set tar1090.BEASTHOST=receiver.local
 ```
 
-`catalog` lists the 27 bundled clients offline. `catalog check --json`
+`catalog` lists the 29 bundled clients offline. `catalog check --json`
 compares known versions with the catalog on installer.airframes.io, GitHub
 main or install.airframes.sh, in that order, and checks the xng release on
 GitHub. A missing catalog yields an offline result and a nonzero exit status.
@@ -132,11 +157,25 @@ The installer asks how the apps should run and never brings Docker in on its own
 | `hfdl-autopilot` | Archived 0.2.0 scheduler for dumphfdl, ARM64 and ARMHF only | no |
 | SatDump | built from its release source (command-line program, no service) | yes |
 | radiosonde_auto_rx | built from source into `/opt/radiosonde_auto_rx`, own Python environment | yes (its own image) |
-| ACARS Hub, ACARS Router, Ship Feeder | no (published as containers only) | yes |
+| ACARS Hub, ACARS Router, Ship Feeder | no | yes |
+| HFDL Observer | no | passive monitoring or Web-888 receivers, AMD64 and ARM64 |
+| ACARS Bridge | no | TCP or ZeroMQ subscriber, UDP or TCP relay |
 
 Native installs need Debian, Ubuntu or Raspberry Pi OS with systemd. Satellite tools and hfdl-autopilot default to manual launch. Other native apps run as services.
 Unattended: `--app-method native` (the default with `-y`), `docker`, or `auto`
 (native where there is one, Docker for the container-only apps).
+
+### View and route datalink traffic
+
+- For searchable message history, [add ACARS Hub](docs/acars-hub.md). Add ACARS Router for deduplication or forwarding. Native acarsdec needs Router to feed both Hub and Airframes. For simultaneous VDL2 outputs, use dumpvdl2.
+- For live HFDL activity, [set up HFDL Observer](docs/observer.md). Select it with xng or dumphfdl to mirror messages from the same SDR. It can also control Web-888 slots or receive JSON through ACARS Bridge.
+- A local copy uses a separate destination. The xng Airframes output keeps its own transport policy. Assign the SDR to the decoder once.
+
+```bash
+installer plan xng acarshub --app-method docker --modes '0=acars'
+installer plan xng hfdl-observer acars-router acarshub --app-method docker --modes '0=hfdl'
+installer help acars-bridge
+```
 
 ### Radio channels in xng
 
@@ -352,7 +391,7 @@ installer uninstall tar1090
   and runs the engine with flags. One static binary per platform.
 - `tools/gen-catalog.py`: regenerates the app catalog in `installer` and `tui/src/catalog.json`
   from the Airwaves OS catalog (`airframesio/airwaves-os`, `.../airwaves-os/config/catalog.json`).
-- `tools/publish-catalog.py` builds `catalog.json` and the bundled catalog from the app metadata, classic build configuration and xng settings.
+- `tools/publish-catalog.py` builds `catalog.json`, `schema.json` and their embedded copies using the app metadata, classic build configuration, xng settings and `tools/cli_manifest.py`.
 - `tools/tui-shot.py`: drives the TUI on a pseudo-terminal and saves PNG screenshots.
 - `tests/e2e/`: end-to-end scenarios in containers with a stubbed API, Docker and systemd.
 - `index.html`, `style.css`, `site.js`: the static installer page. Preview it with
@@ -387,7 +426,7 @@ playwright screenshot --viewport-size 1200,630 --wait-for-timeout 500 "file://$P
 ```bash
 bash -n installer && shellcheck -S error installer
 python3 tools/publish-catalog.py --check
-for suite in satellite sdr identity radio-plan feeds lifecycle; do bash "tests/$suite.sh"; done
+for suite in satellite sdr identity radio-plan feeds lifecycle schema automation acars-hub observer migration-safety; do bash "tests/$suite.sh"; done
 python3 tests/site_metadata_test.py
 node tests/site_dom_test.cjs     # needs jsdom
 (cd tui && cargo test --locked)
@@ -406,7 +445,7 @@ tests/e2e/run.sh apps-native tui # just some
 
 Bump `VERSION` in `installer` and `version` in `tui/Cargo.toml` together.
 Refresh `tui/Cargo.lock` with `(cd tui && cargo check)`, then run
-`python3 tools/publish-catalog.py`. Include both generated catalog copies.
+`python3 tools/publish-catalog.py`. Include the generated catalog and schema alongside their embedded copies.
 On `main`, the TUI release workflow publishes the six binaries and
 `SHA256SUMS` as `installer-v<VERSION>`. The installer downloads and checks
 the matching binary. Until that release exists, the one-liner falls back

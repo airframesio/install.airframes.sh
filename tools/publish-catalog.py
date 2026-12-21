@@ -5,6 +5,8 @@ import re
 import sys
 from pathlib import Path
 
+from cli_manifest import manifest
+
 root = Path(__file__).resolve().parents[1]
 script = root / "installer"
 source = script.read_text()
@@ -23,21 +25,38 @@ for key, data in json.loads((root / "build-config.json").read_text())["decoders"
     clients.append(dict(id=key, name=key, group="Classic", version=data["version"],
                         methods=["binary", "source", "docker"], description=classic[key]))
 native = re.search(r"^NATIVE_APPS=\(([^)]+)\)", source, re.M)[1].split()
-for app in json.loads((root / "tui/src/catalog.json").read_text()):
+apps = {a["id"]: a for a in json.loads((root / "tui/src/catalog.json").read_text())}
+for app in apps.values():
     entry = {k: app[k] for k in ("id", "name", "description", "version", "group")}
     entry["methods"] = (["native"] if app["id"] in native or app["id"] == "hfdl-autopilot" else []) + (["docker"] if app["image"] else [])
     clients.append(entry)
 catalog = dict(schema=1, installer=setting("VERSION"), clients=clients,
                modes=setting("XNG_MODES_ALL").split())
-compact = json.dumps(catalog, separators=(",", ":"))
-marker = "CATALOG_JSON"
-start = source.index("  cat <<'" + marker + "'\n") + len("  cat <<'" + marker + "'\n")
-end = source.index("\n" + marker + "\n", start)
-outputs = {root / "catalog.json": json.dumps(catalog, indent=2, ensure_ascii=False) + "\n",
-           script: source[:start] + compact + source[end:]}
+schema = manifest(catalog, apps, classic)
+
+
+def embed(text, marker, data):
+    # Compact single-line JSON inside a quoted heredoc. Neither Bash nor the
+    # generator interpolates content from descriptions or app defaults.
+    header = "  cat <<'" + marker + "'\n"
+    start = text.index(header) + len(header)
+    end = text.index("\n" + marker + "\n", start)
+    return text[:start] + json.dumps(data, separators=(",", ":")) + text[end:]
+
+
+def pretty(data):
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+
+
+engine = embed(source, "CATALOG_JSON", catalog)
+engine = embed(engine, "SCHEMA_JSON", schema)
+outputs = {root / "catalog.json": pretty(catalog), root / "schema.json": pretty(schema), script: engine}
 for path, body in outputs.items():
+    current = path.read_text() if path.exists() else None
+    if current == body:
+        continue
     if "--check" in sys.argv:
-        if not path.exists() or path.read_text() != body:
-            sys.exit(f"Run python3 tools/publish-catalog.py to refresh {path.name}")
-    else:
-        path.write_text(body)
+        sys.exit(f"Run python3 tools/publish-catalog.py to refresh {path.name}")
+    if path == script and current != source:
+        sys.exit("The installer changed while generating its catalog. Run the generator again.")
+    path.write_text(body)

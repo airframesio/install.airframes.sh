@@ -19,11 +19,59 @@ fn toggle(id: &str, label: &str, help: &str) -> Field {
         label,
         "no",
         vec![
-            ("no".into(), "No change".into()),
+            ("no".into(), "Skip".into()),
             ("yes".into(), "Enable".into()),
         ],
         help,
     )
+}
+
+pub fn profile_fields(id: &str, f: &mut Vec<Field>) {
+    if id == "ais-catcher" {
+        for (id, name) in MARINE {
+            f.push(Field::text(
+                &format!("feed.{id}"),
+                name,
+                "",
+                "Enter the assigned host:port or leave blank to omit this destination.",
+                false,
+            ));
+        }
+    } else {
+        for (id, label) in ULTRAFEEDER {
+            f.push(Field::choice(
+                &format!("feed.{id}"),
+                label,
+                "no",
+                vec![
+                    ("no".into(), "Omit".into()),
+                    ("yes".into(), "Include".into()),
+                ],
+                "Include this 1090 MHz destination in the new list. ADSB.lol publishes under CC0.",
+            ));
+        }
+    }
+}
+
+pub fn replace_routes(app: &App, id: &str, args: &mut Vec<String>) -> Result<(), (usize, String)> {
+    let mut routes = Vec::new();
+    if id == "ais-catcher" {
+        marine_routes(app, args, &mut routes)?;
+    } else {
+        for (id, _) in ULTRAFEEDER {
+            if app.value(&format!("feed.{id}")) == "yes" {
+                routes.push(id);
+            }
+        }
+    }
+    if routes.is_empty() {
+        return Err((
+            app.field_index("routes"),
+            "Add a route or choose Remove all.".into(),
+        ));
+    }
+    args.extend(["--feeds".to_owned(), routes.join(",")]);
+    Ok(())
 }
 
 pub fn fields(app: &App, f: &mut Vec<Field>) {
@@ -31,7 +79,11 @@ pub fn fields(app: &App, f: &mut Vec<Field>) {
         && (app.sel_xng || app.sel_apps.contains("ultrafeeder") || app.sel_apps.contains("readsb"))
     {
         f.push(Field::header("Optional ADS-B feeds"));
-        if app.sel_apps.is_empty() {
+        if app.sel_apps.is_empty()
+            && ["plane-watch", "airplanes-live"]
+                .iter()
+                .any(|id| !app.det.profiles.iter().any(|p| p == id))
+        {
             let mut methods = vec![("docker".into(), "Docker".into())];
             if app.det.native {
                 methods.insert(0, ("native".into(), "Native".into()));
@@ -39,13 +91,14 @@ pub fn fields(app: &App, f: &mut Vec<Field>) {
             f.push(Field::choice("feed.method", "Partner apps", if app.det.native { "native" } else { "docker" }, methods,
                 "Only applies if an ADS-B partner below is enabled. Docker is needed outside Debian-based hosts with systemd."));
         }
-        if !app.sel_apps.contains("airplanes-live") {
+        let managed = |id: &str| app.det.profiles.iter().any(|p| p == id);
+        if !app.sel_apps.contains("airplanes-live") && !managed("airplanes-live") {
             f.push(toggle(
                 "airplanes-live", "Airplanes.Live",
                 "Needs an ADS-B source. Select adsb on a dedicated xng radio, use readsb or connect an existing Beast source. Add position and altitude for MLAT.",
             ));
         }
-        if !app.sel_apps.contains("plane-watch") {
+        if !app.sel_apps.contains("plane-watch") && !managed("plane-watch") {
             f.push(Field::text(
                 "feed.pwkey", "Plane.Watch key", "",
                 "Enter the feeder API key from Plane.Watch to share ADS-B, or leave blank. Add antenna position and altitude for MLAT.",
@@ -118,6 +171,21 @@ pub fn append(app: &App, args: &mut Vec<String>) -> Result<(), (usize, String)> 
             routes.push(id);
         }
     }
+    marine_routes(app, args, &mut routes)?;
+    if !routes.is_empty() || (!app.sel_adsb && (app.sel_xng || !app.sel_dec.is_empty())) {
+        if app.sel_xng || !app.sel_dec.is_empty() {
+            routes.insert(0, "airframes");
+        }
+        args.extend(["--feeds".into(), routes.join(",")]);
+    }
+    Ok(())
+}
+
+fn marine_routes(
+    app: &App,
+    args: &mut Vec<String>,
+    routes: &mut Vec<&'static str>,
+) -> Result<(), (usize, String)> {
     for (id, name) in MARINE {
         let field = format!("feed.{id}");
         let endpoint = app.value(&field);
@@ -134,7 +202,7 @@ pub fn append(app: &App, args: &mut Vec<String>) -> Result<(), (usize, String)> 
                 format!("Use the UDP host:port assigned by {name}."),
             ));
         }
-        if app.sel_adsb {
+        if app.sel_adsb && app.editing_profile.is_none() {
             return Err((
                 app.field_index(&field),
                 "Select readsb and its feeds instead of the ADS-B shortcut to include AIS routes."
@@ -146,12 +214,6 @@ pub fn append(app: &App, args: &mut Vec<String>) -> Result<(), (usize, String)> 
             "--set".into(),
             format!("ais-catcher.{}={endpoint}", id.to_ascii_uppercase()),
         ]);
-    }
-    if !routes.is_empty() {
-        if app.sel_xng || !app.sel_dec.is_empty() {
-            routes.insert(0, "airframes");
-        }
-        args.extend(["--feeds".into(), routes.join(",")]);
     }
     Ok(())
 }

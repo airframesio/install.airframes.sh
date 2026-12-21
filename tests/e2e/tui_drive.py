@@ -32,6 +32,11 @@ def pump(t):
     return True
 alive = True
 for s in steps:
+    if s.startswith("find:"):
+        # Search by stable client ID instead of counting rows in the catalog.
+        os.write(fd, ("/" + s[5:] + "\r").encode())
+        alive = pump(0.4)
+        continue
     if s in KEYS:
         os.write(fd, KEYS[s]); alive = pump(0.3)
         continue

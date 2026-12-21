@@ -29,7 +29,7 @@ DROP_KEYS = {
 
 GROUPS = [
     ("ADS-B", ["ultrafeeder", "readsb", "dump978", "tar1090", "plane-watch", "airplanes-live"]),
-    ("Datalink", ["acarshub", "acars-router"]),
+    ("Datalink", ["acarshub", "acars-router", "hfdl-observer", "acars-bridge"]),
     ("Maritime", ["ais-catcher", "shipfeeder"]),
     ("Voice and sensors", ["rtl-airband", "rtl-433", "radiosonde-auto-rx"]),
     ("Satellites", ["satdump", "jaero", "iridium-sniffer", "iridium-toolkit", "aero-cli", "sdrreceiver", "gr-iridium", "inmarsat-sniffer"]),
@@ -79,7 +79,46 @@ def satellite(app_id, name, revision, description, launch):
 
 # Apps the installer offers that the Airwaves OS catalog doesn't have. Their
 # settings go into a config file the installer writes, not the environment.
+OBSERVER_FIELDS = [
+    field("SOURCE", "select", "HFDL source", "passive", options=["passive", "web888"],
+          help="Passive listens for local JSON. Select xng HFDL to connect it automatically. Web-888 manages your network receiver."),
+    field("HOST", "text", "Web-888 address", help="IP address or DNS name reachable from Docker. Required for Web-888."),
+    field("PORT", "number", "Web-888 port", "8073"),
+    field("RECEIVERS", "number", "Web-888 receiver slots", "1", help="Reserve 1 to 13 free slots on this Web-888."),
+    field("RANKED", "text", "Preferred ground stations", help="Web-888 only. List HFDL ground station IDs in priority order, e.g. 1,2,9. Remaining stations follow."),
+    field("AIRFRAMES", "select", "Send Web-888 data to Airframes", "false", options=["false", "true"],
+          help="Uses the dumphfdl TCP feed. Avoid enabling if another tool already forwards this data."),
+    field("STATION", "text", "Web-888 station ident", help="Required for an Airframes feed from Web-888."),
+    field("HUB", "select", "Send Web-888 data to ACARS Hub", "false", options=["false", "true"],
+          help="Select ACARS Hub too or use an existing managed Hub with its HFDL input enabled."),
+]
+BRIDGE_FIELDS = [
+    field("AB_SOURCE", "text", "Decoder host", required=True, help="A decoder serving a TCP stream or a ZeroMQ publisher reachable from Docker."),
+    field("AB_SOURCE_PORT", "number", "Decoder port", required=True),
+    field("AB_SOURCE_PROTOCOL", "select", "Decoder protocol", "tcp", options=["tcp", "zmq"]),
+    field("AB_DESTINATION", "text", "Receiver host", help="Blank counts messages in the log. Enter the receiving host to also forward them."),
+    field("AB_DESTINATION_PORT", "number", "Receiver port", help="Required with a receiver host. For HFDL Observer use airframes-hfdl-observer and UDP 5542."),
+    field("AB_DESTINATION_PROTOCOL", "select", "Receiver protocol", "udp", options=["udp", "tcp"]),
+    field("AB_STAT_INTERVAL", "number", "Log interval (minutes)", "5", help="Print message counts every 1 to 1440 minutes."),
+]
+
 EXTRA = {
+    "hfdl-observer": {
+        "id": "hfdl-observer", "name": "HFDL Observer", "version": "0.1.4-b644e2cdd7b3",
+        "image": "ghcr.io/sdr-enthusiasts/docker-hfdlobserver@sha256:419f7eb17ec7b77ebf20771198832c2b0d98d748528bc149d94102cd95cb1ab9",
+        "description": "View HFDL traffic from xng or dumphfdl on a local heatmap, or manage a Web-888 receiver. Requires Docker on AMD64 or ARM64.",
+        "notes": ["Open http://127.0.0.1:8765/ on the station for the heatmap. Read /display.json for scripts."],
+        "needs_sdr": False, "sdr_types": [], "ports": ["127.0.0.1:5542:5542/udp", "127.0.0.1:8765:8765/tcp"], "web_port": "8765",
+        "env": {f["key"]: f["default"] for f in OBSERVER_FIELDS}, "fields": OBSERVER_FIELDS, "command": [], "tmpfs": [],
+    },
+    "acars-bridge": {
+        "id": "acars-bridge", "name": "ACARS Bridge", "version": "0.3.1-a08f02de9c0f",
+        "image": "airframes-local/acars-bridge:a08f02de9c0f",
+        "description": "Monitor decoder messages on a TCP or ZeroMQ stream. Optionally relay them to ACARS Hub, ACARS Router or HFDL Observer.",
+        "notes": ["See docker logs -f airframes-acars-bridge for receive statistics."],
+        "needs_sdr": False, "sdr_types": [], "ports": [], "web_port": "",
+        "env": {f["key"]: f["default"] for f in BRIDGE_FIELDS}, "fields": BRIDGE_FIELDS, "command": [], "tmpfs": [],
+    },
     "hfdl-autopilot": {
         "id": "hfdl-autopilot", "name": "hfdl-autopilot", "version": "0.2.0", "image": "",
         "description": "Archived ARM-only frequency scheduler for dumphfdl. Requires a separate dumphfdl installation.",
@@ -236,6 +275,34 @@ def main():
             for o in a.get("outputs") or []:
                 if o.get("kind") in ("web", "audio") and o.get("port") and not web:
                     web = str(o["port"])
+            extra = {}
+            if i == "acarshub":
+                # Hub receives each decoder's native JSON on its own port.
+                env.update(ENABLE_HFDL="true", ALLOW_REMOTE_UPDATES="False")
+                for item in fields:
+                    if item["key"] == "ENABLE_HFDL":
+                        item["default"] = "true"
+                extra["volumes"] = ["{{DIR}}/data:/run/acars"]
+                extra["notes"] = [
+                    "Select xng, dumpvdl2 or dumphfdl together with ACARS Hub to send it a local copy.",
+                    "For external decoders, send ACARS, VDL2 and HFDL JSON to UDP 5550, 5555 and 5556 respectively.",
+                ]
+            elif i == "acars-router":
+                # Distinct host ports allow Hub and Router on one machine.
+                ports = [f"{10000 + n}:{10000 + n}/tcp" for n in (5550, 5555, 5556)]
+                ports += [f"{20000 + n}:{n}/udp" for n in (5550, 5555, 5556)]
+                for key, label in [("AR_SEND_UDP_HFDL", "Send HFDL to (UDP host:port)"),
+                                   ("AR_RECV_ZMQ_VDLM2", "Receive VDLM2 from (ZMQ host:port)")]:
+                    env.setdefault(key, "")
+                    if not any(f["key"] == key for f in fields):
+                        fields.append(field(key, "text", label))
+                for item in fields:
+                    if item["key"].startswith("AR_SEND_UDP_"):
+                        item["help"] = "Optional. Select ACARS Hub to connect it automatically. Separate other host:port targets with a semicolon."
+                extra["notes"] = [
+                    "Local UDP inputs are 25550 for ACARS, 25555 for VDL2 and 25556 for HFDL.",
+                    "Use TCP 15550, 15555 or 15556 to subscribe to the corresponding stream.",
+                ]
             out_apps.append({
                 "id": i, "group": group, "name": a["name"], "version": a["version"],
                 "description": host(a["description"]),
@@ -244,7 +311,7 @@ def main():
                 "sdr_types": [SDR_NAMES.get(s, s) for s in a.get("sdr_types") or []],
                 "ports": ports, "web_port": web, "env": env, "fields": fields,
                 "command": a.get("command") or [], "tmpfs": a.get("tmpfs") or [],
-                "notes": notes(a),
+                "notes": notes(a), **extra,
             })
 
     os.makedirs(os.path.join(ROOT, "tui", "src"), exist_ok=True)

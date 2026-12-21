@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::thread;
@@ -264,11 +264,6 @@ pub fn sudo_keepalive() {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
-}
-
-pub fn engine_arg(args: &[String]) -> Option<PathBuf> {
-    let i = args.iter().position(|a| a == "--engine")?;
-    args.get(i + 1).map(|p| Path::new(p).to_path_buf())
 }
 
 #[cfg(test)]

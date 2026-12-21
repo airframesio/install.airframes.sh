@@ -58,7 +58,7 @@ fn setup_review_and_search_at_ssh_sizes() {
     for (w, h) in [(80, 24), (60, 16)] {
         let view = screen(&mut app, w, h);
         assert!(view.contains("xng station"));
-        assert!(view.contains("continue with 1"));
+        assert!(view.contains("choose"));
     }
     press(&mut app, Enter);
     assert!(screen(&mut app, 120, 40).contains("Sign in to Airframes"));
@@ -226,7 +226,8 @@ fn invalid_channels_and_empty_captures_are_blocked() {
 #[test]
 fn updates_are_scoped_to_the_highlighted_profile_and_confirmed() {
     use crate::app::ConfirmAction;
-    let mut app = station("app=tar1090|running|docker|yes\napp_profile=tar1090\napp_profile=dumpvdl2\n");
+    let mut app =
+        station("app=tar1090|running|docker|yes\napp_profile=tar1090\napp_profile=dumpvdl2\n");
     for id in ["tar1090", "dumpvdl2"] {
         type_text(&mut app, &format!("/{id}"));
         press(&mut app, Enter);
@@ -243,4 +244,206 @@ fn updates_are_scoped_to_the_highlighted_profile_and_confirmed() {
     press(&mut app, Enter);
     press(&mut app, Char('u'));
     assert!(app.confirm.is_none());
+}
+
+#[test]
+fn first_visit_installs_only_the_selected_client_and_offers_more_settings() {
+    for radios in ["", RADIOS] {
+        let mut app = App::new(Engine::new(Some("../installer".into())).unwrap(), "test");
+        app.set_detect(parse_detect(&format!("os=linux\nnative=true\n{radios}")));
+        assert_eq!(app.selected_count(), 0);
+        if radios.is_empty() {
+            press(&mut app, Enter);
+            assert_eq!(app.screen, Screen::Home);
+            assert!(screen(&mut app, 60, 16).contains("F5"));
+        }
+        type_text(&mut app, "/acars hub");
+        press(&mut app, Enter);
+        press(&mut app, Enter);
+        let args = app.build_args().unwrap();
+        assert!(pair(&args, "--app-method", "docker"));
+        assert!(args.contains(&"acarshub".into()));
+        assert!(!args.contains(&"xng".into()));
+        assert!(!args.contains(&"--set".into()));
+        let i = app.field_index("app.acarshub.ACARS_CONNECTIONS");
+        assert!(!app.visible_rows().contains(&i));
+        press(&mut app, F(2));
+        assert!(app.visible_rows().contains(&i));
+        set(
+            &mut app,
+            "app.acarshub.ACARS_CONNECTIONS",
+            "udp://host.local:5550",
+        );
+        press(&mut app, F(2));
+        assert!(app.visible_rows().contains(&i));
+        assert!(pair(
+            &app.build_args().unwrap(),
+            "--set",
+            "acarshub.ACARS_CONNECTIONS=udp://host.local:5550"
+        ));
+    }
+}
+
+#[test]
+fn edits_one_saved_client_without_resending_credentials_or_losing_the_draft() {
+    let mut app = station("app=plane-watch|running|docker|yes\napp_profile=plane-watch\n");
+    press(&mut app, Enter);
+    set(&mut app, "xng.station", "ROOF");
+    press(&mut app, Esc);
+    type_text(&mut app, "/plane-watch");
+    press(&mut app, Enter);
+    press(&mut app, Char('R'));
+    assert!(app.build_args().is_err());
+    set(&mut app, "app.plane-watch.BEASTHOST", "home.lan");
+    assert_eq!(
+        app.build_args().unwrap(),
+        [
+            "-y",
+            "--no-report",
+            "reconfigure",
+            "plane-watch",
+            "--set",
+            "plane-watch.BEASTHOST=home.lan"
+        ]
+    );
+    set(&mut app, "app.plane-watch.API_KEY", "sensitive");
+    press(&mut app, End);
+    for w in [60, 80, 125] {
+        let view = screen(&mut app, w, 16);
+        assert!(view.contains("plane-watch"));
+        assert!(!view.contains("sensitive"));
+    }
+    press(&mut app, Enter);
+    assert!(app.confirm.is_some());
+    press(&mut app, Esc);
+    press(&mut app, Esc);
+    assert_eq!(app.value("xng.station"), "ROOF");
+    assert!(app.editing_profile.is_none());
+}
+
+#[test]
+fn replace_or_clear_routes_requires_an_explicit_choice() {
+    let mut app = station("app=ais-catcher|running|docker|yes\napp_profile=ais-catcher\n");
+    type_text(&mut app, "/ais-catcher");
+    press(&mut app, Enter);
+    press(&mut app, Char('r'));
+    set(&mut app, "routes", "replace");
+    assert!(app.build_args().is_err());
+    set(&mut app, "feed.aishub", "example.net:1234");
+    assert!(pair(&app.build_args().unwrap(), "--feeds", "aishub"));
+    set(&mut app, "routes", "clear");
+    let args = app.build_args().unwrap();
+    assert!(pair(&args, "--feeds", "none"));
+    assert!(!args.contains(&"--set".into()));
+    set(&mut app, "routes", "keep");
+    assert!(app.build_args().is_err());
+}
+
+#[test]
+fn existing_xng_radio_cannot_be_silently_taken_by_an_app() {
+    let mut app = station(RETURNING);
+    app.sel_xng = true;
+    app.sel_apps.insert("ais-catcher".into());
+    app.build_fields();
+    assert_eq!(app.value("app.ais-catcher.AIS_SERIAL"), "00000002");
+    set(&mut app, "app.ais-catcher.AIS_SERIAL", "00000001");
+    assert_eq!(
+        app.build_args().unwrap_err().0,
+        app.field_index("xng.sdr.0")
+    );
+    set(&mut app, "xng.sdr.0", "off");
+    set(&mut app, "xng.sdr.1", "vdl2");
+    assert!(pair(
+        &app.build_args().unwrap(),
+        "--modes",
+        "00000001=off,00000002=vdl2"
+    ));
+}
+
+#[test]
+fn compact_review_shows_whole_plan_and_search_esc_restores_focus() {
+    let mut app = station("");
+    let origin = app.cursor;
+    type_text(&mut app, "/zz-no-match");
+    press(&mut app, Enter);
+    assert!(app.message.contains("No match"));
+    press(&mut app, Esc);
+    assert_eq!(app.cursor, origin);
+    press(&mut app, Char(' '));
+    app.sel_apps
+        .extend(["acarshub".into(), "acars-router".into()]);
+    press(&mut app, Enter);
+    press(&mut app, End);
+    let first = screen(&mut app, 60, 16);
+    assert!(first.contains("Station"));
+    assert!(first.contains("PgUp/PgDn"));
+    for _ in 0..6 {
+        press(&mut app, PageDown);
+    }
+    let last = screen(&mut app, 60, 16);
+    assert!(last.contains("Report"));
+    press(&mut app, Home);
+    app.fcur = app.field_index("xng.station");
+    type_text(&mut app, "home");
+    press(&mut app, Enter);
+    assert_eq!(app.value("xng.station"), "home");
+}
+
+#[test]
+fn observer_web888_options_follow_source_and_never_reach_passive_mode() {
+    let mut app = station("");
+    type_text(&mut app, "/hfdl observer");
+    press(&mut app, Enter);
+    press(&mut app, Enter);
+    let index = app.field_index("app.hfdl-observer.HOST");
+    assert!(!app.visible_rows().contains(&index));
+    set(&mut app, "app.hfdl-observer.SOURCE", "web888");
+    assert_eq!(app.build_args().unwrap_err().0, index);
+    set(&mut app, "app.hfdl-observer.HOST", "web888.lan");
+    set(&mut app, "app.hfdl-observer.AIRFRAMES", "true");
+    assert_eq!(
+        app.build_args().unwrap_err().0,
+        app.field_index("app.hfdl-observer.STATION")
+    );
+    set(&mut app, "app.hfdl-observer.STATION", "ROOF");
+    assert!(pair(
+        &app.build_args().unwrap(),
+        "--set",
+        "hfdl-observer.HOST=web888.lan"
+    ));
+    set(&mut app, "app.hfdl-observer.SOURCE", "passive");
+    assert!(!app.build_args().unwrap().contains(&"--set".into()));
+}
+
+#[test]
+fn xng_edits_leave_saved_addons_and_managed_feeds_alone() {
+    let mut app = station(&format!(
+        "{RETURNING}app_profile=airplanes-live\napp_profile=plane-watch\napp_profile=acarshub\n"
+    ));
+    press(&mut app, Enter);
+    assert!(!app.fields.iter().any(|f| f.id.starts_with("feed.")));
+    let args = app.build_args().unwrap();
+    assert!(pair(&args, "--feeds", "airframes"));
+    assert!(!args.contains(&"--xng-method".into()));
+    app.sel_apps.insert("acarshub".into());
+    app.build_fields();
+    assert!(app.build_args().unwrap_err().1.contains("edit separately"));
+}
+
+#[test]
+fn standalone_classic_and_xng_advanced_choices_reach_the_engine() {
+    let mut app = station("");
+    press(&mut app, Enter);
+    set(&mut app, "xng.method", "native");
+    assert!(pair(&app.build_args().unwrap(), "--xng-method", "native"));
+    app.sel_xng = false;
+    app.sel_dec.insert("dumpvdl2".into());
+    app.build_fields();
+    set(&mut app, "dec.service", "no");
+    set(&mut app, "dec.freq", "136.65,136.975");
+    assert_eq!(app.build_args().unwrap_err().0, app.field_index("dec.freq"));
+    set(&mut app, "dec.freq", "136.65 136.975");
+    let args = app.build_args().unwrap();
+    assert!(pair(&args, "--freq", "136.65 136.975"));
+    assert!(args.contains(&"--no-service".into()));
 }

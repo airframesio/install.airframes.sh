@@ -7,7 +7,7 @@ const html = readFileSync('index.html', 'utf8');
 const script = readFileSync('site.js', 'utf8');
 const catalog = JSON.parse(readFileSync('catalog.json', 'utf8'));
 
-async function run(offline) {
+async function run(offline, source = catalog) {
   const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'https://install.airframes.sh/' });
   const {window} = dom;
   const get = s => window.document.querySelector(s);
@@ -17,16 +17,33 @@ async function run(offline) {
   window.fetch = async url => {
     assert.equal(url, 'catalog.json');
     if (offline) throw new Error('offline');
-    return {ok: true, json: async () => catalog};
+    return {ok: true, json: async () => source};
   };
   try {
     window.eval(script);
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(get('.filters').hidden, offline);
-    if (offline) {
+    const fallback = offline || source !== catalog;
+    assert.equal(get('.filters').hidden, fallback);
+    assert.ok(get('#automatic code').textContent.endsWith('detect --json'));
+    assert.ok(get('#interactive-tab').getAttribute('aria-selected') === 'true');
+    for (const entry of all('.recipe')) {
+      const preview = entry.querySelector('code').textContent;
+      assert.ok(preview.includes(' -- plan '));
+      const toggle = entry.parentElement.querySelector('input[value="review"]');
+      toggle.click();
+      entry.querySelector('.copy').click();
+      assert.equal(clipboard, preview.replace(' -- plan ', ' -- '));
+      await new Promise(resolve => setImmediate(resolve));
+      entry.parentElement.querySelector('input[value="preview"]').click();
+      assert.equal(entry.querySelector('code').textContent, preview);
+    }
+    if (fallback) {
       assert.ok(get('#clients a'));
       assert.ok(get('#feed-list').textContent.includes('Airframes'));
       assert.equal(get('#plan-actions').hidden, false);
+      assert.equal(all('#managed-client option').length, 1);
+      get('[value="script"]').click();
+      assert.ok(get('#download-config').href.startsWith('data:application/json'));
       return;
     }
     const change = (selector, value, type = 'input') => {
@@ -41,6 +58,14 @@ async function run(offline) {
     assert.ok(clipboard.endsWith(' -s -- catalog check'));
     change('#task', 'reconfigure', 'change');
     assert.ok(get('#status code').textContent.endsWith(' -s -- reconfigure'));
+    change('#task', 'update', 'change');
+    assert.equal(get('#managed-client').parentElement.hidden, false);
+    assert.equal(all('#managed-client option').length, catalog.clients.length);
+    change('#managed-client', 'acarshub', 'change');
+    assert.ok(get('#status code').textContent.endsWith(' -- update acarshub'));
+    change('#task', 'detect', 'change');
+    assert.equal(get('#managed-client').parentElement.hidden, true);
+    assert.ok(get('#status code').textContent.endsWith(' -- detect'));
     const command = () => get('#plan-command').textContent;
     assert.ok(command().endsWith("plan xng --modes '0=acars@131.55+131.725' --transport auto --feeds airframes"));
     change('.channels input', '131.55:');
@@ -52,7 +77,47 @@ async function run(offline) {
     change('.profile', 'acars@131.55+131.725:vdl2@136.975');
     assert.equal(all('.channels input').length, 2);
     assert.ok(command().includes('acars@131.55+131.725:vdl2@136.975'));
+    assert.equal(get('#local-viewer').hidden, false);
+    assert.equal(get('#observer').parentElement.hidden, true);
+    assert.equal(get('#router').parentElement.hidden, true);
+    get('#hub').click();
+    get('#router').click();
+    assert.ok(command().includes('plan xng acars-router acarshub --app-method docker --modes'));
+    get('#hub').click();
+    assert.equal(get('#router').checked, false);
+    assert.ok(!command().includes('acars-router'));
+    change('.profile', 'hfdl');
+    assert.equal(get('#observer').parentElement.hidden, false);
+    get('#observer').click();
+    assert.ok(command().includes("plan xng hfdl-observer --app-method docker --modes '0=hfdl'"));
+    get('#hub').click();
+    get('#router').click();
+    get('[value="script"]').click();
+    assert.deepEqual(JSON.parse(command()), [
+      'xng', 'acars-router', 'acarshub', 'hfdl-observer', '--app-method', 'docker',
+      '--modes', '0=hfdl', '--transport', 'auto', '--feeds', 'airframes',
+      '--keep-old-decoders', '--no-sign-in', '--no-report'
+    ]);
+    assert.equal(decodeURIComponent(get('#download-config').href.split(',')[1]), command());
+    assert.equal(get('#script-command').textContent, 'bash installer plan --config station.json --non-interactive --json');
+    get('#plan-command + .copy').click();
+    assert.equal(clipboard, command());
+    await new Promise(resolve => setImmediate(resolve));
+    change('#script-step', 'apply', 'change');
+    assert.equal(get('#script-command').textContent, 'bash installer --config station.json --non-interactive --json');
+    change('.selector', '!');
+    assert.equal(command(), '');
+    assert.equal(get('#download-config').hasAttribute('href'), false);
+    assert.equal(get('#script-command').textContent, '');
+    change('.selector', '0');
+    assert.equal(get('#script-step').value, 'plan');
+    change('#script-step', 'status', 'change');
+    assert.equal(get('#script-command').textContent, 'bash installer status --json');
+    get('[value="plan"]').click();
     change('.profile', 'adsb');
+    assert.equal(get('#local-viewer').hidden, true);
+    assert.equal(get('#hub').checked || get('#router').checked || get('#observer').checked, false);
+    assert.ok(!command().includes('--app-method'));
     assert.ok(!command().includes('airplanes-live'));
     get('#partner').click();
     assert.ok(command().includes('--feeds airframes,airplanes-live'));
@@ -79,6 +144,11 @@ async function run(offline) {
     change('#ident', 'HILLS-01');
     change('#transport', 'quic');
     assert.ok(command().endsWith("plan xng --modes '00000001=ais:vdes,1=vdl2' --transport quic --feeds airframes --station-uuid " + uuid + ' --station-id HILLS-01'));
+    get('[value="script"]').click();
+    assert.deepEqual(JSON.parse(command()).slice(0, 11), [
+      'xng', '--modes', '00000001=ais:vdes,1=vdl2', '--transport', 'quic',
+      '--feeds', 'airframes', '--station-uuid', uuid, '--station-id', 'HILLS-01'
+    ]);
     get('[value="install"]').click();
     get('#plan-actions .copy').click();
     assert.ok(!clipboard.includes(' -y ') && !clipboard.includes('plan xng') && clipboard.includes(' -- xng '));
@@ -88,11 +158,27 @@ async function run(offline) {
     assert.equal(command(), '');
     get('#start-over').click();
     assert.ok(command().endsWith("plan xng --modes '0=acars@131.55+131.725' --transport auto --feeds airframes"));
+    // Exercise exactly the same export used by the Linux installation test.
+    change('.profile', 'hfdl');
+    get('#hub').click();
+    get('#router').click();
+    get('#observer').click();
+    get('#add-radio').click();
+    change('.assignment:last-child .profile', 'adsb');
+    get('#partner').click();
+    change('#uuid', '9362aec0-fad4-4b3e-b14d-f8d56f93c45f');
+    change('#ident', 'TEST-123');
+    get('[value="script"]').click();
+    const exported = decodeURIComponent(get('#download-config').href.split(',')[1]);
+    assert.deepEqual(JSON.parse(exported), JSON.parse(readFileSync('tests/e2e/website-station.json', 'utf8')));
+    get('#start-over').click();
     assert.equal(all('#clients .entry').length,catalog.clients.length);
     get('#more').click();
     assert.equal(all('#clients .entry:not([hidden])').length,catalog.clients.length);
     change('#search', 'ais-catcher');
     assert.ok(get('#clients .entry:not([hidden])').textContent.includes('AIS-Catcher'));
+    change('#search', 'Acars-Hub');
+    assert.ok(get('#clients .entry:not([hidden]) a[href="#hub-guide"]'));
     change('#filter', 'feed', 'change');
     change('#search', 'aishub');
     assert.equal(all('#feed-list .entry:not([hidden])').length, 1);
@@ -105,4 +191,8 @@ async function run(offline) {
     window.close();
   }
 }
-run(false).then(() => run(true)).then(() => console.log('Station planner, catalog, offline fallback and copy tests passed.'));
+const malformed = {...catalog, clients: [...catalog.clients, {id: 'xng;unexpected'}]};
+run(false)
+  .then(() => run(true))
+  .then(() => run(false, malformed))
+  .then(() => console.log('Station planner, JSON export, app workflows, client updates and offline catalog tests passed.'));
